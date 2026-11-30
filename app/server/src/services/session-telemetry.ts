@@ -12,6 +12,7 @@ import {
 } from './session-worktree.js'
 import { resolveWriteWorkspace } from './workspaces.js'
 import { countPushesInTranscript, pushBatchWarning } from '../lib/push-batching.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 // ── Refusal / fallback-model telemetry ──
 // Scanned from the JSONL at session end (sessions are single-turn --print
@@ -76,7 +77,7 @@ function persistFallbackMarker(objectiveId: number, sessionId: string, requested
 export function scanStreamTelemetry(sessionId: string, jsonlPath: string, logPath: string, requestedModel: string | null | undefined, objectiveId?: number, isolation?: WorktreeIsolation): void {
   let content: string
   try {
-    content = fs.readFileSync(jsonlPath, 'utf-8')
+    content = readTranscriptSync(jsonlPath, 'utf-8')
   } catch {
     return
   }

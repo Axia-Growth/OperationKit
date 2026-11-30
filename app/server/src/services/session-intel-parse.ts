@@ -8,6 +8,7 @@ import fs from 'fs'
 import { easternDayKey } from '../lib/eastern-day.js'
 import { ResultCostTracker } from './result-cost.js'
 import { UnresultedUsageTracker } from './unresulted-usage.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 export interface DeterministicIntel {
   filesCreated: string[]
@@ -97,7 +98,7 @@ export async function extractDeterministic(jsonlPath: string): Promise<Determini
 
   let content: string
   try {
-    content = fs.readFileSync(jsonlPath, 'utf-8')
+    content = readTranscriptSync(jsonlPath, 'utf-8')
   } catch {
     return {
       filesCreated: [], filesModified: [], commandsRun: 0, toolCalls: 0,

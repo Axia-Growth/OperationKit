@@ -41,6 +41,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { applyJailOwnership } from './jail-workspace.js'
+import { JailPathEscapeError, readTranscriptSync } from './jail-path-guard.js'
 
 /**
  * Host root for per-session jail HOME binds (SESSION_ISOLATION=docker only).
@@ -159,12 +160,22 @@ export function scrubJailSecrets(sessionId: string, root: string = JAIL_HOME_ROO
  * jail home can be deleted without taking the card's transcript with it.
  * A canonical path that is already a real file is left untouched.
  */
-export function materializeTranscript(canonicalPath: string): boolean {
+export function materializeTranscript(canonicalPath: string, root: string = JAIL_HOME_ROOT): boolean {
   try {
     const st = fs.lstatSync(canonicalPath, { throwIfNoEntry: false } as { throwIfNoEntry: false })
     if (!st || !st.isSymbolicLink()) return false
-    const target = fs.realpathSync(canonicalPath)
-    const bytes = fs.readFileSync(target)
+    // obj 901945 (Neon audit N1): the link target is inside the jail HOME, which
+    // the session owns — it can swap its transcript for a symlink to a host file.
+    // Read through the jail-path guard so the copy can only ever be the
+    // session's own bytes; an escaping link is cut and recorded as empty.
+    let bytes: Buffer
+    try {
+      bytes = readTranscriptSync(canonicalPath, null, root)
+    } catch (err) {
+      if (!(err instanceof JailPathEscapeError)) throw err
+      console.warn(`[jail-home] transcript ${canonicalPath} escaped its jail HOME; not copied:`, err.message)
+      bytes = Buffer.alloc(0)
+    }
     fs.rmSync(canonicalPath, { force: true })
     fs.writeFileSync(canonicalPath, bytes, { mode: 0o640 })
     return true
@@ -194,7 +205,7 @@ export function cleanupJailHome(sessionId: string, opts: CleanupJailHomeOpts = {
   try { exists = fs.existsSync(home) } catch { return false }
   if (!exists) return false
 
-  for (const p of opts.transcriptPaths ?? []) materializeTranscript(p)
+  for (const p of opts.transcriptPaths ?? []) materializeTranscript(p, root)
   scrubJailSecrets(sessionId, root)
   if (opts.keepHome) return true
   try {
@@ -260,7 +271,7 @@ export function sweepOrphanJailHomes(opts: {
     // symlink; removing the home without materialising it erased the card's
     // whole timeline (#900371: empty timeline, session_count 0).
     if (opts.transcriptDir) {
-      for (const ext of ['jsonl', 'log']) materializeTranscript(path.join(opts.transcriptDir, `${name}.${ext}`))
+      for (const ext of ['jsonl', 'log']) materializeTranscript(path.join(opts.transcriptDir, `${name}.${ext}`), root)
     }
     // Scrub first: if the recursive remove fails (a file the control plane does
     // not own), the credentials are still gone.

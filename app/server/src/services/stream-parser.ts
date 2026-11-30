@@ -4,6 +4,7 @@ import type { SessionMessage } from '@operationkit/shared'
 import { TRANSCRIPT_DIR } from '../config.js'
 import { evictTimelineCache } from './thread-timeline.js'
 import { redactForStorage } from './secret-redaction.js'
+import { openTranscriptSync } from './jail-path-guard.js'
 
 // ── Helpers ──
 
@@ -446,7 +447,7 @@ function getSessionOutputUnredacted(sessionId: string, jsonlPathOverride?: strin
 
     // Read only new bytes from where we left off
     const startOffset = cached?.byteOffset || 0
-    const fd = fs.openSync(jsonlPath, 'r')
+    const fd = openTranscriptSync(jsonlPath)
     const buf = Buffer.alloc(fileSize - startOffset)
     fs.readSync(fd, buf, 0, buf.length, startOffset)
     fs.closeSync(fd)

@@ -4,6 +4,7 @@
  *
  * No prompt assembly. buildPrompt stays on the prompt-builder.ts facade.
  */
+import { readTranscriptSync } from './jail-path-guard.js'
 import fs from 'fs'
 import path from 'path'
 import { getDb } from '../db/index.js'
@@ -29,7 +30,7 @@ export function extractObjectiveTurns(objectiveId: number): ObjectiveTurn[] {
     const turns: ObjectiveTurn[] = []
     const stampHistory = verifiedSenderStampsEnabled()
     for (const file of files) {
-      const content = fs.readFileSync(path.join(TRANSCRIPT_DIR, file), 'utf-8')
+      const content = readTranscriptSync(path.join(TRANSCRIPT_DIR, file), 'utf-8')
       for (const line of content.split('\n')) {
         const trimmed = line.trim()
         if (!trimmed) continue

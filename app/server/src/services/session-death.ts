@@ -31,6 +31,7 @@ import { extractClaudeSessionId } from './session-jsonl.js'
 import { activeSessions, forgetSpawnClock, spawnSegmentOffset } from './session-registry.js'
 import { computeIsolation } from './session-worktree.js'
 import { scanStreamTelemetry } from './session-telemetry.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 function persistSessionRuntime(sessionId: string, jsonlPath: string, accountId: string | null): void {
   const claudeSessionId = extractClaudeSessionId(jsonlPath)
@@ -264,7 +265,7 @@ export function handleSessionDeath(sessionId: string): SessionDeathResult {
       // and were already attributed to that account on its own death — re-reading
       // them here would falsely bench the current account. Unknown offset (e.g. a
       // session re-adopted after a server restart) → fall back to the whole-file tail.
-      const allLines = fs.readFileSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim())
+      const allLines = readTranscriptSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim())
       const segOffset = spawnSegmentOffset.get(sessionId)
       const tail = (segOffset != null ? allLines.slice(segOffset) : allLines).slice(-5)
       for (const line of tail) {
@@ -364,7 +365,7 @@ export function handleSessionDeath(sessionId: string): SessionDeathResult {
   // Fail-safe-open: any read/parse error leaves turnsExhausted false, so the
   // session simply routes to review as before rather than wedging the poller.
   try {
-    const allLines = fs.readFileSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim())
+    const allLines = readTranscriptSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim())
     const segOffset = spawnSegmentOffset.get(sessionId)
     const tail = (segOffset != null ? allLines.slice(segOffset) : allLines).slice(-5)
     turnsExhausted = detectTurnsExhausted(tail)

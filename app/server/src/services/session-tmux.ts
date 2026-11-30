@@ -38,6 +38,7 @@ import { stageUploadsIntoJail, rewriteUploadPaths } from './jail-uploads.js'
 import type { SeatMount } from './seat-credentials.js'
 import { planJailCardBrowser, planTmuxCardBrowser, refusedBrowserEnv, type CardBrowserPlan } from './card-browser-spawn.js'
 import { buildCardBrowserPromptBlock } from '../lib/card-browser.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 // ── `~`-home false-negative fix (obj 532 / 553) ──
 // Spawned sessions run as OS user `ccuser` with HOME pointed at a per-account
@@ -660,7 +661,7 @@ exit $EXIT_CODE
   // jsonl, so the death-scan attributes rate limits only to events from THIS
   // segment — not a prior account's events left in the shared jsonl by auto-resume.
   let priorLineCount = 0
-  try { priorLineCount = fs.readFileSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim()).length } catch {}
+  try { priorLineCount = readTranscriptSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim()).length } catch {}
   spawnSegmentOffset.set(sessionId, priorLineCount)
 
   if (useJail) {

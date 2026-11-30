@@ -4,6 +4,7 @@
  *
  * No lens calls, no board posts. The review gate stays in daily-retro-gate.ts.
  */
+import { createTranscriptReadStream } from './jail-path-guard.js'
 import fs from 'fs'
 import path from 'path'
 import readline from 'readline'
@@ -126,7 +127,7 @@ export async function scanTranscript(filePath: string): Promise<TranscriptScan> 
 
   let stream: fs.ReadStream
   try {
-    stream = fs.createReadStream(filePath, { encoding: 'utf-8' })
+    stream = createTranscriptReadStream(filePath, { encoding: 'utf-8' })
   } catch {
     return { lines, followups, toolErrors, assistants, unclassified, hasEditAfter: () => false }
   }
