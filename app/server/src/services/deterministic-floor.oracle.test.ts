@@ -34,7 +34,6 @@ import http from 'http'
 import { fileURLToPath } from 'url'
 import Database from 'better-sqlite3'
 import express from 'express'
-import cookieParser from 'cookie-parser'
 import jwt from 'jsonwebtoken'
 
 // The route/poller module graph imports the terminal layer, which loads the
@@ -127,7 +126,7 @@ const token = () =>
 async function patchStatus(id: number, status: string) {
   const res = await fetch(`${baseUrl}/api/objectives/${id}/status`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json', Cookie: `token=${token()}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token()}` },
     body: JSON.stringify({ status }),
   })
   return { status: res.status, json: (await res.json().catch(() => ({}))) as Record<string, any> }
@@ -211,7 +210,6 @@ beforeAll(async () => {
   getDb().prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('outcome_verification_enabled', '0')").run()
   const app = express()
   app.use(express.json())
-  app.use(cookieParser())
   app.use('/api/objectives', objectivesRouter)
   await new Promise<void>(r => {
     server = app.listen(0, () => r())

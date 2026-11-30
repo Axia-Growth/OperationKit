@@ -106,7 +106,6 @@ const tmux = await import('./session-tmux.js')
 const { pollActiveSessions } = await import('./poller-loop.js')
 const { default: objectivesRouter } = await import('../routes/objectives.js')
 const { default: express } = await import('express')
-const { default: cookieParser } = await import('cookie-parser')
 const { default: jwt } = await import('jsonwebtoken')
 
 const PROJECT = 'floor-signal-demo'
@@ -205,7 +204,6 @@ beforeAll(async () => {
 
   const app = express()
   app.use(express.json())
-  app.use(cookieParser())
   app.use('/api/objectives', objectivesRouter)
   await new Promise<void>(r => {
     server = app.listen(0, () => r())
@@ -322,7 +320,7 @@ describe('VERIFIER SIGNAL — deterministic floor catches a real broken build', 
 
     const res = await fetch(`${baseUrl}/api/objectives/${id}/status`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', Cookie: `token=${token}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ status: 'done' }),
     })
     const body = (await res.json()) as { error?: string; floor?: { failedCommand?: string; findings?: string } }
