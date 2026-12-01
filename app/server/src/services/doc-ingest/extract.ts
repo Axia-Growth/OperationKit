@@ -119,8 +119,13 @@ function colIndex(ref: string): number {
   return n - 1
 }
 
-/** Excel serial date (1900 system) → YYYY-MM-DD. */
-export function excelSerialToIso(serial: number): string {
+/**
+ * Excel serial date → YYYY-MM-DD. Workbooks use the 1900 date system by default;
+ * a `<workbookPr date1904="1"/>` workbook counts from 1904-01-01 instead, which is
+ * 1462 days later, so its serials are shifted before the shared conversion.
+ */
+export function excelSerialToIso(serial: number, date1904 = false): string {
+  if (date1904) serial += 1462
   const ms = Math.round((serial - 25569) * 86400 * 1000)
   return new Date(ms).toISOString().slice(0, 10)
 }
@@ -140,6 +145,8 @@ export function extractXlsx(buf: Buffer): Extracted {
   const get = (p: string) => zip.get(p)?.toString('utf8')
   const workbook = get('xl/workbook.xml')
   if (!workbook) throw new UnsupportedFileError('This file is not an Excel workbook (no xl/workbook.xml).')
+  const workbookPr = workbook.match(/<workbookPr\b[^>]*>/)?.[0] ?? ''
+  const date1904 = /^(1|true)$/i.test(attr(workbookPr, 'date1904') ?? '')
 
   const shared: string[] = []
   const sst = get('xl/sharedStrings.xml')
@@ -199,7 +206,7 @@ export function extractXlsx(buf: Buffer): Extracted {
         else if (v !== undefined) {
           val = decodeXmlEntities(v)
           const num = Number(val)
-          if (t !== 'str' && t !== 'e' && dateStyles.has(s) && Number.isFinite(num)) val = excelSerialToIso(num)
+          if (t !== 'str' && t !== 'e' && dateStyles.has(s) && Number.isFinite(num)) val = excelSerialToIso(num, date1904)
         }
         const idx = ref ? colIndex(ref) : row.length
         while (row.length < idx) row.push('')
