@@ -679,6 +679,9 @@ export function applySessionTrustEnv(
         // but must never write it. Every other session kind keeps the
         // read-write token it always had.
         readOnly: sessionKind === 'reviewer',
+        // Issue #166 — POST /api/internal/reviews/:id/criteria accepts the
+        // rubric lock from a `reviewer` token only.
+        kind: sessionKind,
       })
     } catch (err) {
       console.warn('[session-trust] session token not minted:', (err as Error).message)

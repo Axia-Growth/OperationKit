@@ -41,11 +41,28 @@ describe('session token', () => {
 
   it('round-trips a READ-ONLY token (obj 901525 — the reviewer), omitting the flag on an ordinary token', () => {
     const ro = trust.mintSessionToken({ objectiveId: 42, workspace: 'example', actingUserId: 1, readOnly: true })
-    expect(trust.verifySessionToken(ro)).toEqual({ objectiveId: 42, workspace: 'example', actingUserId: 1, readOnly: true })
+    // Minted without `kind`, a read-only token reads as the reviewer (issue #166: only reviewers were ever read-only).
+    expect(trust.verifySessionToken(ro)).toEqual({ objectiveId: 42, workspace: 'example', actingUserId: 1, readOnly: true, kind: 'reviewer' })
     // An ordinary token has no `readOnly` key at all — not `readOnly: false`.
     const rw = trust.mintSessionToken({ objectiveId: 42, workspace: 'example', actingUserId: 1 })
     expect(trust.verifySessionToken(rw)).toEqual({ objectiveId: 42, workspace: 'example', actingUserId: 1 })
     expect(Object.prototype.hasOwnProperty.call(trust.verifySessionToken(rw) ?? {}, 'readOnly')).toBe(false)
+  })
+
+  it('round-trips the session KIND (issue #166), and an ordinary token has none', () => {
+    for (const kind of ['worker', 'arena', 'followup', 'planner', 'reviewer'] as const) {
+      const t = trust.mintSessionToken({ objectiveId: 42, workspace: 'example', actingUserId: 1, kind })
+      expect(trust.verifySessionToken(t)).toEqual({ objectiveId: 42, workspace: 'example', actingUserId: 1, kind })
+    }
+    const plain = trust.verifySessionToken(trust.mintSessionToken({ objectiveId: 42, workspace: 'example', actingUserId: 1 }))
+    expect(Object.prototype.hasOwnProperty.call(plain ?? {}, 'kind')).toBe(false)
+  })
+
+  it('a legacy READ-ONLY payload with no kind claim verifies as the reviewer (tokens minted before #166)', () => {
+    // Minted without `kind`: the payload is exactly {o,w,u,e,ro:1}, as before #166.
+    const legacy = trust.mintSessionToken({ objectiveId: 42, workspace: 'example', actingUserId: 1, readOnly: true })
+    expect(JSON.parse(Buffer.from(legacy.slice(4).split('.')[0], 'base64url').toString())).not.toHaveProperty('k')
+    expect(trust.verifySessionToken(legacy)).toEqual({ objectiveId: 42, workspace: 'example', actingUserId: 1, readOnly: true, kind: 'reviewer' })
   })
 
   it('rejects a tampered payload (cannot re-point the token at another card/workspace)', () => {
@@ -100,7 +117,9 @@ describe('applySessionTrustEnv', () => {
     applySessionTrustEnv(env, obj, 3)
     expect(env.JWT_SECRET).toBeUndefined()
     expect(env.CC_OBJECTIVE_ID).toBe('9')
-    expect(trust.verifySessionToken(env.CC_SESSION_TOKEN)).toEqual({ objectiveId: 9, workspace: 'example', actingUserId: 3 })
+    // A spawn names its session kind (default worker) so the reviewer-only
+    // rubric lock can tell a worker's token from the reviewer's (issue #166).
+    expect(trust.verifySessionToken(env.CC_SESSION_TOKEN)).toEqual({ objectiveId: 9, workspace: 'example', actingUserId: 3, kind: 'worker' })
   })
 
   // ── obj 900204: knowledge-base access ─────────────────────────────────────
@@ -110,7 +129,7 @@ describe('applySessionTrustEnv', () => {
     expect(trust.sessionKbAccessEnabled()).toBe(true)
     const env: Record<string, string> = { JWT_SECRET: 'x', CC_JWT_SECRET: 'y', A: '1' }
     applySessionTrustEnv(env, obj, 7)
-    expect(trust.verifySessionToken(env.CC_SESSION_TOKEN)).toEqual({ objectiveId: 9, workspace: 'example', actingUserId: 7 })
+    expect(trust.verifySessionToken(env.CC_SESSION_TOKEN)).toEqual({ objectiveId: 9, workspace: 'example', actingUserId: 7, kind: 'worker' })
     expect(env.CC_OBJECTIVE_ID).toBe('9')
     expect(env.A).toBe('1')
   })
