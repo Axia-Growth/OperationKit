@@ -99,7 +99,19 @@ export interface SessionTokenClaims {
    * byte-identically.
    */
   readOnly?: boolean
+  /**
+   * Issue #166 — which kind of session this token was minted for. Only a
+   * `reviewer` may lock a card's review rubric (POST /reviews/:id/criteria):
+   * a worker holding the same card's token must never set its own bar.
+   * Omitted on tokens minted without a kind. On verify, a legacy payload that
+   * carries `ro: 1` but no `k` reads as `reviewer` (only reviewer tokens were
+   * ever read-only), so tokens minted before this claim keep working.
+   */
+  kind?: SessionTokenKind
 }
+
+export type SessionTokenKind = 'worker' | 'arena' | 'followup' | 'planner' | 'reviewer'
+const SESSION_TOKEN_KINDS: readonly string[] = ['worker', 'arena', 'followup', 'planner', 'reviewer']
 
 function key(): Buffer {
   return crypto.createHmac('sha256', getJwtSecret()).update('cc-session-token-v1').digest()
@@ -117,6 +129,7 @@ export function mintSessionToken(claims: SessionTokenClaims, now = Date.now(), t
       u: claims.actingUserId,
       e: now + ttlMs,
       ...(claims.readOnly ? { ro: 1 } : {}),
+      ...(claims.kind !== undefined ? { k: claims.kind } : {}),
     }),
   ).toString('base64url')
   return `${SESSION_TOKEN_PREFIX}${payload}.${sign(payload)}`
@@ -132,13 +145,16 @@ export function verifySessionToken(token: string | undefined | null, now = Date.
   const expected = Buffer.from(sign(payload))
   if (mac.length !== expected.length || !crypto.timingSafeEqual(mac, expected)) return null
   try {
-    const p = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { o: unknown; w: unknown; u: unknown; e: unknown; ro?: unknown }
+    const p = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { o: unknown; w: unknown; u: unknown; e: unknown; ro?: unknown; k?: unknown }
     if (typeof p.o !== 'number' || typeof p.w !== 'string' || typeof p.e !== 'number' || p.e < now) return null
+    const kind: SessionTokenKind | undefined =
+      typeof p.k === 'string' && SESSION_TOKEN_KINDS.includes(p.k) ? (p.k as SessionTokenKind) : p.ro === 1 ? 'reviewer' : undefined
     return {
       objectiveId: p.o,
       workspace: p.w,
       actingUserId: typeof p.u === 'number' ? p.u : null,
       ...(p.ro === 1 ? { readOnly: true } : {}),
+      ...(kind !== undefined ? { kind } : {}),
     }
   } catch {
     return null
