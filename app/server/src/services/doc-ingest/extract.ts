@@ -392,7 +392,27 @@ export function pdfContentToText(content: string): string {
   return out
 }
 
-export function extractPdfBuiltin(buf: Buffer): { text: string; pages: number } {
+/** A page with no run of three letters is treated as unreadable (a scan, a drawing, an empty sheet). */
+const READABLE_TEXT = /[A-Za-z]{3,}/
+
+/** pdftotext ends every page with a form feed; split on them and drop the empty tail. */
+export function splitPdftotextPages(raw: string): string[] {
+  const parts = raw.split('\f')
+  if (parts.length > 1 && !parts[parts.length - 1].trim()) parts.pop()
+  return parts
+}
+
+/** Names the pages with no readable text, or null when none or all of them are empty (#162). */
+export function unreadablePagesWarning(pageTexts: string[]): string | null {
+  const empty = pageTexts.flatMap((t, i) => (READABLE_TEXT.test(t) ? [] : [i + 1]))
+  if (empty.length === 0 || empty.length === pageTexts.length) return null
+  const many = empty.length > 1
+  return `Page${many ? 's' : ''} ${empty.join(', ')} ${many ? 'have' : 'has'} no readable text. ${many ? 'They' : 'It'} may be ` +
+    `${many ? 'scanned images' : 'a scanned image'} — ask for the original or an OCR'd copy.`
+}
+
+/** `textParts` counts content streams that yielded text; the reader has no per-page view. */
+export function extractPdfBuiltin(buf: Buffer): { text: string; pages: number; textParts: number } {
   const raw = buf.toString('latin1')
   const pages = (raw.match(/\/Type\s*\/Page(?![s\w])/g) ?? []).length
   const parts: string[] = []
@@ -414,7 +434,7 @@ export function extractPdfBuiltin(buf: Buffer): { text: string; pages: number } 
     if (text.trim()) parts.push(text)
   }
   const text = parts.join('\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
-  return { text, pages }
+  return { text, pages, textParts: parts.length }
 }
 
 export function extractPdf(buf: Buffer): Extracted {
@@ -422,21 +442,30 @@ export function extractPdf(buf: Buffer): Extracted {
   const warnings: string[] = []
   let text = ''
   let pages = 0
+  let partial: string | null = null
   if (pdftotextAvailable()) {
     try {
-      text = execFileSync('pdftotext', ['-layout', '-q', '-', '-'], { input: buf, maxBuffer: 64 * 1024 * 1024, timeout: 60_000 }).toString('utf8')
-      pages = (text.match(/\f/g) ?? []).length || 0
-      text = text.replace(/\f/g, '\n\n').trim()
+      const raw = execFileSync('pdftotext', ['-layout', '-q', '-', '-'], { input: buf, maxBuffer: 64 * 1024 * 1024, timeout: 60_000 }).toString('utf8')
+      const pageTexts = splitPdftotextPages(raw)
+      pages = pageTexts.length
+      partial = unreadablePagesWarning(pageTexts)
+      text = pageTexts.join('\n\n').trim()
     } catch { text = '' }
   }
   if (!text) {
     const r = extractPdfBuiltin(buf)
     text = r.text
     pages = r.pages
+    // Streams, not pages: fewer text streams than pages means some pages had nothing to read.
+    partial = r.pages > 1 && r.textParts < r.pages
+      ? `Only ${r.textParts} of ${r.pages} pages had readable text. The rest may be scanned images — ask for the original or an OCR'd copy.`
+      : null
   }
-  if (!text.trim() || !/[A-Za-z]{3,}/.test(text)) {
+  if (!text.trim() || !READABLE_TEXT.test(text)) {
     warnings.push('No readable text found in this PDF. It may be a scanned image — ask for the original document or an OCR\'d copy.')
     text = ''
+  } else if (partial) {
+    warnings.push(partial)
   }
   return { kind: 'pdf', markdown: text, pages, warnings }
 }
