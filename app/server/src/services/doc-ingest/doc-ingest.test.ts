@@ -4,7 +4,7 @@ import os from 'os'
 import path from 'path'
 import zlib from 'zlib'
 import { writeZip, readZip } from './zip.js'
-import { extractDocument, kindForFile, sniffDelimiter, UnsupportedFileError } from './extract.js'
+import { excelSerialToIso, extractDocument, kindForFile, sniffDelimiter, UnsupportedFileError } from './extract.js'
 import { upsertEntityNote, notePathFor, relLink, slugify, loadEntityIndex, sameOrganization, writeOrganized, type Entity, type SourceRef } from './notes.js'
 import { applyNameGroups, claimInbox, drainQueue, ingestOne, mergeOrganized, reconcileNames, parseOrganizeReply, readManifest, recoverInterrupted, requeue, splitForOrganize } from './ingest.js'
 import { askKnowledgeBase, rankNotes, terms } from './ask.js'
@@ -12,10 +12,11 @@ import { createIngestLlm, credentialSource } from './llm.js'
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
-function xlsx(): Buffer {
+function xlsx(opts?: { date1904?: string }): Buffer {
+  const workbookPr = opts?.date1904 === undefined ? '' : `<workbookPr date1904="${opts.date1904}"/>`
   return writeZip([
     ['[Content_Types].xml', '<Types/>'],
-    ['xl/workbook.xml', '<workbook><sheets><sheet name="2023 orders" sheetId="1" r:id="rId1"/><sheet name="Notes" sheetId="2" r:id="rId2"/></sheets></workbook>'],
+    ['xl/workbook.xml', `<workbook>${workbookPr}<sheets><sheet name="2023 orders" sheetId="1" r:id="rId1"/><sheet name="Notes" sheetId="2" r:id="rId2"/></sheets></workbook>`],
     ['xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/></Relationships>'],
     ['xl/sharedStrings.xml', '<sst><si><t>Customer Name</t></si><si><t>Rev ($M)</t></si><si><t>Date</t></si><si><t>Acme &amp; Sons</t></si><si><r><t>Lost</t></r><r><t> - price</t></r></si></sst>'],
     ['xl/styles.xml', '<styleSheet><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>'],
@@ -76,6 +77,16 @@ describe('extract', () => {
     expect(ex.markdown).toContain('Acme & Sons | 12.4 | 2023-03-15 |  | Lost - price')
     expect(ex.markdown).toContain('free text \\| with pipe')
     expect(ex.markdown).toContain('2 non-empty row(s)')
+  })
+
+  it('honours the 1904 date system declared in workbookPr (issue #137)', () => {
+    for (const date1904 of ['1', 'true']) {
+      const ex = extractDocument('Mac Prices.xlsx', xlsx({ date1904 }))
+      expect(ex.markdown).toContain('Acme & Sons | 12.4 | 2027-03-16 |')
+    }
+    expect(extractDocument('x.xlsx', xlsx({ date1904: '0' })).markdown).toContain('| 2023-03-15 |')
+    expect(excelSerialToIso(1, true)).toBe('1904-01-02')
+    expect(excelSerialToIso(1)).toBe('1899-12-31')
   })
 
   it('reads CSV with quoted commas and a BOM', () => {
