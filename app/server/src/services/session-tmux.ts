@@ -38,6 +38,7 @@ import { stageUploadsIntoJail, rewriteUploadPaths } from './jail-uploads.js'
 import type { SeatMount } from './seat-credentials.js'
 import { planJailCardBrowser, planTmuxCardBrowser, refusedBrowserEnv, type CardBrowserPlan } from './card-browser-spawn.js'
 import { buildCardBrowserPromptBlock } from '../lib/card-browser.js'
+import { shellQuote } from '../lib/shell-quote.js'
 
 // ── `~`-home false-negative fix (obj 532 / 553) ──
 // Spawned sessions run as OS user `ccuser` with HOME pointed at a per-account
@@ -501,8 +502,10 @@ export function spawnInTmux(opts: {
     delete fullEnv.ANTHROPIC_AUTH_TOKEN
   }
   const engine = getModelEngine(model)
+  // Single-quoted so a secret with `$`, backticks or line breaks reaches the
+  // session unchanged (and nothing in it is ever executed). Issue #160.
   const envExports = Object.entries(fullEnv)
-    .map(([k, v]) => `export ${k}=${JSON.stringify(v)}`)
+    .map(([k, v]) => `export ${k}=${shellQuote(v)}`)
     .join('\n')
 
   // Write wrapper script — runs Claude (or Codex), then cleans up.
@@ -636,7 +639,7 @@ ${envExports}
 # ccuser-writable dir on the persistent /app/data volume), put it ahead of the
 # image's copy. Guarded on the binary actually existing, so this is a no-op in jail
 # mode (where /app/data is not mounted) and on a freshly rebuilt image.
-CC_CLI_BIN_DIR=${JSON.stringify(cliBinDir)}
+CC_CLI_BIN_DIR=${shellQuote(cliBinDir)}
 if [ -x "$CC_CLI_BIN_DIR/claude" ]; then export PATH="$CC_CLI_BIN_DIR:$PATH"; fi
 ${buildWorkdirGuard({
   workdirGuest: JSON.stringify(workdirGuest),
