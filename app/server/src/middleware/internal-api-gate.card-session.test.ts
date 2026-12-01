@@ -52,6 +52,7 @@ let otherToken: string
 let reviewed: number // a card in AI review (its reviewer holds reviewerToken)
 let reviewedPeer: number // a different card in AI review
 let reviewerToken: string
+let workerToken: string // the WORKER's token for `reviewed` — same card, must not lock the rubric (#166)
 
 function insert(sql: string, ...args: unknown[]): number {
   return Number(getDb().prepare(sql).run(...args).lastInsertRowid)
@@ -86,7 +87,8 @@ beforeAll(async () => {
   // A card under AI review: the reviewer's token is minted for the card it reviews.
   reviewed = insert("INSERT INTO objectives (title, workspace, status) VALUES ('card under review', 'ws-a', 'review')")
   reviewedPeer = insert("INSERT INTO objectives (title, workspace, status) VALUES ('another card under review', 'ws-a', 'review')")
-  reviewerToken = mintSessionToken({ objectiveId: reviewed, workspace: 'ws-a', actingUserId: null })
+  reviewerToken = mintSessionToken({ objectiveId: reviewed, workspace: 'ws-a', actingUserId: null, kind: 'reviewer' })
+  workerToken = mintSessionToken({ objectiveId: reviewed, workspace: 'ws-a', actingUserId: null, kind: 'worker' })
 
   const app = express()
   app.set('trust proxy', 'loopback, uniquelocal')
@@ -308,6 +310,15 @@ describe('criterion 4a — cross-card writes, board reads and Full access are NO
 describe('criterion 3 — a jailed AI reviewer locks and reads the rubric of ITS card only', () => {
   const rubric = [{ id: 'gate-scope', criterion: 'Jailed sessions reach only their own card', type: 'functional', method: 'api' }]
 
+  // Issue #166: runs BEFORE the reviewer locks, so the refusal (not a 409) is what is tested.
+  it("the WORKER's token for N cannot lock N's rubric → 403 not_reviewer, nothing stored", async () => {
+    const r = await call('POST', `/reviews/${reviewed}/criteria`, { tok: workerToken, body: { criteria: rubric } })
+    expect(r.status).toBe(403)
+    expect(r.json).toEqual({ error: 'Only the AI reviewer may lock the rubric', code: 'not_reviewer' })
+    const row = getDb().prepare('SELECT acceptance_criteria FROM objectives WHERE id = ?').get(reviewed) as { acceptance_criteria: string | null }
+    expect(row.acceptance_criteria).toBeNull()
+  })
+
   it('POST /reviews/N/criteria with the token for N → 201 and the rubric is locked on N', async () => {
     const r = await call('POST', `/reviews/${reviewed}/criteria`, { tok: reviewerToken, body: { criteria: rubric } })
     expect(r.status).toBe(201)
@@ -322,6 +333,8 @@ describe('criterion 3 — a jailed AI reviewer locks and reads the rubric of ITS
     const r = await call('GET', `/reviews/${reviewed}/criteria`, { tok: reviewerToken })
     expect(r.status).toBe(200)
     expect(r.json.criteria).toEqual(rubric)
+    // Reading stays open to the card's other sessions; only the lock is reviewer-only (#166).
+    expect((await call('GET', `/reviews/${reviewed}/criteria`, { tok: workerToken })).json.criteria).toEqual(rubric)
   })
 
   it('the same token on /reviews/M/criteria (another card) → 403, and M is untouched', async () => {

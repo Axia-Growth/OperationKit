@@ -50,7 +50,7 @@ import type { Request, Response } from 'express'
 import type Database from 'better-sqlite3'
 import { getDb } from '../db/index.js'
 import { isSandboxPeer } from './is-localhost.js'
-import { sessionTokenFromHeaders, verifySessionToken } from './session-trust.js'
+import { sessionTokenFromHeaders, verifySessionToken, type SessionTokenKind } from './session-trust.js'
 import { hasValidInternalSecret } from '../middleware/internal-secret.js'
 import { hasValidObjectivesToken } from '../middleware/objectives-token.js'
 import { authorizeHighAgencyWakeRequest, type HighAgencyWake, type WakeScope } from './high-agency-wake-scope.js'
@@ -76,6 +76,9 @@ export const CARD_SESSION_ROUTES: readonly RouteRule[] = [
   { methods: ['POST'], pattern: new RegExp(`^/objectives/${ID}/fanout$`), scope: 'own' },
   // The AI reviewer's rubric lock (session-reviewer-prompt.ts Step 0). A reviewer's
   // token is minted for the card it reviews, so `:id` = the token's card here too.
+  // Every session of the card may GET the rubric; the POST (the lock) is
+  // reviewer-only — the handler refuses any other token kind (issue #166), so
+  // a worker cannot set the bar it will be graded against.
   { methods: ['GET', 'POST'], pattern: new RegExp(`^/reviews/${ID}/criteria$`), scope: 'own' },
   { methods: ['POST'], pattern: /^\/objectives$/, scope: 'create' },
   { methods: ['POST'], pattern: /^\/pr-created$/, scope: 'pr' },
@@ -130,6 +133,8 @@ export interface CardSessionCaller {
   agent_context: string | null
   owner_bot: string | null
   routine_id: number | null
+  /** The token's session kind (issue #166); absent on a token minted without one. */
+  kind?: SessionTokenKind
 }
 
 /**
@@ -158,7 +163,14 @@ export function resolveCardSessionCaller(
     const ws = (row.workspace || '').trim()
     // The token's workspace claim must still be the card's workspace.
     if (!ws || ws !== claims.workspace) return null
-    return { id: row.id, workspace: ws, agent_context: row.agent_context, owner_bot: row.owner_bot, routine_id: row.routine_id }
+    return {
+      id: row.id,
+      workspace: ws,
+      agent_context: row.agent_context,
+      owner_bot: row.owner_bot,
+      routine_id: row.routine_id,
+      ...(claims.kind !== undefined ? { kind: claims.kind } : {}),
+    }
   } catch {
     return null
   }
