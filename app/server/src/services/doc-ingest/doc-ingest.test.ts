@@ -4,7 +4,7 @@ import os from 'os'
 import path from 'path'
 import zlib from 'zlib'
 import { writeZip, readZip } from './zip.js'
-import { extractDocument, kindForFile, sniffDelimiter, UnsupportedFileError } from './extract.js'
+import { extractDocument, kindForFile, sniffDelimiter, splitPdftotextPages, unreadablePagesWarning, UnsupportedFileError } from './extract.js'
 import { upsertEntityNote, notePathFor, relLink, slugify, loadEntityIndex, sameOrganization, writeOrganized, type Entity, type SourceRef } from './notes.js'
 import { applyNameGroups, claimInbox, drainQueue, ingestOne, mergeOrganized, reconcileNames, parseOrganizeReply, readManifest, recoverInterrupted, requeue, splitForOrganize } from './ingest.js'
 import { askKnowledgeBase, rankNotes, terms } from './ask.js'
@@ -39,21 +39,31 @@ function docx(): Buffer {
   ])
 }
 
-function pdf(lines: string[]): Buffer {
-  const content = `BT /F1 12 Tf 72 720 Td ${lines.map(l => `(${l.replace(/[()\\]/g, m => `\\${m}`)}) Tj 0 -16 Td`).join(' ')} ET`
-  const stream = zlib.deflateSync(Buffer.from(content, 'latin1'))
+/** A minimal PDF. Each entry is a page: text lines, or `null` for an image-only (scanned) page. */
+function pdf(pages: string[] | Array<string[] | null>): Buffer {
+  const pageList = (typeof pages[0] === 'string' ? [pages] : pages) as Array<string[] | null>
+  const stream = (dict: string, data: Buffer) =>
+    Buffer.concat([Buffer.from(`${dict.replace('%LEN%', String(data.length))}\nstream\n`), data, Buffer.from('\nendstream')])
+  const fontId = 3 + pageList.reduce((n, lines) => n + (lines ? 2 : 3), 0)
+  const objs: Array<string | Buffer> = ['<< /Type /Catalog /Pages 2 0 R >>', '']
+  const kids: string[] = []
+  for (const lines of pageList) {
+    const pageId = objs.length + 1
+    kids.push(`${pageId} 0 R`)
+    if (lines) {
+      objs.push(`<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${pageId + 1} 0 R >>`)
+      const content = `BT /F1 12 Tf 72 720 Td ${lines.map(l => `(${l.replace(/[()\\]/g, m => `\\${m}`)}) Tj 0 -16 Td`).join(' ')} ET`
+      objs.push(stream('<< /Length %LEN% /Filter /FlateDecode >>', zlib.deflateSync(Buffer.from(content, 'latin1'))))
+    } else {
+      objs.push(`<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im1 ${pageId + 2} 0 R >> >> /Contents ${pageId + 1} 0 R >>`)
+      objs.push(stream('<< /Length %LEN% >>', Buffer.from('q 612 0 0 792 0 0 cm /Im1 Do Q', 'latin1')))
+      objs.push(stream('<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length %LEN% >>', Buffer.from([0x80])))
+    }
+  }
+  objs[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pageList.length} >>`
+  objs.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
   const parts: Buffer[] = [Buffer.from('%PDF-1.4\n')]
-  const objs = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
-    null,
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
-  ]
-  objs.forEach((o, i) => {
-    if (o === null) parts.push(Buffer.from(`${i + 1} 0 obj\n<< /Length ${stream.length} /Filter /FlateDecode >>\nstream\n`), stream, Buffer.from('\nendstream\nendobj\n'))
-    else parts.push(Buffer.from(`${i + 1} 0 obj\n${o}\nendobj\n`))
-  })
+  objs.forEach((o, i) => parts.push(Buffer.from(`${i + 1} 0 obj\n`), Buffer.isBuffer(o) ? o : Buffer.from(o), Buffer.from('\nendobj\n')))
   parts.push(Buffer.from('trailer\n<< /Root 1 0 R >>\n%%EOF\n'))
   return Buffer.concat(parts)
 }
@@ -133,6 +143,26 @@ describe('extract', () => {
     expect(ex.markdown).toContain('Customer Policies (2025)')
     expect(ex.markdown).toContain('Late cancellation fee $40')
     expect(ex.warnings).toEqual([])
+  })
+
+  it('warns about the scanned page of a mixed text-and-image PDF instead of dropping it silently (#162)', () => {
+    const ex = extractDocument('estimate.pdf', pdf([['Cover letter: the signed estimate is on page two.'], null]))
+    expect(ex.pages).toBe(2)
+    expect(ex.markdown).toContain('signed estimate is on page two')
+    expect(ex.warnings).toEqual([expect.stringMatching(/^Only 1 of 2 pages had readable text/)])
+    // Every page scanned: the whole-document warning, as before.
+    const scanned = extractDocument('scan.pdf', pdf([null, null]))
+    expect(scanned.markdown).toBe('')
+    expect(scanned.warnings).toEqual([expect.stringMatching(/^No readable text found in this PDF/)])
+  })
+
+  it('names the unreadable pages of pdftotext output, page by page (#162)', () => {
+    expect(splitPdftotextPages('Page one text\f\f  \fPage four\f')).toEqual(['Page one text', '', '  ', 'Page four'])
+    expect(unreadablePagesWarning(['Cover letter', '', 'Estimate'])).toBe(
+      "Page 2 has no readable text. It may be a scanned image — ask for the original or an OCR'd copy.")
+    expect(unreadablePagesWarning(['Cover letter', '', '  ', 'A1'])).toMatch(/^Pages 2, 3, 4 have no readable text\. They may be scanned images/)
+    expect(unreadablePagesWarning(['Cover letter', 'Estimate'])).toBeNull()
+    expect(unreadablePagesWarning(['', ''])).toBeNull()
   })
 
   it('cleans VTT transcripts down to speaker lines', () => {
