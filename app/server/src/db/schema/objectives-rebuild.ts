@@ -12,6 +12,7 @@
  * real index set from `sqlite_master` first and restores all of them.
  */
 import type Database from 'better-sqlite3'
+import { withForeignKeysOff } from './foreign-keys-off.js'
 
 export interface RebuildOverrides {
   /** Column name → full column definition to emit instead of the derived one.
@@ -73,7 +74,9 @@ export function rebuildObjectivesTable(db: Database.Database, overrides: Rebuild
 
   const recreateTriggers = triggers.map(t => `${t.sql};`).join('\n      ')
 
-  db.exec(`
+  // Foreign keys off for the DROP: otherwise it cascades into objective_reviews
+  // and every other child table. See foreign-keys-off.ts.
+  withForeignKeysOff(db, () => db.exec(`
       BEGIN;
       CREATE TABLE objectives_new (
         ${colDefs}
@@ -85,5 +88,5 @@ export function rebuildObjectivesTable(db: Database.Database, overrides: Rebuild
       ${recreateIndexes}
       ${recreateTriggers}
       COMMIT;
-  `)
+  `))
 }
