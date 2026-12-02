@@ -414,6 +414,20 @@ function assertSeccompProfile(p: string): void {
   }
 }
 
+/**
+ * obj 901945 (Neon audit N2) — everything in the jail, git included, runs as
+ * this user, so it must never be root. Only a numeric `uid[:gid]` is accepted:
+ * a NAME (`root`, `root:root`, `0x0`, ` 0`) is resolved by the image's
+ * /etc/passwd, which the check here cannot see, so it is refused outright. uid 0
+ * and gid 0 are both refused (gid 0 reads every root-group file).
+ */
+export function assertJailUser(user: string): void {
+  const m = /^(\d{1,10})(?::(\d{1,10}))?$/.exec(user)
+  if (!m || Number(m[1]) === 0 || (m[2] !== undefined && Number(m[2]) === 0)) {
+    throw new Error(`jail user must be non-root numeric uid[:gid], got ${JSON.stringify(user)}`)
+  }
+}
+
 export function jailName(id: string | number): string {
   const s = String(id)
   assertJailId(s)
@@ -448,9 +462,7 @@ export function buildJailRunArgv(opts: CreateJailOpts): string[] {
   assertAbsolute('homePath', homePath)
   if (envFilePath) assertAbsolute('envFilePath', envFilePath)
   if (!image) throw new Error('image is required')
-  if (user.split(':')[0] === '0' || user === 'root') {
-    throw new Error('jail user must be non-root')
-  }
+  assertJailUser(user)
   assertTmpSize(tmpSize)
   if (claudeTmpdir) assertClaudeTmpdir(claudeTmpdir)
 

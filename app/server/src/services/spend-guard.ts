@@ -68,7 +68,9 @@ import type { Database } from 'better-sqlite3'
 import { execFileSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
-import type { SpendEffortTier, SpendGuardStage, SpendGuardView } from '@operationkit/shared'
+import type { Objective, SpendEffortTier, SpendGuardStage, SpendGuardView } from '@operationkit/shared'
+import { resolveWorkdir } from './prompt-builder-workdir.js'
+import { SessionGitRefused, runSessionGitSync, sessionGitTarget } from './session-git.js'
 import { parseFiniteCeiling, resolveConfiguredCeiling } from './job-accounting.js'
 import { budgetCeilingForEffort } from './poller-decisions.js'
 
@@ -483,8 +485,34 @@ const usd = (n: number) => `$${n.toFixed(2)}`
 
 export type GitRunner = (cwd: string, args: string[]) => string
 
+/**
+ * Plain git in `cwd`, as whoever runs the server. Only for a repo the control
+ * plane itself owns (tests use it on throwaway repos). A CARD's worktree must go
+ * through {@link sessionCheckpointGit} instead (obj 901945).
+ */
 export const defaultGit: GitRunner = (cwd, args) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] })
+
+/**
+ * obj 901945 (Neon audit N2) — the runner the spend guard checkpoints a CARD's
+ * worktree with. The worktree is session-controlled, so its `.git` pointer is
+ * never followed: git runs pinned to the trusted project repo's validated admin
+ * dir, with hooks / fsmonitor / global config off, and never as root
+ * (services/session-git.ts). A worktree whose pointer does not validate is
+ * refused and the checkpoint is reported as failed — the session's own commits
+ * are untouched.
+ */
+export function sessionCheckpointGit(objective: GuardObjective, resolveProjectDir: (o: GuardObjective) => string = o => resolveWorkdir(o as unknown as Objective)): GitRunner {
+  return (cwd, args) => {
+    let projectDir: string
+    try { projectDir = resolveProjectDir(objective) } catch (err) {
+      throw new SessionGitRefused(`no trusted project checkout for obj ${objective.id}: ${(err as Error).message}`)
+    }
+    const target = sessionGitTarget(projectDir, cwd)
+    if (!target) throw new SessionGitRefused(`worktree ${cwd} is not a separate worktree of ${projectDir}`)
+    return runSessionGitSync(target, args)
+  }
+}
 
 export interface CheckpointResult {
   state: 'no-worktree' | 'clean' | 'committed' | 'failed'
@@ -509,7 +537,9 @@ export function checkpointWorktree(dir: string, label: string, git: GitRunner = 
       if (git(dir, ['rev-parse', '--is-inside-work-tree']).trim() !== 'true') {
         return { state: 'no-worktree', sha: null, aborted, error: null }
       }
-    } catch {
+    } catch (err) {
+      // obj 901945: an untrusted git pointer is a refusal, not "no worktree".
+      if (err instanceof SessionGitRefused) return { state: 'failed', sha: null, aborted, error: err.message.slice(0, 300) }
       return { state: 'no-worktree', sha: null, aborted, error: null }
     }
     const gitPath = (name: string) => {
@@ -732,7 +762,7 @@ export async function runSpendProjectionGuard(
       } catch (err) {
         console.error(`[spend-guard] stopJob failed for obj ${objective.id}:`, err)
       }
-      const cp = (deps.checkpoint ?? ((o: GuardObjective) => checkpointWorktree(`/tmp/cc-worktree-${o.id}`, `obj ${o.id} parked at ${usd(spentUsd)}`)))(objective)
+      const cp = (deps.checkpoint ?? ((o: GuardObjective) => checkpointWorktree(`/tmp/cc-worktree-${o.id}`, `obj ${o.id} parked at ${usd(spentUsd)}`, sessionCheckpointGit(o))))(objective)
       const reason =
         `${head} ${describeCheckpoint(cp)} ` +
         'To continue, raise the ceiling in the card\'s spend panel, then resume.'

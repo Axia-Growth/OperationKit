@@ -30,6 +30,7 @@
 import fs from 'fs'
 import type Database from 'better-sqlite3'
 import type { MessageSender, Objective } from '@operationkit/shared'
+import { openTranscriptSync } from './jail-path-guard.js'
 export { initFollowUpQueueSchema } from '../db/schema/followup-queue.js'
 
 export const FOLLOWUP_QUEUE_ENABLED_KEY = 'followup_queue_enabled'
@@ -125,7 +126,7 @@ export function workerActivityMs(jsonlPath: string, pending: Pick<QueuedFollowUp
   if (mtime === null || pending.length === 0) return mtime
   let lastIsQueuedBubble = false
   try {
-    const fd = fs.openSync(jsonlPath, 'r')
+    const fd = openTranscriptSync(jsonlPath)
     try {
       const size = fs.fstatSync(fd).size
       const len = Math.min(size, 64_000)

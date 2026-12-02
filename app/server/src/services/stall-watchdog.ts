@@ -49,6 +49,7 @@ import fs from 'fs'
 import path from 'path'
 import type Database from 'better-sqlite3'
 import type { Objective } from '@operationkit/shared'
+import { openTranscriptSync } from './jail-path-guard.js'
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
@@ -170,7 +171,7 @@ export function probeTranscript(jsonlPath: string | null): TranscriptProbe {
   try { st = fs.statSync(jsonlPath) } catch { return EMPTY_PROBE }
   let lines: string[] = []
   try {
-    const fd = fs.openSync(jsonlPath, 'r')
+    const fd = openTranscriptSync(jsonlPath)
     try {
       const start = Math.max(0, st.size - PROBE_TAIL_BYTES)
       const buf = Buffer.alloc(st.size - start)

@@ -77,10 +77,11 @@ import {
   SessionLeaseConflictError,
 } from './session-manager.js'
 import { resolveWriteWorkspace } from './workspaces.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 function transcriptCwd(jsonlPath: string): string | null {
   try {
-    const content = fs.readFileSync(jsonlPath, 'utf-8')
+    const content = readTranscriptSync(jsonlPath, 'utf-8')
     for (const line of content.split('\n')) {
       if (!line.includes('"cwd"')) continue
       try {

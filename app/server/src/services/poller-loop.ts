@@ -142,6 +142,7 @@ import { computeLiveObjectiveSpend } from './session-usage.js'
 import { teardownObjectiveJob } from './job-teardown.js'
 import { releaseBranchLeasesForObjective } from './branch-lease.js'
 import { captureReviewHeadSha } from './review-head.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 /** obj 900372 — how long a still-running session keeps its session_id after its card
  *  is moved to review (it is finishing its turn), before the sweep clears it anyway. */
@@ -182,7 +183,7 @@ export function handleAbnormalEndProd(objective: Objective): boolean {
     return handleAbnormalEnd(objective, {
       db,
       now: () => Date.now(),
-      readLines: (sid) => fs.readFileSync(workerTranscriptPath(sid), 'utf-8').split('\n'),
+      readLines: (sid) => readTranscriptSync(workerTranscriptPath(sid), 'utf-8').split('\n'),
       resume: (obj, message) => {
         runMachineStatusUpdate(db, "UPDATE objectives SET status = 'working', updated_at = datetime('now') WHERE id = ?", obj.id)
         sendFollowUp(obj.session_id!, message, obj)
@@ -239,9 +240,9 @@ function workerLogPath(sessionId: string): string {
 function readStartupFailure(sessionId: string): StartupFailure | null {
   try {
     let jsonl = ''
-    try { jsonl = fs.readFileSync(workerTranscriptPath(sessionId), 'utf-8') } catch { jsonl = '' }
+    try { jsonl = readTranscriptSync(workerTranscriptPath(sessionId), 'utf-8') } catch { jsonl = '' }
     let log = ''
-    try { log = fs.readFileSync(workerLogPath(sessionId), 'utf-8') } catch { log = '' }
+    try { log = readTranscriptSync(workerLogPath(sessionId), 'utf-8') } catch { log = '' }
     return detectStartupFailure({ jsonlLines: jsonl.split('\n').filter(l => l.trim()), logText: log })
   } catch {
     return null
@@ -903,7 +904,7 @@ export async function pollActiveSessions(): Promise<void> {
         !isPrAutolinkKilled(db)
       ) {
         try {
-          const transcript = fs.readFileSync(workerTranscriptPath(objective.session_id!), 'utf-8')
+          const transcript = readTranscriptSync(workerTranscriptPath(objective.session_id!), 'utf-8')
           const linked = await relinkPrFromTranscript(db, objective, transcript.split('\n'), realGhExec)
           if (linked.linked) {
             if (linked.pr_number != null) objective.pr_number = linked.pr_number

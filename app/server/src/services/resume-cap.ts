@@ -32,6 +32,7 @@ import fs from 'fs'
 import type { Database } from 'better-sqlite3'
 import type { Objective } from '@operationkit/shared'
 import { sumResultEventsFromContent } from './session-usage.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 export const FRESH_SEEDED_REASON = 'fresh_seeded_after_cap'
 export const CHAIN_RESET_EVENT_TYPE = 'chain_reset'
@@ -105,7 +106,7 @@ export function chainTokensFromContent(content: string): number {
 
 export function chainTokens(jsonlPath: string): number {
   try {
-    return chainTokensFromContent(fs.readFileSync(jsonlPath, 'utf-8'))
+    return chainTokensFromContent(readTranscriptSync(jsonlPath, 'utf-8'))
   } catch {
     return 0
   }
@@ -270,7 +271,7 @@ export function assembleSeededFollowUpPrompt(basePrompt: string, seed: string, m
 export function postResetSessionId(jsonlPath: string): string | null | undefined {
   let content: string
   try {
-    content = fs.readFileSync(jsonlPath, 'utf-8')
+    content = readTranscriptSync(jsonlPath, 'utf-8')
   } catch {
     return undefined
   }

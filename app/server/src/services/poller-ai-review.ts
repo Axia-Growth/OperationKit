@@ -72,6 +72,9 @@ import { delegatorParentOf } from './poller-delegator.js'
 import { noteStartReason } from './session-start-reasons.js'
 import { resolveHarnessRepo } from '../lib/install-defaults.js'
 import { captureReviewHeadSha } from './review-head.js'
+import { JAIL_HOME_ROOT, isSafeSessionId } from './jail-home.js'
+import { JAIL_HOME_PATH } from './session-jail.js'
+import { isPathWithin, jailPathToHost, readFileContained, type JailBind } from './jail-path-guard.js'
 
 /** A single parsed test-agent criterion result (PR-gated harness loop). */
 interface CriterionResult {
@@ -172,6 +175,44 @@ export function extractReviewerOutput(sessionId: string): {
 }
 
 // ── Stakeholder screenshot upload (obj 937) ──────────────────────────────────
+// obj 901945 (Neon audit N1) — a reviewer's <screenshots> list is session
+// output, so every path in it is untrusted. The control plane reads one only if
+// it is an image file the reviewer could have written ITSELF:
+//   - jailed reviewer: the path is a CONTAINER path. It is translated through the
+//     reviewer's own binds (its HOME) and must still be inside that bind after
+//     every symlink is resolved. `/etc/...`, `/home/operator/...` or anything
+//     else outside the jail map is refused — it names a host file, not the
+//     reviewer's.
+//   - tmux reviewer: same image-only, regular-file-only, size-capped rule.
+export const REVIEW_SCREENSHOT_EXTS = new Set(['.png', '.jpg', '.jpeg'])
+export const REVIEW_SCREENSHOT_MAX_BYTES = 20 * 1024 * 1024
+
+/** The binds of a jailed reviewer session, for translating its reported paths. */
+export interface ReviewerJailMap {
+  binds: JailBind[]
+}
+
+/** The jail map for a reviewer session, or null when it did not run in a jail. */
+export function reviewerJailMap(sessionId: string | null | undefined): ReviewerJailMap | null {
+  if (!sessionId || !isSafeSessionId(sessionId)) return null
+  try { if (!fs.existsSync(path.join(JAIL_HOME_ROOT, sessionId))) return null } catch { return null }
+  return { binds: [{ guest: JAIL_HOME_PATH, host: path.join(JAIL_HOME_ROOT, sessionId) }] }
+}
+
+/** Bytes of one reported screenshot, or null when it must not be read. Never throws. */
+export function readReviewerScreenshot(reported: string, jail: ReviewerJailMap | null): Buffer<ArrayBuffer> | null {
+  if (typeof reported !== 'string' || !reported.startsWith('/') || reported.includes('\0')) return null
+  if (!REVIEW_SCREENSHOT_EXTS.has(path.extname(reported).toLowerCase())) return null
+  if (jail) {
+    const host = jailPathToHost(reported, jail.binds)
+    if (!host) return null
+    const bind = jail.binds.find(b => isPathWithin(host, b.host))
+    if (!bind) return null
+    return readFileContained(host, bind.host, { maxBytes: REVIEW_SCREENSHOT_MAX_BYTES })
+  }
+  return readFileContained(reported, '/', { maxBytes: REVIEW_SCREENSHOT_MAX_BYTES })
+}
+
 // Best-effort: reads each local screenshot the reviewer captured and PUTs it to
 // Supabase storage via a signed upload URL, returning the PUBLIC URLs. This MUST
 // NEVER throw or block the verdict/persistence path — if Supabase is unconfigured
@@ -181,14 +222,17 @@ export async function uploadReviewScreenshots(
   objectiveId: number,
   iteration: number,
   localPaths: string[],
+  opts: { jail?: ReviewerJailMap | null } = {},
 ): Promise<string[]> {
   if (!localPaths.length) return []
   const urls: string[] = []
   try {
     for (const localPath of localPaths) {
       try {
-        if (!localPath || !fs.existsSync(localPath) || !fs.statSync(localPath).isFile()) continue
-        const bytes = fs.readFileSync(localPath)
+        // obj 901945 (Neon audit N1): these paths are written by the reviewer
+        // SESSION. Only an image file it could itself have produced is read.
+        const bytes = readReviewerScreenshot(localPath, opts.jail ?? null)
+        if (!bytes) continue
         const base = path.basename(localPath)
         const ext = path.extname(base).toLowerCase()
         const contentType = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png'
@@ -766,6 +810,7 @@ export async function pollAIReviewSessions(): Promise<void> {
       obj.id,
       iterationForRow,
       screenshotPathsList,
+      { jail: reviewerJailMap(obj.ai_review_session_id) },
     )
     if (publicScreenshotUrls.length > 0) {
       screenshotPathsToStore = JSON.stringify(publicScreenshotUrls)

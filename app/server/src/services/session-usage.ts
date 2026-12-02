@@ -16,6 +16,7 @@ import { getDb } from '../db/index.js'
 import { TRANSCRIPT_DIR } from '../config.js'
 import { ResultCostTracker } from './result-cost.js'
 import { UnresultedUsageTracker } from './unresulted-usage.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 /**
  * Sum token count and cost across every `result` event in a jsonl file.
@@ -27,7 +28,7 @@ import { UnresultedUsageTracker } from './unresulted-usage.js'
  */
 export function extractFinalUsage(jsonlPath: string): { tokens: number; cost: number } {
   try {
-    return sumResultEventsFromContent(fs.readFileSync(jsonlPath, 'utf-8'))
+    return sumResultEventsFromContent(readTranscriptSync(jsonlPath, 'utf-8'))
   } catch {
     return { tokens: 0, cost: 0 }
   }

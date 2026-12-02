@@ -17,6 +17,17 @@ import { resolveBrowserPolicy, type BrowserPolicy } from '../lib/browser-policy.
 import { buildPlaywrightMcpArgs, resolveChromiumBinary, writePlaywrightMcpConfig } from '../lib/card-browser.js'
 import { sharedBrowserEgressProxy } from './browser-egress-proxy.js'
 import { resolveBrandName } from './branding-config.js'
+import { JAIL_HOME_PATH, jailEnabled } from './session-jail.js'
+
+/**
+ * Where a reviewer saves the screenshots it lists in `<screenshots>`. obj 901945:
+ * the control plane reads those files, and for a JAILED reviewer it only reads
+ * paths inside the reviewer's own HOME bind (a jail's /tmp is a private tmpfs
+ * the host cannot see, and any other path would name a host file).
+ */
+export function reviewShotsDir(objectiveId: number | string, jailed: boolean = jailEnabled()): string {
+  return jailed ? `${JAIL_HOME_PATH}/cc-review-shots/${objectiveId}` : `/tmp/cc-review-shots/${objectiveId}`
+}
 
 const TMUX_SCRIPT_DIR = process.env.CC_SCRIPT_DIR || '/tmp/cc-scripts'
 
@@ -355,8 +366,8 @@ export function buildReviewerPrompt(
         '</feature_brief>',
         '',
         '<screenshots>',
-        `/tmp/cc-review-shots/${objective.id}/screenshot1.png`,
-        `/tmp/cc-review-shots/${objective.id}/screenshot2.png`,
+        `${reviewShotsDir(objective.id)}/screenshot1.png`,
+        `${reviewShotsDir(objective.id)}/screenshot2.png`,
         '</screenshots>',
         '',
         'Rules for the brief:',
@@ -368,8 +379,8 @@ export function buildReviewerPrompt(
         '  stakeholder would not care about; `true` for user-visible features, fixes, or improvements.',
         '- `<screenshots>` is a NEWLINE-separated list of ABSOLUTE screenshot file paths (NOT JSON).',
         `  REUSE the screenshots you already captured: when you call \`browser_take_screenshot\`, pass`,
-        `  its \`filename\` argument an ABSOLUTE path under \`/tmp/cc-review-shots/${objective.id}/\``,
-        `  (create the directory first: \`mkdir -p /tmp/cc-review-shots/${objective.id}\`), then list`,
+        `  its \`filename\` argument an ABSOLUTE path under \`${reviewShotsDir(objective.id)}/\``,
+        `  (create the directory first: \`mkdir -p ${reviewShotsDir(objective.id)}\`), then list`,
         '  those same absolute paths here, one per line.',
         '- If you took no screenshots (api/doc/noop mode), emit an empty `<screenshots></screenshots>`.',
       ].join('\n')

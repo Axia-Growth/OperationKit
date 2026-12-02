@@ -2,6 +2,7 @@
  * Transcript JSONL helpers — extracted from session-manager.ts (behavior frozen).
  */
 import fs from 'fs'
+import { openTranscriptSync, readTranscriptSync } from './jail-path-guard.js'
 
 /**
  * Session-state detection (getSessionState / jsonlHasResult) only cares about
@@ -17,7 +18,7 @@ import fs from 'fs'
  * failures, so a clipped leading line is harmless.
  */
 export function readJsonlTail(jsonlPath: string, tailBytes = 1_000_000): string {
-  const fd = fs.openSync(jsonlPath, 'r')
+  const fd = openTranscriptSync(jsonlPath)
   try {
     const size = fs.fstatSync(fd).size
     if (size === 0) return ''
@@ -42,7 +43,7 @@ export function readJsonlTail(jsonlPath: string, tailBytes = 1_000_000): string 
  */
 export function extractClaudeSessionId(jsonlPath: string): string | null {
   try {
-    const content = fs.readFileSync(jsonlPath, 'utf-8')
+    const content = readTranscriptSync(jsonlPath, 'utf-8')
     let found: string | null = null
     for (const line of content.split('\n')) {
       const trimmed = line.trim()

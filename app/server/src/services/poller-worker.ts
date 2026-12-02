@@ -37,6 +37,7 @@ import { deliverQueuedFollowUps, listPendingFollowUps } from './followup-queue.j
 import { handleUnansweredFollowUp, readUnansweredFollowUps, resendUnanswered } from './unanswered-followup.js'
 import { bootResumeInterrupted, BOOT_RESUME_START_REASON, type BootResumeBudget, type BootResumeOutcome } from './boot-resume.js'
 import { noteStartReason } from './session-start-reasons.js'
+import { openTranscriptSync } from './jail-path-guard.js'
 
 // Track JSONL byte offsets for incremental knowledge capture scanning
 export const knowledgeScanOffsets = new Map<string, number>()
@@ -61,8 +62,10 @@ export function scanForKnowledgeWrites(sessionId: string, objectiveId: number): 
 
   if (stat.size <= lastOffset) return
 
-  // Read only new bytes since last scan
-  const fd = fs.openSync(jsonlPath, 'r')
+  // Read only new bytes since last scan. obj 901945: a jailed transcript that
+  // resolves outside its jail HOME is refused, and skipped like a missing one.
+  let fd: number
+  try { fd = openTranscriptSync(jsonlPath) } catch { return }
   const buf = Buffer.alloc(stat.size - lastOffset)
   fs.readSync(fd, buf, 0, buf.length, lastOffset)
   fs.closeSync(fd)
@@ -142,7 +145,8 @@ export function scanForScopeBleed(objective: Objective): void {
   try { stat = fs.statSync(jsonlPath) } catch { return }
   if (stat.size <= lastOffset) return
 
-  const fd = fs.openSync(jsonlPath, 'r')
+  let fd: number
+  try { fd = openTranscriptSync(jsonlPath) } catch { return }
   const buf = Buffer.alloc(stat.size - lastOffset)
   fs.readSync(fd, buf, 0, buf.length, lastOffset)
   fs.closeSync(fd)

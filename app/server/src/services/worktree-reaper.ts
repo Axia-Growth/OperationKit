@@ -29,6 +29,10 @@ import path from 'path'
 import type { Database } from 'better-sqlite3'
 import { PROJECTS_DIR } from '../config.js'
 import { getDb } from '../db/index.js'
+import { runSessionGit, type SessionGitTarget } from './session-git.js'
+import { resolveWorkdir } from './prompt-builder-workdir.js'
+import type { Objective } from '@operationkit/shared'
+import { findRegisteredAdminDir } from './worktree-gitdir.js'
 
 const SWEEP_INTERVAL_MS = 30 * 60 * 1000
 const FIRST_SWEEP_DELAY_MS = 2 * 60 * 1000
@@ -233,6 +237,8 @@ function dbStatusLookup(db?: Database): StatusLookup {
 
 export interface ReaperDeps {
   git?: GitRunner
+  /** obj 901945: git INSIDE a card worktree — hardened, never root. Default runSessionGit. */
+  sessionGit?: (target: SessionGitTarget, args: string[]) => Promise<string>
   readStatus?: StatusLookup
   processCwds?: () => string[]
   projectsDir?: string
@@ -242,6 +248,7 @@ export interface ReaperDeps {
 
 interface ResolvedDeps {
   git: GitRunner
+  sessionGit: (target: SessionGitTarget, args: string[]) => Promise<string>
   readStatus: StatusLookup
   processCwds: () => string[]
   projectsDir: string
@@ -252,6 +259,7 @@ interface ResolvedDeps {
 function resolveDeps(deps: ReaperDeps = {}, db?: Database): ResolvedDeps {
   return {
     git: deps.git ?? defaultGit,
+    sessionGit: deps.sessionGit ?? ((target, args) => runSessionGit(target, args, { timeoutMs: GIT_TIMEOUT_MS })),
     readStatus: deps.readStatus ?? dbStatusLookup(db),
     processCwds: deps.processCwds ?? defaultProcessCwds,
     projectsDir: deps.projectsDir ?? PROJECTS_DIR,
@@ -272,9 +280,15 @@ async function reapOne(mainDir: string, c: ReapCandidate, d: ResolvedDeps): Prom
   const p = c.worktree.path
   const base = { path: p, objectiveId: c.objectiveId }
   try {
+    // obj 901945 (Neon audit N2): the worktree is session-controlled. Probe it
+    // with the hardened session runner, anchored on the TRUSTED repo (mainDir):
+    // the worktree's own `.git` pointer is validated, never followed, and git
+    // never runs as root there. A pointer that does not validate makes the
+    // probe fail, which the safety gate already treats as "keep".
+    const target: SessionGitTarget = { worktreePath: p, commonDir: path.join(mainDir, '.git') }
     const verdict = safetyVerdict({
-      dirtyTracked: await probe(d.git, ['-C', p, 'status', '--porcelain', '--untracked-files=normal']),
-      unpushed: await probe(d.git, ['-C', p, 'rev-list', 'HEAD', '--not', '--remotes']),
+      dirtyTracked: await probe(args => d.sessionGit(target, args), ['status', '--porcelain', '--untracked-files=normal']),
+      unpushed: await probe(args => d.sessionGit(target, args), ['rev-list', 'HEAD', '--not', '--remotes']),
     })
     if (!verdict.ok) {
       d.log(`[worktree-reaper] kept: dirty/unpushed #${c.objectiveId} ${p} (${verdict.reason})`)
@@ -308,12 +322,47 @@ async function pruneRepo(mainDir: string, d: ResolvedDeps): Promise<void> {
   try { await d.git(['-C', mainDir, 'worktree', 'prune']) } catch {}
 }
 
-/** Main checkout that owns the worktree at `p` (via --git-common-dir), or null. */
-async function mainDirForWorktree(p: string, d: ResolvedDeps): Promise<string | null> {
-  const out = await probe(d.git, ['-C', p, 'rev-parse', '--path-format=absolute', '--git-common-dir'])
-  if (!out) return null
-  const common = path.resolve(p, out.trim())
-  return path.basename(common) === '.git' ? path.dirname(common) : null
+/**
+ * The main checkout a card worktree belongs to.
+ *
+ * obj 901945 (Neon audit N2): this used to ask git INSIDE the worktree
+ * (`git -C <worktree> rev-parse --git-common-dir`), i.e. it trusted the
+ * worktree's own `.git` pointer — which the session controls — to name the repo
+ * that root then ran `git worktree list/remove` in. Now the answer comes from
+ * the trusted side only: a real checkout (a `.git` DIRECTORY) under the projects
+ * root (or the card's own project dir) whose `worktrees/` registry has an admin
+ * dir for this path. Pure fs reads; no git runs in the worktree.
+ */
+function mainDirForWorktree(p: string, d: ResolvedDeps, preferred?: string | null): string | null {
+  const candidates: string[] = []
+  if (preferred) candidates.push(stripTrailingSlashes(preferred))
+  try {
+    for (const name of fs.readdirSync(d.projectsDir)) candidates.push(path.join(d.projectsDir, name))
+  } catch {}
+  for (const repo of candidates) {
+    if (isPathInside(p, repo) || isPathInside(repo, p)) continue
+    const gitDir = path.join(repo, '.git')
+    try {
+      if (!fs.lstatSync(gitDir).isDirectory()) continue
+    } catch { continue }
+    if (findRegisteredAdminDir(p, gitDir)) return repo
+  }
+  return null
+}
+
+/**
+ * The card's own project checkout, resolved from its DB row (never from the
+ * worktree). Best-effort: null when the card has no resolvable project, and
+ * the projects-root scan in {@link mainDirForWorktree} still applies.
+ */
+function trustedProjectDir(objectiveId: number, db?: Database): string | null {
+  try {
+    const row = (db ?? getDb()).prepare('SELECT * FROM objectives WHERE id = ?').get(objectiveId) as Objective | undefined
+    if (!row?.project) return null
+    return resolveWorkdir(row)
+  } catch {
+    return null
+  }
 }
 
 /** Existing worktree dirs that encode this objective id. */
@@ -356,7 +405,7 @@ export async function reapObjectiveWorktrees(
   try {
     const d = resolveDeps(deps, opts.db)
     for (const p of candidatePathsForObjective(objectiveId, d.projectsDir)) {
-      const mainDir = await mainDirForWorktree(p, d)
+      const mainDir = mainDirForWorktree(p, d, opts.projectDir ?? trustedProjectDir(objectiveId, opts.db))
       if (!mainDir) {
         d.log(`[worktree-reaper] kept: #${objectiveId} ${p} (not a git worktree)`)
         continue

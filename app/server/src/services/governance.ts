@@ -21,6 +21,7 @@
 
 import { execFileSync } from 'child_process'
 import fs from 'fs'
+import { runSessionGitSync, sessionGitTarget, type SessionGitTarget } from './session-git.js'
 import type { Database } from 'better-sqlite3'
 
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on'])
@@ -107,6 +108,8 @@ export function gateRejectionDecision(input: GateRejectionInput): GateRejectionD
 
 type GitExec = (args: string[]) => string
 
+const stripSlash = (p: string) => p.replace(/\/+$/, '')
+
 const defaultGitExec: GitExec = (args) => execFileSync('git', args, { timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).toString()
 
 /**
@@ -123,13 +126,25 @@ const defaultGitExec: GitExec = (args) => execFileSync('git', args, { timeout: 5
 export function getObjectiveTreeSha(
   opts: { objectiveId: number; branchName: string | null; projectDir: string | null; worktreePath?: string | null },
   gitExec: GitExec = defaultGitExec,
+  sessionGitExec: (target: SessionGitTarget, args: string[]) => string = (t, a) => runSessionGitSync(t, a, { timeoutMs: 5000 }),
 ): string | null {
   const { objectiveId, branchName, projectDir } = opts
   const worktreePath = opts.worktreePath ?? `/tmp/cc-worktree-${objectiveId}`
   // 1) The objective's own worktree (its HEAD is the branch tip the worker built).
+  //    obj 901945 (Neon audit N2): a card worktree is session-controlled, so it
+  //    is read through the hardened session git runner — anchored on the
+  //    project checkout, never following the worktree's own `.git` pointer,
+  //    never as root. With no project checkout to anchor on, it is skipped.
   try {
     if (worktreePath && fs.existsSync(worktreePath)) {
-      const out = gitExec(['-C', worktreePath, 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'])
+      const args = ['rev-parse', '--verify', '--quiet', 'HEAD^{tree}']
+      let out = ''
+      if (projectDir && stripSlash(projectDir) === stripSlash(worktreePath)) {
+        out = gitExec(['-C', worktreePath, ...args]) // the trusted checkout itself
+      } else if (projectDir) {
+        const target = sessionGitTarget(projectDir, worktreePath)
+        if (target) out = sessionGitExec(target, args)
+      }
       const sha = out.trim()
       if (sha) return sha
     }

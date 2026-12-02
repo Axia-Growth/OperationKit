@@ -19,6 +19,7 @@ import { initLiveProgressSchema } from '../db/schema/live-progress.js'
 import { redactLive, redactLiveText } from './live-redaction.js'
 import { TRANSCRIPT_DIR } from '../config.js'
 import { rollUpTree, type TreeNode, type TreeStatus } from '@operationkit/shared'
+import { openTranscriptSync } from './jail-path-guard.js'
 
 export const MAX_LABEL = 200
 export const MAX_NOTE = 2000
@@ -262,7 +263,7 @@ export function deriveProgressFromJsonl(
 }
 
 function readTail(file: string, bytes: number): { text: string; size: number; truncated: boolean } {
-  const fd = fs.openSync(file, 'r')
+  const fd = openTranscriptSync(file)
   try {
     const size = fs.fstatSync(fd).size
     const start = Math.max(0, size - bytes)
@@ -285,7 +286,10 @@ export function deriveTranscriptProgress(
   const file = path.join(opts.transcriptDir ?? TRANSCRIPT_DIR, `${sessionId}.jsonl`)
   let stat: fs.Stats
   try { stat = fs.statSync(file) } catch { return null }
-  const { text, size, truncated } = readTail(file, TAIL_BYTES)
+  // obj 901945: a jailed transcript that resolves outside its jail HOME is refused.
+  let tail: ReturnType<typeof readTail>
+  try { tail = readTail(file, TAIL_BYTES) } catch { return null }
+  const { text, size, truncated } = tail
   const now = opts.now ?? Date.now()
   const started = opts.startedAtMs ?? null
   return {
