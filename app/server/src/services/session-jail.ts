@@ -154,6 +154,40 @@ export function resolveJailTmpSize(env: NodeJS.ProcessEnv = process.env): string
   return raw
 }
 
+export interface JailLimits {
+  memory: string
+  pids: string
+  cpus: string
+}
+
+export const DEFAULT_JAIL_LIMITS: JailLimits = { memory: '6g', pids: '4096', cpus: '' }
+
+const JAIL_LIMIT_RULES: Record<keyof JailLimits, { env: string; format: RegExp; example: string }> = {
+  memory: { env: 'SESSION_JAIL_MEMORY', format: TMPFS_SIZE, example: '6g' },
+  pids: { env: 'SESSION_JAIL_PIDS', format: /^[1-9][0-9]*$/, example: '4096' },
+  cpus: { env: 'SESSION_JAIL_CPUS', format: /^(?:[1-9][0-9]*(?:\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*)$/, example: '2' },
+}
+
+function assertJailLimits(limits: JailLimits): void {
+  for (const [key, rule] of Object.entries(JAIL_LIMIT_RULES)) {
+    const value = limits[key as keyof JailLimits]
+    if (value && !rule.format.test(value)) {
+      throw new Error(`${rule.env} must be a positive value like ${rule.example}, or off, got ${JSON.stringify(value)}`)
+    }
+  }
+}
+
+export function resolveJailLimits(env: NodeJS.ProcessEnv = process.env): JailLimits {
+  const pick = (key: keyof JailLimits): string => {
+    const raw = (env[JAIL_LIMIT_RULES[key].env] || '').trim().toLowerCase()
+    if (raw === 'off') return ''
+    return raw || DEFAULT_JAIL_LIMITS[key]
+  }
+  const limits = { memory: pick('memory'), pids: pick('pids'), cpus: pick('cpus') }
+  assertJailLimits(limits)
+  return limits
+}
+
 /**
  * obj 900402 — optional `CLAUDE_CODE_TMPDIR` inside the jail.
  *
@@ -265,6 +299,7 @@ export interface CreateJailOpts {
   network?: string
   /** obj 900402: tmpfs size for the jail's /tmp. Default DEFAULT_JAIL_TMP_SIZE (2g). */
   tmpSize?: string
+  limits?: JailLimits
   /**
    * obj 900402: in-jail CLAUDE_CODE_TMPDIR (a path under the jail HOME). Absent /
    * '' = not set. The caller must create the dir (buildJailClaudeTmpdirPrefix).
@@ -438,6 +473,7 @@ export function buildJailRunArgv(opts: CreateJailOpts): string[] {
     seatMount,
     network,
     tmpSize = DEFAULT_JAIL_TMP_SIZE,
+    limits = DEFAULT_JAIL_LIMITS,
     claudeTmpdir,
     gitMount,
     seccompProfile,
@@ -452,6 +488,7 @@ export function buildJailRunArgv(opts: CreateJailOpts): string[] {
     throw new Error('jail user must be non-root')
   }
   assertTmpSize(tmpSize)
+  assertJailLimits(limits)
   if (claudeTmpdir) assertClaudeTmpdir(claudeTmpdir)
 
   const argv = [
@@ -469,6 +506,9 @@ export function buildJailRunArgv(opts: CreateJailOpts): string[] {
     '--mount', `type=bind,source=${toHostPath(worktreePath, hostPathMap)},target=${JAIL_WORKSPACE_PATH},bind-propagation=rprivate`,
     '--mount', `type=bind,source=${toHostPath(homePath, hostPathMap)},target=${JAIL_HOME_PATH},bind-propagation=rprivate`,
   ]
+  if (limits.memory) argv.push('--memory', limits.memory, '--memory-swap', limits.memory)
+  if (limits.pids) argv.push('--pids-limit', limits.pids)
+  if (limits.cpus) argv.push('--cpus', limits.cpus)
   if (seatMount) {
     assertAbsolute('seatMount.source', seatMount.source)
     // Only a login dir directly under the jail HOME; never the socket, never a
@@ -621,6 +661,7 @@ export function createSessionJailSync(
     image,
     hostPathMap: opts.hostPathMap ?? resolveHostPathMap(),
     tmpSize: opts.tmpSize ?? resolveJailTmpSize(),
+    limits: opts.limits ?? resolveJailLimits(),
   })
 
   if (opts.env && opts.envFilePath) {

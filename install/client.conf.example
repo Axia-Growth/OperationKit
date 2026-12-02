@@ -180,6 +180,13 @@ JAIL_TMP_SIZE="2g"
 # the in-memory /tmp. Leave empty for off; "on" to enable.
 JAIL_CLAUDE_TMPDIR=""
 
+# Limits for each sandbox, so one runaway session cannot starve the server.
+# Memory includes the in-memory /tmp above. "off" removes a limit. CPUS is
+# unlimited unless set (e.g. "2").
+JAIL_MEMORY="6g"
+JAIL_PIDS="4096"
+JAIL_CPUS=""
+
 # Address sandboxes use to reach the app from the default Docker bridge. Leave
 # empty: the installer detects docker0's gateway (normally 172.17.0.1). Must be a
 # private address — the app is never published on the server's public address.

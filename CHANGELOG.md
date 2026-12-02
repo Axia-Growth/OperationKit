@@ -8,6 +8,17 @@ Notable operator-facing changes. Newest first.
 
 ## Unreleased
 
+### Session jails have memory and pid limits (#172)
+
+Every jail now starts with `--memory 6g --memory-swap 6g --pids-limit 4096`. Before this a
+jail had no limits, so one runaway session could push the host into the OOM killer and take
+the app or other cards with it. The memory limit includes the `/tmp` tmpfs.
+
+**Operator action:** none for most installs. If sessions legitimately need more, raise
+`JAIL_MEMORY` / `JAIL_PIDS` in `client.conf` (`SESSION_JAIL_MEMORY` / `SESSION_JAIL_PIDS`),
+or set either to `off`. `JAIL_CPUS` (`SESSION_JAIL_CPUS`) adds `--cpus` and is unset by
+default. An invalid value fails the spawn.
+
 ### Bot chat: a reply that runs out of steps still answers; Stop holds queued messages; repeats never run twice (obj 901488)
 
 No database change. Three things an operator will notice on the Bots page:
