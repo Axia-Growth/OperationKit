@@ -33,7 +33,7 @@ row()  { printf '\n--- ROW %s: %s ---\n' "$1" "$2"; }
 ok()   { PASS=$((PASS+1)); printf 'RESULT: PASS (%s)\n' "$1"; }
 bad()  { FAIL=$((FAIL+1)); printf 'RESULT: FAIL (%s)\n' "$1"; }
 
-cleanup() { docker rm -f "$A" "$B" "${C:-ok-jail-w8c}" >/dev/null 2>&1 || true; }
+cleanup() { docker rm -f "$A" "$B" "${C:-ok-jail-w8c}" ok-jail-w8m >/dev/null 2>&1 || true; }
 
 echo "=== PRECHECK: docker reachable? ==="
 if ! docker version --format '{{.Server.Version}}' 2>&1; then
@@ -388,6 +388,29 @@ else
   echo
   echo 'SKIP rows 14-17 (obj 900829): passwordless sudo unavailable (or no git mount), so the'
   echo 'worktree cannot be handed to the jail uid the way the root control plane does.'
+fi
+
+LM=ok-jail-w8m
+row 18 'memory limit: an allocation past --memory is OOM-killed inside the jail'
+docker rm -f "$LM" >/dev/null 2>&1 || true
+docker run --name "$LM" --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only \
+  --memory 64m --memory-swap 64m "$IMAGE" sh -c 'head -c 512M /dev/zero | tail' >/dev/null 2>&1; rc=$?
+oom=$(docker inspect -f '{{.State.OOMKilled}}' "$LM" 2>&1)
+echo "exit=$rc OOMKilled=$oom"
+if [ "$rc" -eq 137 ]; then ok 'killed at 64m'; else bad "expected exit 137, got $rc"; fi
+docker rm -f "$LM" >/dev/null 2>&1 || true
+
+row 19 'pid limit: forks past --pids-limit are refused by the kernel'
+out=$(docker run --rm --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only \
+  --pids-limit 32 "$IMAGE" sh -c '(i=0; while [ $i -lt 64 ]; do sleep 30 & i=$((i+1)); done) 2>/dev/null
+    read -r m < /sys/fs/cgroup/pids.max; echo "pids.max=$m"
+    while read -r k v; do echo "pids.events.$k=$v"; done < /sys/fs/cgroup/pids.events' 2>&1); rc=$?
+echo "$out"
+refused=$(printf '%s\n' "$out" | sed -n 's/^pids\.events\.max=//p')
+if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -qx 'pids.max=32' && [ "${refused:-0}" -gt 0 ]; then
+  ok "pids.max=32, $refused forks refused"
+else
+  bad 'pid limit not enforced'
 fi
 
 

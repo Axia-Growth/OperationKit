@@ -26,6 +26,8 @@ import {
   resolveJailTmpSize,
   resolveJailClaudeTmpdir,
   buildJailClaudeTmpdirPrefix,
+  DEFAULT_JAIL_LIMITS,
+  resolveJailLimits,
 } from './session-jail'
 
 const base = {
@@ -419,5 +421,65 @@ describe('jail /tmp tmpfs size + CLAUDE_CODE_TMPDIR (obj 900402)', () => {
   it('builds a mkdir prefix for the tmpdir so it exists, owned by the jail user', () => {
     expect(buildJailClaudeTmpdirPrefix(DEFAULT_JAIL_CLAUDE_TMPDIR)).toBe(`mkdir -p -m 700 ${DEFAULT_JAIL_CLAUDE_TMPDIR}; `)
     expect(() => buildJailClaudeTmpdirPrefix('/etc; id')).toThrow()
+  })
+})
+
+describe('jail resource limits', () => {
+  const flag = (argv: string[], name: string) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined)
+  const env = (vars: Record<string, string>) => vars as NodeJS.ProcessEnv
+
+  it('caps memory with no swap and pids by default, leaves cpus unset', () => {
+    const argv = buildJailRunArgv(base)
+    expect(flag(argv, '--memory')).toBe('6g')
+    expect(flag(argv, '--memory-swap')).toBe('6g')
+    expect(flag(argv, '--pids-limit')).toBe('4096')
+    expect(argv).not.toContain('--cpus')
+  })
+
+  it('puts the limits before the image', () => {
+    const argv = buildJailRunArgv({ ...base, limits: { memory: '1g', pids: '64', cpus: '1.5' } })
+    for (const f of ['--memory', '--memory-swap', '--pids-limit', '--cpus']) {
+      expect(argv.indexOf(f)).toBeGreaterThan(-1)
+      expect(argv.indexOf(f)).toBeLessThan(argv.indexOf(base.image))
+    }
+  })
+
+  it('resolves SESSION_JAIL_MEMORY / PIDS / CPUS (trimmed, case-folded, off drops the flag)', () => {
+    expect(resolveJailLimits(env({}))).toEqual(DEFAULT_JAIL_LIMITS)
+    expect(resolveJailLimits(env({ SESSION_JAIL_MEMORY: ' 8G ', SESSION_JAIL_PIDS: '512', SESSION_JAIL_CPUS: '0.5' })))
+      .toEqual({ memory: '8g', pids: '512', cpus: '0.5' })
+    const off = resolveJailLimits(env({ SESSION_JAIL_MEMORY: 'off', SESSION_JAIL_PIDS: 'OFF' }))
+    expect(off).toEqual({ memory: '', pids: '', cpus: '' })
+    const argv = buildJailRunArgv({ ...base, limits: off })
+    for (const f of ['--memory', '--memory-swap', '--pids-limit', '--cpus']) expect(argv).not.toContain(f)
+  })
+
+  it('rejects values that are not positive or could smuggle another flag', () => {
+    const cases: [string, string[]][] = [
+      ['SESSION_JAIL_MEMORY', ['0', '-1g', '6gb', '50%', '6 g', '6g --privileged', 'big']],
+      ['SESSION_JAIL_PIDS', ['0', '-1', '4k', '1.5', '64 --privileged']],
+      ['SESSION_JAIL_CPUS', ['0', '0.0', '-1', '.5', '1,2', 'all']],
+    ]
+    for (const [name, bad] of cases) {
+      for (const v of bad) {
+        expect(() => resolveJailLimits(env({ [name]: v })), `${name}=${v}`).toThrow(name)
+      }
+    }
+    expect(() => buildJailRunArgv({ ...base, limits: { ...DEFAULT_JAIL_LIMITS, pids: '-1' } })).toThrow('SESSION_JAIL_PIDS')
+  })
+
+  it('createSessionJailSync reads the env and an explicit opt wins', () => {
+    const prev = process.env.SESSION_JAIL_MEMORY
+    let seen: string[] = []
+    try {
+      process.env.SESSION_JAIL_MEMORY = '3g'
+      createSessionJailSync(base, argv => { seen = argv; return 'deadbeefcafebabe\n' })
+      expect(flag(seen, '--memory')).toBe('3g')
+      createSessionJailSync({ ...base, limits: { ...DEFAULT_JAIL_LIMITS, memory: '1g' } }, argv => { seen = argv; return 'deadbeefcafebabe\n' })
+      expect(flag(seen, '--memory')).toBe('1g')
+    } finally {
+      if (prev === undefined) delete process.env.SESSION_JAIL_MEMORY
+      else process.env.SESSION_JAIL_MEMORY = prev
+    }
   })
 })

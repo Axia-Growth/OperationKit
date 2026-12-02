@@ -145,6 +145,9 @@ ls -ld /tmp/cc-jail-scratch/*
 | `CC_JAIL_HOME_SWEEP_MS` | `600000` | floor between sweeps |
 | `SESSION_JAIL_UID` / `SESSION_JAIL_GID` | `1000` | uid:gid the jail runs as |
 | `SESSION_JAIL_TMP_SIZE` | `2g` | size of the jail's in-memory `/tmp` tmpfs (docker size syntax: `512m`, `2g`; an invalid value fails the spawn) |
+| `SESSION_JAIL_MEMORY` | `6g` | `--memory` and `--memory-swap` (no swap). Includes the `/tmp` tmpfs, so keep it above `SESSION_JAIL_TMP_SIZE`. `off` removes it |
+| `SESSION_JAIL_PIDS` | `4096` | `--pids-limit`. `off` removes it |
+| `SESSION_JAIL_CPUS` | off | `--cpus` (e.g. `2`, `0.5`) |
 | `SESSION_JAIL_CLAUDE_TMPDIR` | off | `on` sets `CLAUDE_CODE_TMPDIR=/home/jailuser/.claude-tmp` (disk-backed jail HOME); or a path under `/home/jailuser/` |
 
 ## 4. Jail `/tmp` size, and removing the OVH docker shim (obj 900402)
