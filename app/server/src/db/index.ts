@@ -8,6 +8,7 @@ import { initDevelopmentSchema, seedDevelopmentRegistry } from './schema/develop
 import { initCoreSchema } from './schema/core.js'
 import { initAgentsSchema } from './schema/agents.js'
 import { rebuildObjectivesTable } from './schema/objectives-rebuild.js'
+import { withForeignKeysOff } from './schema/foreign-keys-off.js'
 import { initKitchenLoopSchema } from './schema/kitchen.js'
 import { initSecretsSchema } from './schema/secrets.js'
 import { initDsrSchema } from './schema/dsr.js'
@@ -566,7 +567,9 @@ export function initDb(): Database.Database {
         }
         return `${c.name} ${c.type}${notNull}${dflt}`
       }).join(',\n        ')
-      db.exec(`
+      // gate_false_pass.review_id cascades from objective_reviews, so the DROP
+      // has to run with foreign keys off.
+      withForeignKeysOff(db, () => db.exec(`
         BEGIN;
         CREATE TABLE objective_reviews_new (
           ${rDefs}
@@ -577,7 +580,7 @@ export function initDb(): Database.Database {
         CREATE INDEX IF NOT EXISTS idx_reviews_objective ON objective_reviews(objective_id);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_obj_iter ON objective_reviews(objective_id, iteration);
         COMMIT;
-      `)
+      `))
     }
   }
 
