@@ -64,6 +64,10 @@ import {
   parseCriteriaResults,
   reconcilePassVerdict,
   extractScreenshotPaths,
+  resolveReviewMode,
+  splitEvidencePaths,
+  reviewEvidenceNotes,
+  type ReviewMode,
   decideRespawnAction,
   failingCriterionIds,
   budgetCeilingForEffort,
@@ -120,7 +124,9 @@ function buildCriticalFailureBlock(objectiveId: number): string {
 export function extractReviewerOutput(sessionId: string): {
   verdict: 'pass' | 'fail' | 'blocked' | null
   findings: string | null
-  mode: 'browser' | 'api' | 'doc' | 'noop'
+  mode: ReviewMode
+  /** The reviewer wrote `<mode>browser</mode>` but never called a browser tool. */
+  unbackedBrowserClaim: boolean
   transcript: string
   // PR-gated harness loop: machine-readable, ready-to-store JSON strings.
   criteriaResults: string
@@ -140,10 +146,12 @@ export function extractReviewerOutput(sessionId: string): {
   // never outranks the reviewer's final answer.
   let transcript = ''
   let completed = false
+  let toolNames: (string | undefined)[] = []
   try {
     const messages = getSessionOutput(sessionId)
     transcript = messages.filter(m => m.type === 'assistant' && m.text).map(m => m.text!).join('\n\n')
     completed = messages.some(m => m.type === 'result')
+    toolNames = messages.filter(m => m.type === 'tool').map(m => m.toolName)
   } catch {}
   const verdictRaw = extractTag(transcript, 'verdict')
   const verdict = verdictRaw?.toLowerCase() === 'pass' ? 'pass'
@@ -151,12 +159,8 @@ export function extractReviewerOutput(sessionId: string): {
     : verdictRaw?.toLowerCase() === 'blocked' ? 'blocked'
     : null
   const findings = extractTag(transcript, 'findings')
-  const modeRaw = extractTag(transcript, 'mode')?.toLowerCase()
-  const mode: 'browser' | 'api' | 'doc' | 'noop' =
-    modeRaw === 'api' ? 'api'
-      : modeRaw === 'doc' ? 'doc'
-      : modeRaw === 'noop' ? 'noop'
-      : 'browser'
+  // `browser` only with a browser tool call behind it; a missing tag is `doc`.
+  const { mode, unbackedBrowserClaim } = resolveReviewMode(extractTag(transcript, 'mode'), toolNames)
   // Structured test-agent output (only emitted by PR reviewers; '[]' otherwise).
   const criteriaResults = extractJsonArrayTag(transcript, 'criteria_results')
   const screenshotPaths = extractJsonArrayTag(transcript, 'screenshot_paths')
@@ -165,9 +169,21 @@ export function extractReviewerOutput(sessionId: string): {
   const featureBrief = extractFeatureBriefTag(transcript)
   const screenshotPathsList = extractScreenshotsTag(transcript)
   return {
-    verdict, findings, mode, transcript,
+    verdict, findings, mode, unbackedBrowserClaim, transcript,
     criteriaResults, screenshotPaths, artifactPaths,
     featureBrief, screenshotPathsList, completed,
+  }
+}
+
+/** A cited capture counts as evidence only if it is a non-empty file on this
+ *  server. A relative path has no fixed base here, so it never counts. */
+export function isReadableEvidenceFile(p: string): boolean {
+  try {
+    if (!path.isAbsolute(p)) return false
+    const st = fs.statSync(p)
+    return st.isFile() && st.size > 0
+  } catch {
+    return false
   }
 }
 
@@ -691,7 +707,7 @@ export async function pollAIReviewSessions(): Promise<void> {
 
     // Session ended (review or dead) — extract verdict
     const {
-      verdict: reviewerVerdict, findings: reviewerFindings, mode, transcript,
+      verdict: reviewerVerdict, findings: reviewerFindings, mode, unbackedBrowserClaim, transcript,
       // PR-harness structured emit (machine-readable JSON strings); '[]' when absent.
       criteriaResults: criteriaResultsTag,
       screenshotPaths: screenshotPathsTag,
@@ -718,7 +734,7 @@ export async function pollAIReviewSessions(): Promise<void> {
     // a fail. Everything below uses that corrected verdict, and the findings start
     // with a note explaining the change.
     const { verdict, contradictedBy } = reconcilePassVerdict(reviewerVerdict, parsedCriteria)
-    const findings = contradictedBy.length > 0
+    let findings = contradictedBy.length > 0
       ? `> Verdict recorded as FAIL because the reviewer wrote \`pass\` but marked ${contradictedBy.map(id => `\`${id}\``).join(', ')} [FAIL] below.\n\n${reviewerFindings ?? ''}`
       : reviewerFindings
     if (contradictedBy.length > 0) {
@@ -769,6 +785,20 @@ export async function pollAIReviewSessions(): Promise<void> {
     )
     if (publicScreenshotUrls.length > 0) {
       screenshotPathsToStore = JSON.stringify(publicScreenshotUrls)
+    }
+
+    // Evidence over claims: list only captures a person can open, and say in the
+    // findings what was dropped and why the mode changed. Captures a jailed
+    // reviewer saved under its own /tmp are dropped here too: that /tmp is a tmpfs
+    // inside the jail and is gone once the jail exits.
+    let citedPaths: unknown[] = []
+    try { citedPaths = JSON.parse(screenshotPathsToStore) as unknown[] } catch { /* none cited */ }
+    const evidence = splitEvidencePaths(citedPaths, isReadableEvidenceFile)
+    screenshotPathsToStore = JSON.stringify(evidence.kept)
+    const evidenceNotes = reviewEvidenceNotes({ unbackedBrowserClaim, missingPaths: evidence.missing })
+    if (evidenceNotes.length > 0) {
+      console.warn(`[state-poller] Reviewer ${obj.ai_review_session_id} for objective ${obj.id}: ${evidence.missing.length} cited path(s) not found${unbackedBrowserClaim ? ', browser mode claimed with no browser tool calls' : ''}`)
+      if (findings) findings = `${findings}\n\n${evidenceNotes.join('\n\n')}`
     }
 
     // Human may have clicked Done during screenshot upload / transcript parse.

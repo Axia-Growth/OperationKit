@@ -396,6 +396,83 @@ export function extractScreenshotPaths(text: string | null | undefined): string[
   return [...out]
 }
 
+// ── Review evidence: what the reviewer did, not what it says it did ──────────
+
+export type ReviewMode = 'browser' | 'api' | 'doc' | 'noop'
+
+/** A Playwright browser tool under any MCP server name: `browser_navigate`,
+ *  `mcp__playwright__browser_click`, `card-browser.browser_take_screenshot`. */
+const BROWSER_TOOL_RE = /(?:^|[^a-z0-9])browser_[a-z_]+$/i
+
+export function isBrowserToolName(name: string | null | undefined): boolean {
+  return typeof name === 'string' && BROWSER_TOOL_RE.test(name)
+}
+
+/**
+ * The verification mode a review row records. The reviewer's `<mode>` tag is a
+ * claim, and the review panel shows the mode to the person signing off, so
+ * `browser` is recorded only when the session called a browser tool. A missing
+ * or unknown tag is recorded as `doc` (the reviewer read code and docs). A
+ * `browser` tag with no browser call behind it is recorded as `doc` too, and
+ * `unbackedBrowserClaim` says so, so the findings can explain the change.
+ * `api`, `doc` and `noop` claim no browser, so they are kept as written.
+ */
+export function resolveReviewMode(
+  tag: string | null | undefined,
+  toolNames: readonly (string | undefined)[],
+): { mode: ReviewMode; unbackedBrowserClaim: boolean } {
+  const claimed = (tag ?? '').trim().toLowerCase()
+  if (claimed === 'api' || claimed === 'doc' || claimed === 'noop') {
+    return { mode: claimed, unbackedBrowserClaim: false }
+  }
+  if (toolNames.some(isBrowserToolName)) return { mode: 'browser', unbackedBrowserClaim: false }
+  return { mode: 'doc', unbackedBrowserClaim: claimed === 'browser' }
+}
+
+/**
+ * Splits the screenshot and artifact paths a review cites into ones a person
+ * can open and ones that are not there. An http(s) URL (an uploaded capture) is
+ * kept as is. A local path is kept only when `isReadableFile` says the file is
+ * on this server. The paths are scraped from the reviewer's own text, so a
+ * `.png` it only mentioned (an asset in the diff, a capture it meant to take)
+ * would otherwise be listed as evidence. Order is kept and duplicates dropped.
+ */
+export function splitEvidencePaths(
+  paths: readonly unknown[],
+  isReadableFile: (p: string) => boolean,
+): { kept: string[]; missing: string[] } {
+  const kept: string[] = []
+  const missing: string[] = []
+  for (const p of new Set(paths)) {
+    if (typeof p !== 'string' || p.trim() === '') continue
+    if (/^https?:\/\//i.test(p) || isReadableFile(p)) kept.push(p)
+    else missing.push(p)
+  }
+  return { kept, missing }
+}
+
+const MAX_LISTED_MISSING_PATHS = 5
+
+/**
+ * Notes appended to the stored findings when the server changed what the
+ * reviewer claimed. They go at the END, so findings that must start with a
+ * marker line (`PREVIEW-INFRA-UNREACHABLE`) keep it. The text depends only on
+ * its inputs, so the no-progress check still sees repeated findings as repeats.
+ */
+export function reviewEvidenceNotes(opts: { unbackedBrowserClaim: boolean; missingPaths: readonly string[] }): string[] {
+  const notes: string[] = []
+  if (opts.unbackedBrowserClaim) {
+    notes.push('> Recorded as `doc`, not `browser`: the reviewer wrote `<mode>browser</mode>` but made no browser tool calls.')
+  }
+  const n = opts.missingPaths.length
+  if (n > 0) {
+    const listed = opts.missingPaths.slice(0, MAX_LISTED_MISSING_PATHS).map(p => `\`${p}\``).join(', ')
+    const more = n > MAX_LISTED_MISSING_PATHS ? ` (+${n - MAX_LISTED_MISSING_PATHS} more)` : ''
+    notes.push(`> ${n === 1 ? '1 screenshot or artifact path' : `${n} screenshot or artifact paths`} the reviewer cited ${n === 1 ? 'is' : 'are'} not on this server, so ${n === 1 ? 'it is' : 'they are'} not listed as evidence: ${listed}${more}.`)
+  }
+  return notes
+}
+
 /** Coerce the objective's acceptance_criteria (JSON string on the raw row, or an
  *  already-parsed array) into a typed array. Returns [] on anything unparseable. */
 export function parseAcceptanceCriteria(raw: unknown): AcceptanceCriterion[] {
