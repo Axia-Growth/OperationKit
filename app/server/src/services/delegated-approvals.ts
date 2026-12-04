@@ -65,6 +65,7 @@ import {
 } from '@operationkit/shared'
 import type { AuthRequest } from '../middleware/auth.js'
 import { resolveBot } from './bots/bot-registry.js'
+import { fullAutoBotSlugs, fullAutoPairs } from '../lib/full-auto-switch.js'
 
 export class DelegationError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -308,7 +309,19 @@ export interface ActiveGrantQuery {
 export function findActiveGrant(db: Database, q: ActiveGrantQuery): GrantRow | null {
   const column = ACTION_COLUMN[q.action]
   if (!column) return null
-  const standing = q.standingOnly ? ' AND g.standing_merge = 1' : ''
+  // obj 901865: Full Auto on for the grant's OWN bot in THIS workspace stands
+  // in for the per-grant "Merge without asking me each time" tick. It is per
+  // bot: Full Auto on for another bot here does not count. It never creates a
+  // grant: the query below still needs an active merge grant from this admin.
+  let standing = ''
+  const standingParams: string[] = []
+  if (q.standingOnly) {
+    const auto = q.action === 'merge' ? fullAutoBotSlugs(db, q.workspace) : []
+    standing = auto.length
+      ? ` AND (g.standing_merge = 1 OR LOWER(TRIM(COALESCE(g.agent_slug, ''))) IN (${auto.map(() => '?').join(', ')}))`
+      : ' AND g.standing_merge = 1'
+    standingParams.push(...auto)
+  }
   const row = db
     .prepare(
       `SELECT g.* FROM delegation_grants g
@@ -319,7 +332,7 @@ export function findActiveGrant(db: Database, q: ActiveGrantQuery): GrantRow | n
           AND u.role = 'admin'
         ORDER BY g.id DESC LIMIT 1`,
     )
-    .get(q.botName, q.workspace, q.grantorUserId, sqliteUtc(q.now ?? new Date())) as GrantRow | undefined
+    .get(q.botName, q.workspace, ...standingParams, q.grantorUserId, sqliteUtc(q.now ?? new Date())) as GrantRow | undefined
   return row ?? null
 }
 
@@ -517,7 +530,9 @@ export function standingMergeAuditLabel(slug: string): string {
  * A STANDING merge (obj 901388): no message and no chat turn. The server, on
  * its own, merges a bot's own passed card under a merge grant whose owner
  * ticked "Merge without asking me each time". Same `grantDecision` as the two
- * other doors, with `standingOnly`, so the grant must ALSO have that switch on:
+ * other doors, with `standingOnly`, so the grant must ALSO have that switch on
+ * (or, since obj 901865, Full Auto must be on for the grant's bot in the
+ * card's workspace):
  * exact bot × workspace × merge, issued by this person, who is still an admin,
  * not revoked, not expired. The bot is the grant's own bot; the grantor is the
  * grant's own owner — nothing here is declared by a caller.
@@ -566,6 +581,11 @@ export interface StandingGrantRow {
   workspace: string
   expires_at: string
   revoked_at: string | null
+  /**
+   * obj 901865: 1 when this grant is in the sweep only because Full Auto is on
+   * for its bot in its workspace (the grant itself has the per-grant switch off).
+   */
+  via_full_auto?: number
 }
 
 /**
@@ -575,17 +595,28 @@ export interface StandingGrantRow {
  * newest ended one to explain why nothing merged. Empty table / no column =
  * no rows, so an install that never ticked the switch does nothing at all.
  */
-export function listStandingGrants(db: Database): StandingGrantRow[] {
+export function listStandingGrants(db: Database, now: Date = new Date()): StandingGrantRow[] {
+  // obj 901865: an ACTIVE merge grant whose bot has Full Auto on in the
+  // grant's workspace counts as if its switch were ticked. Per bot: another
+  // bot's Full Auto never pulls this grant in. Only active ones: an old
+  // expired or revoked merge grant is not dug up to post "your grant ended" lines.
+  const auto = fullAutoPairs(db)
+  const autoClause = auto.length
+    ? ` OR (g.standing_merge = 0 AND g.revoked_at IS NULL AND g.expires_at > ? AND (${auto
+        .map(() => "(g.workspace = ? AND LOWER(TRIM(COALESCE(g.agent_slug, ''))) = ?)")
+        .join(' OR ')}))`
+    : ''
   try {
     return db
       .prepare(
         `SELECT g.id, g.granting_user_id, u.username AS grantor_username, u.role AS grantor_role,
-                g.bot_name, g.agent_slug, g.workspace, g.expires_at, g.revoked_at
+                g.bot_name, g.agent_slug, g.workspace, g.expires_at, g.revoked_at,
+                CASE WHEN g.standing_merge = 1 THEN 0 ELSE 1 END AS via_full_auto
            FROM delegation_grants g LEFT JOIN users u ON u.id = g.granting_user_id
-          WHERE g.standing_merge = 1 AND g.allow_merge = 1
+          WHERE g.allow_merge = 1 AND (g.standing_merge = 1${autoClause})
           ORDER BY g.id DESC`,
       )
-      .all() as StandingGrantRow[]
+      .all(...(auto.length ? [sqliteUtc(now), ...auto.flatMap(p => [p.workspace, p.slug])] : [])) as StandingGrantRow[]
   } catch {
     return []
   }

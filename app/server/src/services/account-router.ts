@@ -4,12 +4,16 @@ import { ACCOUNT_STATE_FILE, RATE_LIMIT_LOG as DEFAULT_RATE_LIMIT_LOG } from '..
 import { SANDBOX_ACCOUNT_ID, sandboxAuthConfigured } from './sandbox-claude-auth.js'
 import { jailEnabled } from './session-jail.js'
 import { CODEX_HOME_DIR, GROK_HOME_DIR } from './session-spawn-command.js'
+import { antigravityAuthAvailable, antigravityTokenFile } from './antigravity-engine.js'
+import { registerEngineConnectedCheck } from './engine-connected.js'
 import {
   applyGoodTurn,
   applySeatFailure,
   pickSeat,
   seatHealth,
   seatKind,
+  parseSeatKind,
+  SEAT_KIND_NAME,
   type SeatCredentialKind,
   type SeatHealth,
   type SeatKind,
@@ -126,7 +130,7 @@ export function loadSeatDefaults(file = process.env.CC_SEAT_POOL_DEFAULTS): Acco
     const out: AccountSlot[] = []
     for (const r of raw as Array<Partial<AccountSlot>>) {
       if (!r || typeof r.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,31}$/i.test(r.id)) continue
-      const kind: AccountKind = r.kind === 'codex' || r.kind === 'grok' ? r.kind : 'claude'
+      const kind: AccountKind = parseSeatKind(r.kind) ?? 'claude'
       const slot = emptySlot(r.id, kind, typeof r.homeDir === 'string' && r.homeDir ? r.homeDir : path.join(SEAT_HOME_ROOT, r.id))
       if (typeof r.label === 'string' && r.label.trim()) slot.label = r.label.trim().slice(0, 60)
       if (typeof r.priority === 'number') slot.priority = r.priority
@@ -247,8 +251,7 @@ function nextSlotId(existing: AccountSlot[]): string {
 /** "Seat N" for the Nth seat of a kind — a neutral default display name. */
 function nextSeatLabel(kind: AccountKind): string {
   const n = state.accounts.filter(a => seatKind(a) === kind).length + 1
-  const engine = kind === 'claude' ? 'Claude' : kind === 'codex' ? 'Codex' : 'Grok'
-  return `${engine} seat ${n}`
+  return `${SEAT_KIND_NAME[kind]} seat ${n}`
 }
 
 export interface AddSeatInput {
@@ -264,7 +267,7 @@ export interface AddSeatInput {
 /** Operator: add a seat. Each seat gets its own HOME under SEAT_HOME_ROOT. */
 export function addAccountSlot(opts: AddSeatInput = {}): AccountSlot {
   loadState()
-  const kind: AccountKind = opts.kind === 'grok' || opts.kind === 'codex' ? opts.kind : 'claude'
+  const kind: AccountKind = parseSeatKind(opts.kind) ?? 'claude'
   const name = (opts.label || '').trim().slice(0, 60)
   const id = nextSlotId(state.accounts)
   const homeDir = path.join(SEAT_HOME_ROOT, id)
@@ -477,6 +480,7 @@ export function seatLoginFile(account: Pick<AccountSlot, 'homeDir' | 'kind'>): s
   const kind = seatKind(account)
   if (kind === 'codex') return path.join(account.homeDir, '.codex', 'auth.json')
   if (kind === 'grok') return path.join(account.homeDir, '.grok', 'auth.json')
+  if (kind === 'antigravity') return antigravityTokenFile(account.homeDir)
   return path.join(account.homeDir, '.claude', '.credentials.json')
 }
 
@@ -498,6 +502,9 @@ export function seatCredentialUsable(account: AccountSlot, jail = jailEnabled())
   // token into a jail would log the seat out on the first refresh. Codex/Grok
   // login dirs are bind-mounted (not copied) into the one session assigned.
   if (jail && kind === 'claude') return false
+  // obj 901948: a Google subscription sign-in is agy's token file in the seat's
+  // ~/.gemini — and never agy's API-key mode, which is refused outright.
+  if (kind === 'antigravity') return antigravityAuthAvailable(account.homeDir)
   let raw: string
   try {
     raw = fs.readFileSync(seatLoginFile(account), 'utf-8')
@@ -553,6 +560,18 @@ export function pickSeatOfKind(kind: AccountKind, filter?: (account: AccountSlot
   const seats = state.accounts.filter(a => kind !== 'claude' || isClaudeRotationSlot(a))
   return pickSeat(seats, pickOptions(kind, filter))
 }
+
+/**
+ * Is at least one seat of this engine CONNECTED (enabled, credential present)?
+ * Health is not part of it: a cooling-down seat is still connected. Drives
+ * whether the model pickers list Gemini 4 Neon (obj 901948).
+ */
+export function hasConnectedSeat(kind: AccountKind): boolean {
+  loadState()
+  return state.accounts.some(a => seatKind(a) === kind && a.enabled !== false && seatCredentialUsable(a))
+}
+
+registerEngineConnectedCheck(engine => hasConnectedSeat(engine))
 
 /** Does this engine have at least one seat a new session could start on? */
 export function hasAvailableSeat(kind: AccountKind): boolean {
@@ -1045,6 +1064,10 @@ const RATE_LIMIT_PATTERNS = [
   /rate.?limit/i,
   /too many requests/i,
   /quota exceeded/i,
+  // Google / Antigravity (obj 901948): gRPC RESOURCE_EXHAUSTED and quota wording.
+  /RESOURCE_EXHAUSTED/,
+  /quota (?:exhausted|reached|has been exceeded)/i,
+  /exceeded your (?:current )?quota/i,
   // Monthly / org spend-cap exits: "You've hit your (org's) monthly spend limit
   // - raise it at claude.ai/admin-settings/usage". Neither /usage limit/ (the
   // word "usage" only appears inside the URL path) nor /you've hit your limit/
@@ -1116,10 +1139,12 @@ export function isAuthFailureMessage(text: string): boolean {
 // copy tweak doesn't silently drop the match: the full sentence, the
 // "ask your admin to enable access" tail, and the org-disabled head. All are
 // specific to this error, never normal assistant prose about auth.
+// obj 901948: Google's "user location is not supported" is the same class for
+// an Antigravity seat — a re-login cannot fix it, it needs the owner (needs_admin).
 const ORG_DISABLED_PATTERN =
-  /disabled Claude subscription access|organization has disabled (?:Claude )?subscription|ask your admin to enable(?: Claude subscription)? access/i
+  /user location is not supported|location is not supported for the api use|not (?:available|supported) in your (?:country|region|location)|disabled Claude subscription access|organization has disabled (?:Claude )?subscription|ask your admin to enable(?: Claude subscription)? access/i
 const DEAD_CREDENTIAL_PATTERN =
-  /invalid authentication credentials|authentication_failed|oauth session expired|could not be refreshed/i
+  /invalid authentication credentials|authentication_failed|oauth session expired|could not be refreshed|You are not logged into Antigravity|authentication required\. Run 'agy' to log in/i
 
 /**
  * Classify an auth-failure message: 'org_disabled' (the seat's org turned off

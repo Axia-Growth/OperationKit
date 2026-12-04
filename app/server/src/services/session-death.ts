@@ -26,6 +26,7 @@ import {
 } from './account-router.js'
 import { queueExtraction } from './session-intel-pipeline.js'
 import { classifySeatFailure } from './seat-pool.js'
+import { normalizeAgyEventForDeathScan } from './antigravity-engine.js'
 import { extractFinalUsage } from './session-usage.js'
 import { extractClaudeSessionId } from './session-jsonl.js'
 import { activeSessions, forgetSpawnClock, spawnSegmentOffset } from './session-registry.js'
@@ -269,7 +270,10 @@ export function handleSessionDeath(sessionId: string): SessionDeathResult {
       const tail = (segOffset != null ? allLines.slice(segOffset) : allLines).slice(-5)
       for (const line of tail) {
         try {
-          const event = JSON.parse(line)
+          // obj 901948: an errored agy result is reshaped into the errored
+          // result event below, so Google quota / sign-in / location errors
+          // park or cool the Antigravity seat like any other engine's.
+          const event = normalizeAgyEventForDeathScan(JSON.parse(line))
           // Only check events that indicate an actual rate limit, not normal output
           if (event.type === 'rate_limit_event' || event.type === 'rate_limit') {
             const info = event.rate_limit_info || event
@@ -397,7 +401,7 @@ export function handleSessionDeath(sessionId: string): SessionDeathResult {
   }
 
   // obj 900038 — the per-session jail HOME holds the wrapper script (with an
-  // `export KEY="value"` line per injected secret) and, before this, the docker
+  // `export KEY='value'` line per injected secret) and, before this, the docker
   // --env-file too. On a clean exit the wrapper rm'd its own files; on an EARLY
   // death — the exact failure this objective was filed for — it never reached
   // that line, so a world-readable plaintext credential dump outlived the

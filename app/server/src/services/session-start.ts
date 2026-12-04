@@ -8,7 +8,8 @@ import path from 'path'
 import type { Objective } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
 import { confirmPendingAnswers, releasePendingAnswers } from './decision-delivery.js'
-import { pickAccount, recordSessionStart, enqueueSession, seatCount } from './account-router.js'
+import { pickAccount, recordSessionStart, enqueueSession, seatCount, hasConnectedSeat } from './account-router.js'
+import { SEAT_KIND_NAME } from './seat-pool.js'
 import { assignSeatForStart, recordSessionSeat } from './seat-assign.js'
 import { TRANSCRIPT_DIR } from '../config.js'
 import { shouldRunArena, buildVariantSpecs, DEFAULT_ARENA_N, writeRankingArtifact } from './design-arena.js'
@@ -267,11 +268,17 @@ async function startSessionInner(objective: Objective): Promise<string> {
   const cardEngine = getModelEngine(objective.model)
   const assignment = assignSeatForStart(objective, cardEngine)
   if (!assignment) {
-    const engineName = cardEngine === 'codex' ? 'Codex' : cardEngine === 'grok' ? 'Grok' : 'Claude'
+    const engineName = SEAT_KIND_NAME[cardEngine]
     // An engine with no seat at all is a setup problem, not a wait: fail
     // visibly (as before) instead of queueing forever.
     if (cardEngine !== 'claude' && seatCount(cardEngine) === 0) {
       throw new Error(`No ${engineName} seat is connected. Add one in Settings → Seats (or connect it from the Dashboard).`)
+    }
+    // obj 901948: a Neon card with seats that are all signed out / parked is a
+    // setup problem too — say so on the card instead of queueing it forever,
+    // and never move it to another engine (resolveEngineFailover refuses).
+    if (cardEngine === 'antigravity' && !hasConnectedSeat('antigravity')) {
+      throw new Error(`No ${engineName} seat is signed in. Sign in again in Settings → Seats; this card runs only on Gemini 4 Neon and will not run on Claude.`)
     }
     enqueueSession(objective.id)
     const msg = `All ${engineName} seats are unavailable. Objective ${objective.id} queued for auto-retry.`
@@ -282,7 +289,7 @@ async function startSessionInner(objective: Objective): Promise<string> {
   const homeDir = assignment.seat.homeDir
   const accountLabel = assignment.seat.customLabel || assignment.seat.label
   const spawnModel = assignment.model
-  if (assignment.engine === 'grok' || assignment.engine === 'codex') {
+  if (assignment.engine !== 'claude') {
     try {
       fs.mkdirSync(homeDir, { recursive: true })
       fs.chmodSync(homeDir, 0o777)

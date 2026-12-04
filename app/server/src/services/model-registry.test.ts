@@ -13,6 +13,7 @@ const {
   listModels, listEnabledModels, getDefaultModelId, getPlannerModelId, getModelEngine,
   setModelEnabled, setDefaultModel, setPlannerModel,
   resolveObjectiveModel, getGruntModelId, getReviewerModelId, GRUNT_WORKER_MODEL_ID,
+  reviewerPreferDifferentModelEnabled, workerModelForReview,
 } = await import('./model-registry.js')
 
 const BASELINE = [
@@ -286,5 +287,75 @@ describe('model-registry: Opus 5.5 promotion migration', () => {
     expect(GRUNT_WORKER_MODEL_ID).toBe('claude-sonnet-5')
     expect(getGruntModelId()).toBe('claude-sonnet-5')
     expect(getReviewerModelId()).toBe('claude-sonnet-5')
+  })
+})
+
+// obj 901966 (public issue #163): off by default, byte-identical to today's
+// choice; on, picks a different enabled Claude model only when today's choice
+// would otherwise equal the worker's own model.
+describe('model-registry: reviewer-prefer-different-model switch', () => {
+  function setSwitch(on: boolean) {
+    getDb()
+      .prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('reviewer_prefer_different_model', on ? '1' : '0')
+  }
+
+  beforeEach(() => setSwitch(false))
+
+  it('off: no row at all reads as disabled', () => {
+    getDb().prepare("DELETE FROM settings WHERE key = 'reviewer_prefer_different_model'").run()
+    expect(reviewerPreferDifferentModelEnabled()).toBe(false)
+  })
+
+  it('off: byte-for-byte today\'s behaviour — workerModel is ignored entirely', () => {
+    expect(reviewerPreferDifferentModelEnabled()).toBe(false)
+    expect(getReviewerModelId()).toBe(GRUNT_WORKER_MODEL_ID)
+    expect(getReviewerModelId(GRUNT_WORKER_MODEL_ID)).toBe(GRUNT_WORKER_MODEL_ID)
+    expect(getReviewerModelId('claude-opus-5-5')).toBe(GRUNT_WORKER_MODEL_ID)
+  })
+
+  it('on + worker ran on today\'s reviewer choice: picks a different enabled Claude model, the board default first', () => {
+    setSwitch(true)
+    const picked = getReviewerModelId(GRUNT_WORKER_MODEL_ID)
+    expect(picked).toBe(getDefaultModelId())
+    expect(picked).not.toBe(GRUNT_WORKER_MODEL_ID)
+  })
+
+  it('on + worker already ran on a different model: today\'s choice is unchanged', () => {
+    setSwitch(true)
+    expect(getReviewerModelId('claude-opus-5-5')).toBe(GRUNT_WORKER_MODEL_ID)
+    expect(getReviewerModelId(null)).toBe(GRUNT_WORKER_MODEL_ID)
+  })
+
+  it('on + no other enabled Claude model exists: keeps today\'s choice', () => {
+    setSwitch(true)
+    getDb().prepare("UPDATE models SET enabled = 0 WHERE engine = 'claude' AND id != ?").run(GRUNT_WORKER_MODEL_ID)
+    expect(getReviewerModelId(GRUNT_WORKER_MODEL_ID)).toBe(GRUNT_WORKER_MODEL_ID)
+  })
+
+  it('never returns a disabled model, even as the only other Claude row', () => {
+    setSwitch(true)
+    // Leave only the grunt base enabled plus the already-disabled fable-5 seed row.
+    getDb().prepare("UPDATE models SET enabled = 0 WHERE engine = 'claude' AND id != ?").run(GRUNT_WORKER_MODEL_ID)
+    const picked = getReviewerModelId(GRUNT_WORKER_MODEL_ID)
+    expect(picked).toBe(GRUNT_WORKER_MODEL_ID)
+    expect(picked).not.toBe('claude-fable-5')
+  })
+
+  it('never picks a Codex/Grok/Antigravity engine model', () => {
+    setSwitch(true)
+    const picked = getReviewerModelId(GRUNT_WORKER_MODEL_ID)
+    expect(getModelEngine(picked)).toBe('claude')
+  })
+})
+
+describe('workerModelForReview', () => {
+  it('prefers the first ran_model entry over the requested model (obj 901966)', () => {
+    expect(workerModelForReview({ model: 'claude-opus-5-5', ran_model: 'claude-sonnet-5,claude-opus-5' })).toBe('claude-sonnet-5')
+  })
+
+  it('falls back to the requested model when ran_model is empty or null', () => {
+    expect(workerModelForReview({ model: 'claude-sonnet-5', ran_model: null })).toBe('claude-sonnet-5')
+    expect(workerModelForReview({ model: 'claude-sonnet-5', ran_model: '' })).toBe('claude-sonnet-5')
   })
 })

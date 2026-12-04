@@ -12,6 +12,7 @@ import type { Workspace } from '@operationkit/shared'
 import { CommandPalette } from './lazy-overlays'
 import { AlertBell } from './AlertBell'
 import { NeedsYouBadge } from './decisions/NeedsYouBadge'
+import { UsageChip } from './UsageChip'
 import { NavIcon, type NavIconName } from './nav-icons'
 import { IconButton } from './ui/Button'
 import { commandPaletteShortcut } from '../lib/platform'
@@ -105,7 +106,7 @@ export interface AccountMenuItem {
 export const ACCOUNT_MENU: AccountMenuItem[] = [
   { href: '/settings',   label: 'Settings', icon: 'config',    aliases: [],                          section: 'account' },
   { href: SYSTEM_ROUTE,  label: 'System',   icon: 'dashboard', aliases: [...LEGACY_SYSTEM_ROUTES],    section: 'admin' },
-  { href: AGENTS_ROUTE,  label: 'Bots & skills', icon: 'system',    aliases: ['/agent-templates'],         section: 'admin' },
+  { href: AGENTS_ROUTE,  label: 'Bot setup', icon: 'system',    aliases: ['/agent-templates'],         section: 'admin' },
 ]
 
 
@@ -123,7 +124,7 @@ const PALETTE_KEYWORDS: Record<string, string[]> = {
   [JOBS_ROUTE]: ['jobs', 'routines', 'runs'],
   '/settings': ['preferences', 'models', 'api', 'mcp', 'branding'],
   [SYSTEM_ROUTE]: ['health', 'status'],
-  [AGENTS_ROUTE]: ['agents', 'skills', 'registry'],
+  [AGENTS_ROUTE]: ['agents', 'bots & skills', 'skills', 'registry'],
 }
 
 /** One row per label: the first one wins (the gated nav order). */
@@ -201,6 +202,7 @@ export function Layout({ children, selectedWorkspaces, onWorkspacesChange, pageS
     setUserMenu(null)
   }
   const isAdmin = user?.role === 'admin'
+  const isSystemPath = currentPath === SYSTEM_ROUTE || (LEGACY_SYSTEM_ROUTES as readonly string[]).includes(currentPath)
   const { theme, toggleTheme } = useBoardTheme()
   const brandName = useBranding().name
   // The org switcher sits in the top bar next to "Jump to" and scopes the
@@ -425,6 +427,8 @@ export function Layout({ children, selectedWorkspaces, onWorkspacesChange, pageS
           )}
           {user && (
             <>
+            {/* Today's usage, always on screen for admins (obj 901866). */}
+            <UsageChip enabled={isAdmin} className="mr-1" active={isSystemPath} onClick={onNavClick(SYSTEM_ROUTE)} />
             <NeedsYouBadge active={currentPath === NEEDS_YOU_ROUTE} onClick={onNavClick(NEEDS_YOU_ROUTE)} />
             <AlertBell />
             <IconButton
@@ -466,11 +470,14 @@ export function Layout({ children, selectedWorkspaces, onWorkspacesChange, pageS
         </a>
 
         {showWorkspace && !hideWorkspaceSelector && (
-          <OrgSwitcher {...orgSwitcherProps} triggerClassName="text-xs py-1 max-w-[11rem]" />
+          // obj 901866: an admin's bar also carries the usage chip, so the
+          // switcher gives up 2rem to keep the row inside 390px.
+          <OrgSwitcher {...orgSwitcherProps} triggerClassName={`text-xs py-1 ${isAdmin ? 'max-w-[9rem]' : 'max-w-[11rem]'}`} />
         )}
 
         {user && (
           <div className="flex items-center">
+            <UsageChip enabled={isAdmin} compact className="mr-0.5" active={isSystemPath} onClick={onNavClick(SYSTEM_ROUTE)} />
             <NeedsYouBadge active={currentPath === NEEDS_YOU_ROUTE} onClick={onNavClick(NEEDS_YOU_ROUTE)} />
             <AlertBell />
             {/* 44px tap target on the phone bar (obj 900807); IconButton is 44px below sm. */}

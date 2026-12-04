@@ -11,6 +11,7 @@ import { Info } from 'lucide-react'
 import { api } from '../lib/api'
 import { formatBytes, formatCost, formatDateTime, formatDuration } from '../lib/format'
 import { MODELS_SETTINGS_ROUTE } from '../lib/routes'
+import { SPEND_DISCLAIMER, todayUsageTotals, formatTokens } from '../lib/usage-totals'
 import { CostModule } from './CostModule'
 import { BuildFooter } from './settings/BuildFooter'
 import {
@@ -36,7 +37,7 @@ interface WindowUsage {
 interface AccountInfo {
   id: string
   label: string
-  kind?: 'claude' | 'codex' | 'grok'
+  kind?: 'claude' | 'codex' | 'grok' | 'antigravity'
   homeDir: string
   sessionsToday: number
   tokensToday: number
@@ -81,18 +82,12 @@ interface SystemData {
   timestamp: string
 }
 
-/** The exact disclaimer Operator asked for (obj 900495). Exported for the test. */
-export const SPEND_DISCLAIMER =
-  'Spend is estimated from public token prices. If you use subscription accounts (Claude, Codex, Grok), this reflects your token volume, not what you are billed.'
+// The disclaimer and today's totals live in lib/usage-totals so the top-bar
+// usage chip (obj 901866) shows the same numbers and words. Re-exported for the test.
+export { SPEND_DISCLAIMER }
 
 /** Host numbers older than this are flagged stale (the poll is every 5s). */
 export const HOST_STALE_MS = 30_000
-
-function formatTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`
-  return `${tokens}`
-}
 
 function formatTimeUntil(iso: string): string {
   const diff = new Date(iso).getTime() - Date.now()
@@ -218,9 +213,7 @@ export function SystemPage() {
   // not yet attributed to a slot) so they reconcile with the cost panel below,
   // which sums all of today's usage. Without this the headline under-reported.
   const untracked = accounts?.untrackedToday ?? { cost: 0, tokens: 0, sessions: 0 }
-  const totalSessionsToday = (accounts?.accounts.reduce((sum, a) => sum + a.sessionsToday, 0) ?? 0) + untracked.sessions
-  const totalCostToday = (accounts?.accounts.reduce((sum, a) => sum + a.costToday, 0) ?? 0) + untracked.cost
-  const totalTokensToday = (accounts?.accounts.reduce((sum, a) => sum + a.tokensToday, 0) ?? 0) + untracked.tokens
+  const { sessions: totalSessionsToday, cost: totalCostToday, tokens: totalTokensToday } = todayUsageTotals(accounts)
   // The seat-availability tile ("Accounts n/m") moved out with the seat list:
   // AI accounts are managed in Settings → Models (obj 900495).
 

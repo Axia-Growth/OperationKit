@@ -1,0 +1,57 @@
+name: Card Browser Container Proof
+
+# obj 901742 (public issue #154): live proof that the card browser runs in its
+# OWN secret-free container. Starts the real `card-browser` service from
+# install/docker-compose.yml (with the app's secrets set to canary values in the
+# compose env), drives it over MCP from the app's network the way the app does,
+# and asserts:
+#   1. the browser container's environment holds no secret names (and no
+#      canary value), no volumes, no docker socket, only its two networks;
+#   2. egress outside the allowlist fails (off-allowlist site, redirect hop,
+#      metadata, private address, localhost on the strict chat endpoint) while
+#      allowed origins still load, and Chromium's OS sandbox is on;
+#   3. the app image (app/Dockerfile) no longer carries the browser.
+# Builds two images, so it only runs when the browser path changes.
+on:
+  pull_request:
+    paths:
+      - app/browser/**
+      - app/Dockerfile
+      - app/server/src/services/card-browser-server.ts
+      - app/server/src/services/browser-egress-proxy.ts
+      - app/server/src/lib/card-browser.ts
+      - app/server/src/lib/card-browser-service.ts
+      - app/server/src/lib/browser-policy.ts
+      - app/server/src/lib/browser-pins.ts
+      - app/server/src/lib/connector-credential-env.ts
+      - app/server/src/lib/jail-browser-seccomp.json
+      - install/docker-compose.yml
+      - scripts/card-browser-*
+      - .github/workflows/card-browser-container-proof.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# obj 901348 (CI cost): one run per PR. A new push cancels the previous run
+# for the same PR (or ref, for workflow_dispatch). Never a repo-wide group.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  card-browser-container-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the app image (row 3 proves it carries no browser)
+        run: docker build -t operationkit-app:proof -f app/Dockerfile app
+
+      - name: Run the card browser container proof
+        run: bash scripts/card-browser-container-proof.sh operationkit-app:proof
+
+      - name: Image sizes (app without the browser vs the card browser)
+        if: always()
+        run: docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E '^(operationkit-app:proof|ok-card-browser:local) ' || true

@@ -2,7 +2,7 @@
  * Seat pool v2 — the pure policy layer (no fs, no DB, no clock reads).
  *
  * A "seat" is one subscription login an operator connected for one engine
- * (Claude, Codex or Grok). The account router keeps the seat records; this
+ * (Claude, Codex, Grok or Antigravity). The account router keeps the seat records; this
  * module decides, from those records alone:
  *   - each seat's health (healthy / cooling_down / needs_reconnect / needs_admin /
  *     credits_exhausted / disabled),
@@ -18,8 +18,19 @@
  * Sessions always run the official, unmodified CLIs.
  */
 
-export type SeatKind = 'claude' | 'codex' | 'grok'
-export const SEAT_KINDS: readonly SeatKind[] = ['claude', 'codex', 'grok']
+/** 'antigravity' = a Google AI Ultra / Pro subscription signed in to the agy CLI (obj 901948). */
+export type SeatKind = 'claude' | 'codex' | 'grok' | 'antigravity'
+export const SEAT_KINDS: readonly SeatKind[] = ['claude', 'codex', 'grok', 'antigravity']
+
+/** Parse a seat kind from untrusted input (route bodies). */
+export function parseSeatKind(v: unknown): SeatKind | null {
+  return v === 'claude' || v === 'codex' || v === 'grok' || v === 'antigravity' ? v : null
+}
+
+/** Display name of an engine's seats. */
+export const SEAT_KIND_NAME: Readonly<Record<SeatKind, string>> = {
+  claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Google AI (Antigravity)',
+}
 
 export type SeatHealth =
   | 'healthy'
@@ -60,7 +71,7 @@ export interface SeatRecord {
 }
 
 export function seatKind(seat: Pick<SeatRecord, 'kind'>): SeatKind {
-  return seat.kind === 'codex' || seat.kind === 'grok' ? seat.kind : 'claude'
+  return seat.kind === 'codex' || seat.kind === 'grok' || seat.kind === 'antigravity' ? seat.kind : 'claude'
 }
 
 /** Health, most-severe first. A cooldown in the past is healthy. */
@@ -74,10 +85,10 @@ export function seatHealth(seat: SeatRecord, now: number): SeatHealth {
 
 // ── Failure classification ──────────────────────────────────────────────────
 
-const RATE_LIMIT_RE = /you[''’]ve hit your limit|hit your (?:[\w''’]+ )*limit|usage limit|rate.?limit|too many requests|quota exceeded/i
+const RATE_LIMIT_RE = /you[''’]ve hit your limit|hit your (?:[\w''’]+ )*limit|usage limit|rate.?limit|too many requests|quota exceeded|RESOURCE_EXHAUSTED|quota (?:exhausted|reached|has been exceeded)|exceeded your (?:current )?quota/i
 const CREDITS_RE = /monthly spend limit|spend limit|admin-settings\/usage|credit balance is too low|insufficient[_ ]credits|out of credits|credits? (?:are |have been )?exhausted|billing hard limit|insufficient_quota/i
-const ORG_DISABLED_RE = /disabled Claude subscription access|organization has disabled (?:Claude )?subscription|ask your admin to enable(?: Claude subscription)? access|plan (?:has been |is )?disabled|organization (?:has been |is )?(?:disabled|deactivated)/i
-const AUTH_RE = /invalid authentication credentials|authentication_failed|oauth session expired|could not be refreshed|invalid api key|token (?:has )?expired|not logged in|please (?:run )?(?:\/)?login/i
+const ORG_DISABLED_RE = /user location is not supported|location is not supported for the api use|not (?:available|supported) in your (?:country|region|location)|disabled Claude subscription access|organization has disabled (?:Claude )?subscription|ask your admin to enable(?: Claude subscription)? access|plan (?:has been |is )?disabled|organization (?:has been |is )?(?:disabled|deactivated)/i
+const AUTH_RE = /invalid authentication credentials|authentication_failed|oauth session expired|could not be refreshed|invalid api key|token (?:has )?expired|not logged in|please (?:run )?(?:\/)?login|You are not logged into Antigravity|authentication required\. Run 'agy' to log in/i
 const TRANSIENT_RE = /\b(?:500|502|503|504|529)\b|overloaded|internal server error|bad gateway|service unavailable|gateway timeout|timed? ?out|ECONNRESET|ETIMEDOUT|socket hang up/i
 
 /**
@@ -264,6 +275,7 @@ export function parseCardFailover(raw: unknown): CardFailoverOverride {
 export function normalizeOrder(v: unknown[]): SeatKind[] {
   const out: SeatKind[] = []
   for (const k of v) {
+    // 'antigravity' is never a failover target (obj 901948): see resolveEngineFailover.
     if ((k === 'claude' || k === 'codex' || k === 'grok') && !out.includes(k)) out.push(k)
   }
   return out
@@ -296,6 +308,11 @@ export function resolveEngineFailover(
   hasAvailableSeat: (kind: SeatKind) => boolean,
 ): FailoverDecision {
   if (hasAvailableSeat(cardEngine)) return { engine: cardEngine, fellBackFrom: null, queued: false }
+  // A Gemini 4 Neon card never leaves its engine (obj 901948): the owner chose a
+  // Google subscription model, so a signed-out, limited or location-blocked
+  // Google seat queues the card (or fails it visibly) instead of quietly
+  // running it on Claude, whatever the workspace failover setting says.
+  if (cardEngine === 'antigravity') return { engine: cardEngine, fellBackFrom: null, queued: true }
   if (policy.enabled) {
     for (const k of policy.order) {
       if (k === cardEngine) continue

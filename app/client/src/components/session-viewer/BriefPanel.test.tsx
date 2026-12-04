@@ -48,6 +48,55 @@ describe('BriefPanel review hygiene', () => {
     expect(q(container, 'review-not-run')).toBeNull()
   })
 
+  // obj 901966 (public issue #163) — the reviewer model, with a "same model
+  // as the worker" note when it matches the worker model.
+  it('shows the reviewer model and a same-model note when it matches the worker model', async () => {
+    const { container } = await render(
+      <BriefPanel
+        objective={card({
+          ai_review_verdict: 'pass',
+          ai_review_findings: 'Looks good.',
+          ai_review_reviewer_model: 'claude-sonnet-5',
+          ai_review_worker_model: 'claude-sonnet-5',
+        })}
+        reviews={[]}
+        prs={[]}
+      />,
+    )
+    const line = q(container, 'ai-review-model-line')
+    expect(line?.textContent).toContain('claude-sonnet-5')
+    expect(line?.textContent).toContain('same model that ran the card')
+  })
+
+  it('shows the reviewer model with no same-model note when it differs from the worker model', async () => {
+    const { container } = await render(
+      <BriefPanel
+        objective={card({
+          ai_review_verdict: 'pass',
+          ai_review_findings: 'Looks good.',
+          ai_review_reviewer_model: 'claude-opus-5-5',
+          ai_review_worker_model: 'claude-sonnet-5',
+        })}
+        reviews={[]}
+        prs={[]}
+      />,
+    )
+    const line = q(container, 'ai-review-model-line')
+    expect(line?.textContent).toContain('claude-opus-5-5')
+    expect(line?.textContent).not.toContain('same model that ran the card')
+  })
+
+  it('shows no model line when the review predates the column', async () => {
+    const { container } = await render(
+      <BriefPanel
+        objective={card({ ai_review_verdict: 'pass', ai_review_findings: 'Looks good.', ai_review_reviewer_model: null, ai_review_worker_model: null })}
+        reviews={[]}
+        prs={[]}
+      />,
+    )
+    expect(q(container, 'ai-review-model-line')).toBeNull()
+  })
+
   it('shows "Not reviewed" with the runner failure and no verdict badge when the reviewer session failed', async () => {
     const { container } = await render(
       <BriefPanel

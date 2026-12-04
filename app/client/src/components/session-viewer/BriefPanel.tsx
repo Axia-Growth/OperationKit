@@ -113,6 +113,14 @@ export function BriefPanel({
                 <span>AI review findings</span>
                 <Badge tone={tone} className="uppercase">{verdict ? humanize(verdict) : '—'}</Badge>
               </div>
+              {objective.ai_review_reviewer_model && (
+                <div className="mb-1.5 text-xs text-fg-2" data-testid="ai-review-model-line">
+                  Reviewed by <span className="font-medium text-fg-1">{objective.ai_review_reviewer_model}</span>
+                  {objective.ai_review_worker_model && objective.ai_review_worker_model === objective.ai_review_reviewer_model && (
+                    <span> — same model that ran the card</span>
+                  )}
+                </div>
+              )}
               <div
                 className="max-h-64 overflow-y-auto rounded bg-surface-0/50 px-2 py-1.5 text-xs leading-relaxed text-fg-1"
                 dangerouslySetInnerHTML={{ __html: renderMarkdown(objective.ai_review_findings) }}

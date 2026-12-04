@@ -9,6 +9,7 @@ What transfers when you swap models: skills (`skills/<slug>/SKILL.md`), agents (
 | **Claude** (Anthropic) | Native engine, the default | `app/server/src/services/model-registry.ts` — `engine: 'claude'` is the fallback mapping; a model row with no recognized engine resolves to Claude |
 | **Codex / OpenAI** | Native engine | `model-registry.ts` maps `engine: 'codex'`; a heuristic (`/^(gpt-\|o\d)/i`) routes OpenAI-style model ids to the Codex engine when no explicit mapping exists |
 | **Grok (xAI)** | Native engine | `model-registry.ts` maps `engine: 'grok'`; a heuristic (`/^grok/i`) routes Grok-style ids the same way |
+| **Gemini 4 Neon (Google)** | Native engine on a Google AI subscription seat | `engine: 'antigravity'`, run by Google's `agy` CLI; no API key and no LiteLLM. See [Gemini 4 Neon on a Google AI subscription](./Gemini-4-Neon-Google-AI-Seats) |
 | **Gemini** | Via the bundled LiteLLM proxy | `config/litellm/config.yaml`, model group `research` — routes to `gemini/gemini-2.0-flash` first, falls back to Claude Sonnet |
 | **Local open-weight models** | Via LiteLLM + Ollama | `config/litellm/config.yaml`, model group `code` — routes to `ollama_chat/qwen3:32b` against your own `GPU_OLLAMA_URL`, falling back to Claude Sonnet then Opus if the local endpoint is unreachable |
 

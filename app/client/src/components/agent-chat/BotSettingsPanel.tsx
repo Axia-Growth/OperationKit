@@ -325,6 +325,11 @@ export function BotSettingsPanel({
                 className={cn(inputCls, 'mt-2')}
               />
             )}
+            {models.find(m => m.id === model)?.engine === 'antigravity' && (
+              <p className="mt-1 text-xs text-fg-2" data-testid="bot-model-card-only">
+                Gemini 4 Neon runs this bot&apos;s cards on the Google AI seat. Chat replies keep using the AI provider&apos;s own model.
+              </p>
+            )}
             <p className="mt-1 text-xs text-fg-2">
               Answers now with <span className="text-fg-1">{PROVIDER_LABELS[agent.answered_by.id]}{agent.answered_by.model ? ` · ${agent.answered_by.model}` : ''}</span>. Leave empty for the default.
             </p>

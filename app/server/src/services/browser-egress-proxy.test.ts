@@ -250,3 +250,59 @@ describe('worker guard in a jail — the card\'s own dev server opens by default
     }
   })
 })
+
+describe('separate card-browser container: allowed loopback is forwarded to the app container (obj 901742)', () => {
+  // The "app container" stands in as an origin bound ONLY to 127.0.0.2, so a
+  // 200 from it proves the guard dialled the upstream rather than 127.0.0.1.
+  let app: http.Server
+  let appPort = 0
+  let fwd: EgressProxyHandle
+  let noLoopback: EgressProxyHandle
+  let badUpstream: EgressProxyHandle
+  beforeAll(async () => {
+    app = http.createServer((_req, res) => { res.writeHead(200); res.end('app-container-ok') })
+    await new Promise<void>((r) => app.listen(0, '127.0.0.2', () => r()))
+    appPort = (app.address() as net.AddressInfo).port
+    fwd = await startBrowserEgressProxy(testPolicy(), { loopbackUpstream: '127.0.0.2' })
+    noLoopback = await startBrowserEgressProxy(testPolicy({ CARD_BROWSER_ALLOW_LOOPBACK: 'off' }), { loopbackUpstream: '127.0.0.2' })
+    badUpstream = await startBrowserEgressProxy(testPolicy(), { loopbackUpstream: 'no-such-host.invalid' })
+  })
+  afterAll(async () => {
+    await fwd.close(); await noLoopback.close(); await badUpstream.close()
+    await new Promise<void>((r) => app.close(() => r()))
+  })
+
+  function via(guard: EgressProxyHandle, url: string): Promise<{ status: number; body: string }> {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: '127.0.0.1', port: guard.port, method: 'GET', path: url, headers: { host: new URL(url).host } },
+        (res) => {
+          let body = ''
+          res.on('data', (c) => { body += c })
+          res.on('end', () => resolve({ status: res.statusCode || 0, body }))
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    })
+  }
+
+  it('sends an allowed http://127.0.0.1:<port> request to the upstream host on the same port', async () => {
+    const res = await via(fwd, `http://127.0.0.1:${appPort}/`)
+    expect(res.status).toBe(200)
+    expect(res.body).toBe('app-container-ok')
+    expect(fwd.log[fwd.log.length - 1]).toMatchObject({ allowed: true, reason: 'loopback forwarded to 127.0.0.2' })
+  })
+
+  it('still refuses what the policy refuses (forwarding never widens it)', async () => {
+    expect((await via(noLoopback, `http://127.0.0.1:${appPort}/`)).status).toBe(403)
+    expect((await via(fwd, 'http://169.254.169.254/latest/meta-data/')).status).toBe(403)
+    expect((await via(fwd, 'http://10.0.0.5/')).status).toBe(403)
+  })
+
+  it('fails closed when the upstream name does not resolve', async () => {
+    const res = await via(badUpstream, `http://127.0.0.1:${appPort}/`)
+    expect(res.status).toBe(403)
+    expect(res.body).toContain('no-such-host.invalid')
+  })
+})

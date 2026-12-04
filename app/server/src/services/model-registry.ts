@@ -11,6 +11,8 @@ import type { ModelRow, ModelEngine } from '@operationkit/shared'
 
 import type Database from 'better-sqlite3'
 import { SEED_DEFAULT_MODEL_ID } from '../lib/claude-model-catalog.js'
+import { looksLikeAntigravityModel } from './antigravity-engine.js'
+import { engineConnected } from './engine-connected.js'
 
 interface ModelDbRow {
   id: string
@@ -25,11 +27,29 @@ interface ModelDbRow {
   last_seen_at?: string | null
 }
 
+/** Registry engine string → ModelEngine. Unknown strings stay 'claude' (legacy rows). */
+function engineOf(engine: string): ModelEngine {
+  if (engine === 'codex' || engine === 'grok' || engine === 'antigravity') return engine
+  return 'claude'
+}
+
+// ── Seat-gated engines (obj 901948) ─────────────────────────────────────────
+// An Antigravity (Gemini 4 Neon) row is selectable only while a Google AI
+// subscription seat is signed in: with no seat, a card on Neon could never run,
+// so pickers must not offer it. The account router registers the check in
+// engine-connected.ts; unregistered = not connected (fail closed).
+export { registerEngineConnectedCheck } from './engine-connected.js'
+
+/** Is the seat-gated engine usable right now (at least one signed-in seat)? */
+export function isEngineConnected(engine: ModelEngine): boolean {
+  return engine !== 'antigravity' || engineConnected(engine)
+}
+
 function mapRow(r: ModelDbRow): ModelRow {
   return {
     id: r.id,
     label: r.label,
-    engine: (r.engine === 'codex' ? 'codex' : r.engine === 'grok' ? 'grok' : 'claude') as ModelEngine,
+    engine: engineOf(r.engine),
     enabled: r.enabled === 1,
     is_default: r.is_default === 1,
     is_planner: r.is_planner === 1,
@@ -45,9 +65,16 @@ export function listModels(): ModelRow[] {
   return (getDb().prepare('SELECT * FROM models ORDER BY sort_order, id').all() as ModelDbRow[]).map(mapRow)
 }
 
-/** Only models a user may pick for an objective. */
+/**
+ * Only models a user may pick for an objective (the card picker, the bot model
+ * dropdown, failover targets). Antigravity rows appear only while a Google AI
+ * subscription seat is connected (obj 901948).
+ */
 export function listEnabledModels(): ModelRow[] {
-  return (getDb().prepare('SELECT * FROM models WHERE enabled = 1 ORDER BY sort_order, id').all() as ModelDbRow[]).map(mapRow)
+  const rows = (getDb().prepare('SELECT * FROM models WHERE enabled = 1 ORDER BY sort_order, id').all() as ModelDbRow[]).map(mapRow)
+  if (!rows.some(r => r.engine === 'antigravity')) return rows
+  const agyOk = isEngineConnected('antigravity')
+  return agyOk ? rows : rows.filter(r => r.engine !== 'antigravity')
 }
 
 /** Model id for new objectives when the caller didn't specify one. */
@@ -87,12 +114,57 @@ export function getGruntModelId(): string {
 }
 
 /**
+ * obj 901966 — "Prefer a different model than the worker" switch. Off by
+ * default (no row = exactly today's choice: the reviewer always runs on the
+ * grunt model). Lives with the other model/review settings.
+ */
+export const REVIEWER_PREFER_DIFFERENT_MODEL_SETTING = 'reviewer_prefer_different_model'
+
+export function reviewerPreferDifferentModelEnabled(): boolean {
+  try {
+    const row = getDb().prepare('SELECT value FROM settings WHERE key = ?').get(REVIEWER_PREFER_DIFFERENT_MODEL_SETTING) as { value: string } | undefined
+    return row?.value === '1'
+  } catch {
+    return false
+  }
+}
+
+/**
  * AI reviewer is a fresh-context verifier, not a designer. Prod was spawning
  * it with no `--model`, so the CLI used the account default (Opus 4.8 / Opus 5)
  * and median review took ~3 min. Sonnet 4.6 is the same id as grunt workers.
+ *
+ * With the setting above OFF this is byte-for-byte the historical behaviour:
+ * always the grunt model, `workerModel` ignored. With it ON, and only when
+ * today's choice (the grunt model) equals the worker's own model, it picks a
+ * DIFFERENT enabled Claude-engine model instead — the board default first,
+ * else any other enabled Claude model — so the review gets a second opinion
+ * rather than the same model grading its own work. Never a disabled model,
+ * never another engine (Codex/Grok/Antigravity reviewers are a follow-up). When
+ * no alternative exists, or the worker already ran on a different model than
+ * today's choice, nothing changes.
  */
-export function getReviewerModelId(): string {
-  return getGruntModelId()
+/** The worker model a review should be graded against (obj 901966): the
+ *  first model `ran_model` observed actually running, else the objective's
+ *  requested `model`. Preferring `ran_model` means a card that fell back
+ *  mid-session is compared against what really ran, not just what was asked
+ *  for. */
+export function workerModelForReview(objective: { model: string; ran_model?: string | null }): string {
+  const observed = (objective.ran_model ?? '').split(',').map(s => s.trim()).find(Boolean)
+  return observed || objective.model
+}
+
+export function getReviewerModelId(workerModel?: string | null): string {
+  const base = getGruntModelId()
+  if (!reviewerPreferDifferentModelEnabled()) return base
+  // No worker model to compare against (legacy call site) ⇒ no evidence the
+  // reviewer would be grading its own model, so leave today's choice alone.
+  if (workerModel !== base) return base
+  const candidates = listEnabledModels().filter(m => m.engine === 'claude' && m.id !== base)
+  if (candidates.length === 0) return base
+  const def = getDefaultModelId()
+  const preferred = candidates.find(m => m.id === def)
+  return (preferred ?? candidates[0]).id
 }
 
 /**
@@ -133,11 +205,27 @@ export function getModelEngine(id: string | null | undefined): ModelEngine {
   if (row) {
     if (row.engine === 'codex') return 'codex'
     if (row.engine === 'grok') return 'grok'
+    if (row.engine === 'antigravity') return 'antigravity'
     return 'claude'
   }
   if (id === 'codex' || /^(gpt-|o\d)/i.test(id)) return 'codex'
   if (/^grok/i.test(id)) return 'grok'
+  // A Neon card whose registry row was removed must still never run on Claude.
+  if (looksLikeAntigravityModel(id)) return 'antigravity'
   return 'claude'
+}
+
+/**
+ * The board default and planner feed every card that names no model, the
+ * planning sub-sessions and several system paths. A Neon row cannot hold either
+ * role: it runs only while one Google seat is signed in and never fails over,
+ * so making it the default would strand every new card the moment that seat
+ * signs out (obj 901948). Pick Neon per card or per bot instead.
+ */
+function refuseSeatGatedRole(model: ModelRow, role: 'default' | 'planner'): void {
+  if (model.engine === 'antigravity') {
+    throw new Error(`${model.id} runs on a Google AI subscription seat and cannot be the ${role} model. Pick it on a card or a bot instead.`)
+  }
 }
 
 function requireModel(id: string): ModelRow {
@@ -161,7 +249,7 @@ export function setModelEnabled(id: string, enabled: boolean): ModelRow {
 /** Set the default model. Clears the previous default and auto-enables the new
  *  one (you can't default to a model nobody can use). */
 export function setDefaultModel(id: string): ModelRow {
-  requireModel(id)
+  refuseSeatGatedRole(requireModel(id), 'default')
   const db = getDb()
   db.transaction(() => {
     db.prepare('UPDATE models SET is_default = 0 WHERE is_default = 1').run()
@@ -172,7 +260,7 @@ export function setDefaultModel(id: string): ModelRow {
 
 /** Set the planner model. Clears the previous planner and auto-enables it. */
 export function setPlannerModel(id: string): ModelRow {
-  requireModel(id)
+  refuseSeatGatedRole(requireModel(id), 'planner')
   const db = getDb()
   db.transaction(() => {
     db.prepare('UPDATE models SET is_planner = 0 WHERE is_planner = 1').run()

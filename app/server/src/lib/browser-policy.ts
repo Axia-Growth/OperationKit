@@ -295,6 +295,16 @@ export function isMetadataAddress(ip: string): boolean {
   return false
 }
 
+/**
+ * The chat browser's policy (obj 901027): the install's own allowed origins,
+ * with loopback / private network / metadata ALWAYS refused. Moved here from
+ * agent-chat/card-browser-tools.ts (obj 901742) so the separate card-browser
+ * container serves its chat endpoint under exactly the same rule.
+ */
+export function strictChatBrowserPolicy(policy: BrowserPolicy): BrowserPolicy {
+  return { ...policy, allowLoopback: false, allowPrivateNetwork: false, allowMetadata: false }
+}
+
 /** True for loopback in either family. */
 export function isLoopbackAddress(ip: string): boolean {
   const bare = ip.toLowerCase().replace(/^\[|\]$/g, '')

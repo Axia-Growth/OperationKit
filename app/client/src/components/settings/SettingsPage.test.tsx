@@ -54,11 +54,11 @@ describe('SettingsPage tabs', () => {
     })
   }
 
-  it('shows Models / API & MCP / Integrations / Secrets / Workspaces / Branding / Email / Knowledge search for a global admin — no Agents & Skills copy (obj 900684), no Platform (obj 900686)', () => {
+  it('shows Models / API & MCP / Integrations / Secrets / Workspaces / Branding / Email / Knowledge search / Full Auto for a global admin — no Agents & Skills copy (obj 900684), no Platform (obj 900686)', () => {
     mount('/settings/api-mcp')
     const labels = Array.from(container.querySelectorAll('[role="tab"]')).map(t => t.textContent)
     expect(labels).toEqual([
-      'Models', 'API & MCP', 'Integrations', 'Secrets', 'Workspaces', 'Branding', 'Email', 'Knowledge search',
+      'Models', 'API & MCP', 'Integrations', 'Secrets', 'Workspaces', 'Branding', 'Email', 'Knowledge search', 'Full Auto',
     ])
     expect(container.textContent).toContain('api-mcp-pane')
   })

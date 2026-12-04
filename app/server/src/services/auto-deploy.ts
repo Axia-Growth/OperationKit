@@ -79,38 +79,106 @@ export function shouldAutoDeploy(input: { repo?: string | null; baseRef?: string
   return !!self && input.repo === self && input.baseRef === 'main'
 }
 
+/**
+ * Why the self-deploy script cannot be run, or null when it can.
+ *
+ * Audit N29 (29 Nov 2026): `scripts/self-deploy.sh` is stripped from the
+ * public/sync tree (scripts/oss-strip-paths.txt), and `CC_REPO_DIR` may point
+ * at a checkout that does not have it. Spawning `bash <missing file>` "succeeds"
+ * (the child exits 127 later, detached and unobserved), so the old code logged
+ * "triggered" for a deploy that never ran. Check first and refuse clearly.
+ */
+export function selfDeployScriptProblem(scriptPath: string = SELF_DEPLOY_SH): string | null {
+  try {
+    const st = fs.statSync(scriptPath)
+    if (!st.isFile()) return `${scriptPath} is not a file`
+    fs.accessSync(scriptPath, fs.constants.R_OK)
+    return null
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT') return `${scriptPath} does not exist (set CC_REPO_DIR to the live checkout that has scripts/self-deploy.sh)`
+    return `${scriptPath} cannot be read: ${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
+export type AutoDeployOutcome =
+  | 'triggered'
+  | 'debounced'
+  | 'script-missing'
+  | 'lock-unreadable'
+  | 'lock-write-failed'
+  | 'spawn-error'
+
+/** Host-touching pieces of triggerAutoDeploy. Tests replace them. */
+export interface AutoDeployDeps {
+  scriptPath: string
+  lockPath: string
+  repoDir: string
+  spawnDeploy: (scriptPath: string, repoDir: string) => void
+}
+
+function defaultSpawnDeploy(scriptPath: string, repoDir: string): void {
+  const child = spawn('bash', [scriptPath, 'both'], {
+    detached: true, // survive the server restart this deploy will trigger
+    stdio: 'ignore',
+    cwd: repoDir,
+    env: process.env,
+  })
+  child.unref()
+}
+
 /** Fire a detached, health-gated self-deploy. Debounced (skips if a deploy ran within
- *  DEBOUNCE_MS). `now` is injectable for tests. Returns the decision, never throws. */
+ *  DEBOUNCE_MS). `now` is injectable for tests. Returns the decision, never throws.
+ *
+ *  FAILS CLOSED (audit N11/N29): every error on the way to the spawn means NO deploy
+ *  and a logged reason — a missing script, a lock that cannot be read for any reason
+ *  other than "not there yet", a lock that cannot be written (the debounce would be
+ *  lost, so a burst of merges would each deploy), or a spawn error. */
 export function triggerAutoDeploy(
   reason: string,
   now: number = Date.now(),
-): { triggered: boolean; reason: string } {
+  overrides: Partial<AutoDeployDeps> = {},
+): { triggered: boolean; reason: AutoDeployOutcome; detail?: string } {
+  const d: AutoDeployDeps = {
+    scriptPath: SELF_DEPLOY_SH,
+    lockPath: LOCK,
+    repoDir: REPO_DIR,
+    spawnDeploy: defaultSpawnDeploy,
+    ...overrides,
+  }
+  const missing = selfDeployScriptProblem(d.scriptPath)
+  if (missing) {
+    console.error(`[auto-deploy] NOT deployed (${reason}) — self-deploy script unavailable: ${missing}`)
+    return { triggered: false, reason: 'script-missing', detail: missing }
+  }
   try {
-    const st = fs.statSync(LOCK)
+    const st = fs.statSync(d.lockPath)
     if (now - st.mtimeMs < DEBOUNCE_MS) {
       console.log(`[auto-deploy] skipped (${reason}) — a deploy ran <${Math.round(DEBOUNCE_MS / 1000)}s ago; it covers latest main`)
       return { triggered: false, reason: 'debounced' }
     }
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      const msg = err instanceof Error ? err.message : String(err)
+      console.error(`[auto-deploy] NOT deployed (${reason}) — deploy lock ${d.lockPath} unreadable: ${msg}`)
+      return { triggered: false, reason: 'lock-unreadable', detail: msg }
+    }
     /* no lock yet — proceed */
   }
   try {
-    fs.writeFileSync(LOCK, `${now}\n${reason}\n`)
-  } catch {
-    /* lock is best-effort */
+    fs.writeFileSync(d.lockPath, `${now}\n${reason}\n`)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    console.error(`[auto-deploy] NOT deployed (${reason}) — deploy lock ${d.lockPath} could not be written, so the debounce cannot hold: ${msg}`)
+    return { triggered: false, reason: 'lock-write-failed', detail: msg }
   }
   try {
-    const child = spawn('bash', [SELF_DEPLOY_SH, 'both'], {
-      detached: true, // survive the server restart this deploy will trigger
-      stdio: 'ignore',
-      cwd: REPO_DIR,
-      env: process.env,
-    })
-    child.unref()
+    d.spawnDeploy(d.scriptPath, d.repoDir)
     console.log(`[auto-deploy] triggered health-gated self-deploy (${reason})`)
     return { triggered: true, reason: 'triggered' }
   } catch (err) {
-    console.error('[auto-deploy] spawn failed:', err instanceof Error ? err.message : err)
-    return { triggered: false, reason: 'spawn-error' }
+    const msg = err instanceof Error ? err.message : String(err)
+    console.error('[auto-deploy] spawn failed:', msg)
+    return { triggered: false, reason: 'spawn-error', detail: msg }
   }
 }

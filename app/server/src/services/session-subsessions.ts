@@ -15,7 +15,7 @@ import { getEffectiveGateMode, isBackendOnlyChange } from './design-context.js'
 import { resolveWorkdir } from './prompt-builder.js'
 import { spawnInTmux } from './session-tmux.js'
 import { jailEnabled } from './session-jail.js'
-import { getPlannerModelId, getReviewerModelId } from './model-registry.js'
+import { getPlannerModelId, getReviewerModelId, workerModelForReview } from './model-registry.js'
 import { buildSpawnEnv } from './session-spawn-env.js'
 import { buildPlannerPrompt } from './session-planner-prompt.js'
 import {
@@ -254,7 +254,11 @@ export async function spawnReviewerSession(objective: Objective): Promise<string
     ? writeReviewerPlaywrightMcpConfig(sessionId, account.homeDir) ?? undefined
     : undefined
 
-  const reviewerModel = getReviewerModelId()
+  const workerModel = workerModelForReview(objective)
+  const reviewerModel = getReviewerModelId(workerModel)
+  getDb()
+    .prepare('UPDATE objectives SET ai_review_reviewer_model = ?, ai_review_worker_model = ? WHERE id = ?')
+    .run(reviewerModel, workerModel, objective.id)
   const tmuxName = spawnInTmux({
     sessionId,
     // Reviewer can run alongside the worker's jail — suffix keeps the name unique.

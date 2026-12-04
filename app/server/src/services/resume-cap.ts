@@ -32,6 +32,7 @@ import fs from 'fs'
 import type { Database } from 'better-sqlite3'
 import type { Objective } from '@operationkit/shared'
 import { sumResultEventsFromContent } from './session-usage.js'
+import { parseAgyResult } from './antigravity-engine.js'
 
 export const FRESH_SEEDED_REASON = 'fresh_seeded_after_cap'
 export const CHAIN_RESET_EVENT_TYPE = 'chain_reset'
@@ -278,11 +279,12 @@ export function postResetSessionId(jsonlPath: string): string | null | undefined
   if (idx === -1) return undefined
   let found: string | null = null
   for (const line of content.slice(idx).split('\n')) {
-    if (!line.includes('"init"') && !line.includes('thread.started')) continue
+    if (!line.includes('"init"') && !line.includes('thread.started') && !line.includes('"conversation_id"')) continue
     try {
       const ev = JSON.parse(line.trim())
       if (ev.type === 'system' && ev.subtype === 'init' && typeof ev.session_id === 'string' && ev.session_id) found = ev.session_id
       else if (ev.type === 'thread.started' && typeof ev.thread_id === 'string' && ev.thread_id) found = ev.thread_id
+      else if (parseAgyResult(ev)?.conversation_id) found = parseAgyResult(ev)!.conversation_id
     } catch {}
   }
   return found

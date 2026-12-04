@@ -26,6 +26,7 @@ import {
 import { probeAccount, type ProbeFn } from './account-probe.js'
 import { raiseAccountParkedAlert } from './account-auth-park.js'
 import { seatCredentialEnv } from './seat-credentials.js'
+import { antigravityApiKeyMode } from './antigravity-engine.js'
 import { expiryStatus, seatKind, EXPIRY_WARNING_DAYS } from './seat-pool.js'
 import { insertAlert } from './notifier.js'
 import { broadcast } from '../ws/index.js'
@@ -111,7 +112,14 @@ function checkLoginSeat(account: AccountSlot): SlotCheckOutcome {
     }
     return 'healthy'
   }
-  if (!account.authFailedAt) recordAuthFailure(account.id, '[health-check] login file missing — not logged in')
+  if (!account.authFailedAt) {
+    // obj 901948: say WHY a Google seat is unusable — agy's API-key mode is
+    // refused on purpose (Neon runs on the subscription sign-in only).
+    const why = seatKind(account) === 'antigravity' && antigravityApiKeyMode(account.homeDir)
+      ? '[health-check] agy is set to API-key mode (modelProvider "gemini"); cards run only on the Google AI subscription sign-in — sign in again'
+      : '[health-check] login file missing — not logged in'
+    recordAuthFailure(account.id, why)
+  }
   return 'parked'
 }
 

@@ -6,6 +6,7 @@ import fs from 'fs'
 import path from 'path'
 import { SPAWN_MAX_TURNS, SPAWN_MAX_OUTPUT_TOKENS, PENDING_WORK_HORIZON_MS } from '../config.js'
 import { FALLBACK_MODEL_ID } from './model-attribution.js'
+import { buildAntigravityCommand } from './antigravity-engine.js'
 
 // ── Codex engine ──
 // Objectives with model === 'codex' run OpenAI's Codex CLI (ChatGPT subscription
@@ -150,6 +151,15 @@ export function buildClaudeCommand(opts: {
     // Prompt is passed as `-p "$(cat promptfile)"` in the tmux wrapper — the
     // official grok CLI does not read the prompt from stdin.
     return `grok --no-auto-update --always-approve --no-alt-screen --output-format streaming-json${grokTurns}${grokModel}${grokRulesFlag}${grokResume}`
+  }
+
+  if (engine === 'antigravity') {
+    // obj 901948: Google's agy CLI on the seat's Google AI subscription sign-in.
+    // No dollar flag (flat-rate subscription, like Codex / Grok); agy has no
+    // turn cap, so --print-timeout is the per-spawn hard stop and the output
+    // token ceiling rides on AGY_CLI_MODEL_MAX_OUTPUT_TOKENS. The prompt is
+    // added by the wrapper (antigravityRunLine).
+    return buildAntigravityCommand({ model, effortLevel, resumeSessionId, maxOutputTokens })
   }
 
   const modelFlag = model ? ` --model ${JSON.stringify(model)}` : ''

@@ -187,7 +187,7 @@ describe('the chat browser always refuses loopback, private and metadata destina
     expect(rows.some(r => r.ability === 'browser_screenshot' && r.event === 'ability_refused' && r.detail?.includes('loopback'))).toBe(true)
   })
 
-  it('refuses to launch at all when the egress guard is switched off, before importing Chromium', async () => {
+  it('refuses at all when the egress guard is switched off', async () => {
     const prev = process.env.CARD_BROWSER_EGRESS_GUARD
     process.env.CARD_BROWSER_EGRESS_GUARD = 'off'
     try {
@@ -222,5 +222,64 @@ describe('the chat browser always refuses loopback, private and metadata destina
     // proving the strict override is what makes the difference, not something
     // already true of the install's policy.
     expect(decideEgress(permissive, { scheme: 'http', host: 'localhost', port: 3002 }, ['127.0.0.1']).allow).toBe(true)
+  })
+})
+
+describe('the chat browser in the separate card-browser container (obj 901742)', () => {
+  it('speaks MCP to CARD_BROWSER_CHAT_SERVICE_URL and launches nothing in the app', async () => {
+    const http = await import('node:http')
+    const png = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64')
+    const seen: string[] = []
+    const server = http.createServer((req, res) => {
+      if (req.method === 'DELETE') { res.end(); return }
+      let body = ''
+      req.on('data', (c) => { body += c })
+      req.on('end', () => {
+        const msg = JSON.parse(body)
+        if (msg.id === undefined) { res.writeHead(202); res.end(); return }
+        if (msg.method === 'tools/call') seen.push(msg.params.name)
+        const result = msg.method === 'tools/call' && msg.params.name === 'browser_take_screenshot'
+          ? { content: [{ type: 'image', data: png, mimeType: 'image/png' }] }
+          : msg.method === 'tools/call' && msg.params.name === 'browser_navigate'
+            ? { content: [{ type: 'text', text: '- Page URL: https://ops.example.com/\n- Page Title: Ops' }] }
+            : { protocolVersion: '2025-06-18', capabilities: {} }
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 's' })
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }))
+      })
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+    const prev = process.env.CARD_BROWSER_CHAT_SERVICE_URL
+    process.env.CARD_BROWSER_CHAT_SERVICE_URL = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}/mcp`
+    try {
+      const shot = await hostCardBrowser('https://ops.example.com/', { widthPx: 1024, heightPx: 768, waitMs: 0, timeoutMs: 5000 })
+      expect(shot).toMatchObject({ finalUrl: 'https://ops.example.com/', pngBase64: png, widthPx: 1024, heightPx: 768 })
+      expect(seen).toEqual(['browser_resize', 'browser_navigate', 'browser_take_screenshot', 'browser_close'])
+    } finally {
+      if (prev === undefined) delete process.env.CARD_BROWSER_CHAT_SERVICE_URL
+      else process.env.CARD_BROWSER_CHAT_SERVICE_URL = prev
+      await new Promise<void>((r) => server.close(() => r()))
+    }
+  })
+
+  it('with no container configured it is refused: the app image carries no browser to fall back to', async () => {
+    const prev = process.env.CARD_BROWSER_CHAT_SERVICE_URL
+    delete process.env.CARD_BROWSER_CHAT_SERVICE_URL
+    try {
+      await expect(hostCardBrowser('https://example.com', { widthPx: 1280, heightPx: 800, waitMs: 0, timeoutMs: 1000 })).rejects.toThrow(/CARD_BROWSER_CHAT_SERVICE_URL is not set/)
+    } finally {
+      if (prev !== undefined) process.env.CARD_BROWSER_CHAT_SERVICE_URL = prev
+    }
+  })
+
+  it('still refuses before calling the container when the install turned the sandbox off', async () => {
+    const prev = [process.env.CARD_BROWSER_CHAT_SERVICE_URL, process.env.CARD_BROWSER_SANDBOX]
+    process.env.CARD_BROWSER_CHAT_SERVICE_URL = 'http://127.0.0.1:1/mcp'
+    process.env.CARD_BROWSER_SANDBOX = 'off'
+    try {
+      await expect(hostCardBrowser('https://example.com', { widthPx: 1280, heightPx: 800, waitMs: 0, timeoutMs: 1000 })).rejects.toThrow(/OS sandbox/)
+    } finally {
+      if (prev[0] === undefined) delete process.env.CARD_BROWSER_CHAT_SERVICE_URL; else process.env.CARD_BROWSER_CHAT_SERVICE_URL = prev[0]
+      if (prev[1] === undefined) delete process.env.CARD_BROWSER_SANDBOX; else process.env.CARD_BROWSER_SANDBOX = prev[1]
+    }
   })
 })

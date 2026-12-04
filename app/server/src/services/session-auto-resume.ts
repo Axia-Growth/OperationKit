@@ -54,7 +54,7 @@ export type AutoResumeOutcome = 'rotated' | 'exhausted' | 'skipped'
  * - 'skipped'   → codex / circuit-breaker tripped (caller falls back to normal review parking)
  */
 export function autoResumeOnLimit(sessionId: string, objective: Objective): AutoResumeOutcome {
-  if (getModelEngine(objective.model) === 'codex' || getModelEngine(objective.model) === 'grok') return 'skipped'
+  if (getModelEngine(objective.model) !== 'claude') return 'skipped'
 
   const count = autoResumeCounts.get(sessionId) || 0
   if (count >= MAX_AUTO_RESUMES) {
@@ -113,7 +113,7 @@ export type OverloadOutcome = 'retrying' | 'skipped'
 export function autoResumeOnOverload(sessionId: string, objective: Objective): OverloadOutcome {
   // Codex runs on the ChatGPT API, not Anthropic — a 529 here wouldn't originate
   // from the Claude pool, so let the normal review path handle it.
-  if (getModelEngine(objective.model) === 'codex' || getModelEngine(objective.model) === 'grok') return 'skipped'
+  if (getModelEngine(objective.model) !== 'claude') return 'skipped'
 
   const count = overloadRetryCounts.get(sessionId) || 0
   if (count >= MAX_OVERLOAD_RETRIES) {
@@ -184,7 +184,7 @@ export function autoResumeOnTurns(sessionId: string, objective: Objective): Turn
   // `--max-turns` is a Claude-CLI flag; the Codex engine carries its own caps,
   // so a turns-exhausted death can't originate from our turn cap there. Let the
   // normal review path handle it.
-  if (getModelEngine(objective.model) === 'codex' || getModelEngine(objective.model) === 'grok') return 'skipped'
+  if (getModelEngine(objective.model) !== 'claude') return 'skipped'
 
   const count = turnsContinueCounts.get(sessionId) || 0
   const decision = decideTurnsContinue({ count, max: MAX_TURNS_AUTO_CONTINUE })

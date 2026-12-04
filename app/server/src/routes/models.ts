@@ -7,12 +7,15 @@ import {
   setModelEnabled,
   setDefaultModel,
   setPlannerModel,
+  reviewerPreferDifferentModelEnabled,
+  REVIEWER_PREFER_DIFFERENT_MODEL_SETTING,
 } from '../services/model-registry.js'
 import {
   refreshProviderModels,
   getLastRefreshReport,
   autoRefreshIntervalHours,
 } from '../services/model-refresh.js'
+import { getDb } from '../db/index.js'
 
 const router = Router()
 
@@ -60,6 +63,25 @@ router.patch('/:id', requireAuth, requireAdmin, (req: AuthRequest, res) => {
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Update failed' })
   }
+})
+
+// obj 901966 (public issue #163) — "prefer a different model than the worker"
+// for the AI reviewer. Off by default (today's behaviour, unchanged review
+// speed/cost); admin only.
+router.get('/reviewer-settings', requireAuth, requireAdmin, (_req: AuthRequest, res) => {
+  res.json({ prefer_different_model: reviewerPreferDifferentModelEnabled() })
+})
+
+router.put('/reviewer-settings', requireAuth, requireAdmin, (req: AuthRequest, res) => {
+  const body = req.body as { prefer_different_model?: boolean }
+  if (typeof body.prefer_different_model !== 'boolean') {
+    res.status(400).json({ error: 'prefer_different_model must be a boolean' })
+    return
+  }
+  getDb()
+    .prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(REVIEWER_PREFER_DIFFERENT_MODEL_SETTING, body.prefer_different_model ? '1' : '0')
+  res.json({ prefer_different_model: reviewerPreferDifferentModelEnabled() })
 })
 
 export default router

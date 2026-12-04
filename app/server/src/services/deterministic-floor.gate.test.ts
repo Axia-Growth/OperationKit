@@ -3,7 +3,7 @@
 // floor via a DB row WITHOUT flipping the global default flag, plus the shared
 // evaluateFloorGate decision used by both the poller and the working→done route.
 
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import {
   isFloorEnabled,
@@ -11,6 +11,7 @@ import {
   hasProjectFloorOptIn,
   isFloorActiveForProject,
   evaluateFloorGate,
+  getFloorConfig,
   runFloor,
   type CommandRunner,
   type FloorConfig,
@@ -63,7 +64,7 @@ describe('isFloorActiveForProject — pilot opt-in WITHOUT flipping the global d
     const db = freshDb()
     expect(hasProjectFloorOptIn(db, 'p')).toBe(false)
     setSetting(db, 'floor_config:p', '{not valid json')
-    // Presence is true so the malformed row reaches getFloorConfig → fail-safe-open,
+    // Presence is true so the malformed row reaches getFloorConfig → the gate holds the card,
     // instead of being silently treated as "not opted in".
     expect(hasProjectFloorOptIn(db, 'p')).toBe(true)
     expect(isFloorActiveForProject(db, 'p', {})).toBe(true)
@@ -96,7 +97,7 @@ describe('isFloorKilled — belt-and-suspenders global OFF', () => {
 })
 
 // ── Shared gate decision (used by BOTH the poller and the working→done route) ──
-describe('evaluateFloorGate — block ONLY on a clean red floor; fail-safe-open otherwise', () => {
+describe('evaluateFloorGate — block on a red floor; HOLD (fail-closed) on any gate error', () => {
   const baseDeps = (overrides: Partial<Parameters<typeof evaluateFloorGate>[0]>) => {
     const milestones: Array<[string, string]> = []
     const recorded: FloorRunResult[] = []
@@ -141,25 +142,63 @@ describe('evaluateFloorGate — block ONLY on a clean red floor; fail-safe-open 
     expect(recorded).toHaveLength(0)
   })
 
-  it('malformed config (getConfig throws) → proceed(cfg-error), fail-safe-open', () => {
-    const { deps } = baseDeps({ getConfig: () => { throw new Error('bad json') } })
+  // Audit N12 (29 Nov 2026): a gate error must never let the card advance.
+  it('malformed config (getConfig throws) → HOLD(cfg-error), never proceed', () => {
+    const { deps, milestones } = baseDeps({ getConfig: () => { throw new Error('bad json') } })
     const d = evaluateFloorGate(deps)
-    expect(d).toEqual({ action: 'proceed', reason: 'cfg-error' })
+    expect(d.action).toBe('hold')
+    if (d.action === 'hold') {
+      expect(d.reason).toBe('cfg-error')
+      expect(d.detail).toContain('bad json')
+    }
+    expect(milestones.some(([t]) => t === 'floor_held')).toBe(true)
   })
 
-  it('infra error (timeout) → proceed(open), NOT block', () => {
-    const { deps } = baseDeps({
+  it('infra error (timeout) → HOLD(open), run recorded, NOT proceed and NOT a worker bounce', () => {
+    const { deps, recorded } = baseDeps({
       run: (cfg, cwd) => runFloor(cfg, cwd, fakeRunner({ tsc: { infraError: 'timeout', exitCode: null } })),
     })
     const d = evaluateFloorGate(deps)
-    expect(d.action).toBe('proceed')
-    if (d.action === 'proceed') expect(d.reason).toBe('open')
+    expect(d.action).toBe('hold')
+    if (d.action === 'hold') expect(d.reason).toBe('open')
+    expect(recorded[0].outcome).toBe('open')
   })
 
-  it('resolveCwd throws → proceed(open), fail-safe-open', () => {
-    const { deps } = baseDeps({ resolveCwd: () => { throw new Error('no workdir') } })
+  it('resolveCwd throws → HOLD(cwd-error), nothing run', () => {
+    const run = vi.fn()
+    const { deps } = baseDeps({ resolveCwd: () => { throw new Error('no workdir') }, run })
     const d = evaluateFloorGate(deps)
-    expect(d.action).toBe('proceed')
-    if (d.action === 'proceed') expect(d.reason).toBe('open')
+    expect(d.action).toBe('hold')
+    if (d.action === 'hold') expect(d.reason).toBe('cwd-error')
+    expect(run).not.toHaveBeenCalled()
+  })
+
+  it('runner that throws → HOLD(open)', () => {
+    const { deps } = baseDeps({ run: () => { throw new Error('spawn EACCES') } })
+    const d = evaluateFloorGate(deps)
+    expect(d.action).toBe('hold')
+    if (d.action === 'hold') expect(d.detail).toContain('spawn EACCES')
+  })
+})
+
+describe('getFloorConfig — an unreadable settings table is an error, not "not opted in" (audit N12)', () => {
+  it('throws when the settings table cannot be read, so evaluateFloorGate holds', () => {
+    const db = new Database(':memory:') // no settings table at all
+    expect(() => getFloorConfig(db, 'pilot')).toThrow(/floor config unreadable/)
+    const d = evaluateFloorGate({
+      getConfig: () => getFloorConfig(db, 'pilot'),
+      resolveCwd: () => '/tmp/x',
+      run: () => { throw new Error('must not run') },
+      record: () => {},
+      logMilestone: () => {},
+    })
+    expect(d.action).toBe('hold')
+    if (d.action === 'hold') expect(d.reason).toBe('cfg-error')
+  })
+
+  it('still returns null (not opted in) for no project or no row', () => {
+    const db = freshDb()
+    expect(getFloorConfig(db, null)).toBeNull()
+    expect(getFloorConfig(db, 'nobody')).toBeNull()
   })
 })

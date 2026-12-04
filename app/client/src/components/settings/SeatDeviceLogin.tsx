@@ -1,15 +1,21 @@
 /**
- * Device sign-in for a Codex / Grok seat. Starts the CLI's own device login on
- * the server, shows the approval page + user code, and polls every 3s until the
- * seat is signed in, scoped to that seat.
+ * CLI sign-in for a Codex / Grok / Google AI (Antigravity) seat. Starts the
+ * CLI's own login on the server, scoped to that seat, then:
+ *   - device flow (Codex, Grok): shows the approval page + user code and polls
+ *     every 3s until the seat is signed in;
+ *   - code flow (Google AI, obj 901948): shows the Google sign-in link; after
+ *     the owner signs in with the subscription account, Google shows a code,
+ *     which is pasted here and typed into the waiting `agy` sign-in.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../../lib/api'
-import { Alert, Button, SectionHeader, Spinner } from '../../components/ui'
+import { Alert, Button, Input, SectionHeader, Spinner } from '../../components/ui'
 
 export const LOGIN_POLL_MS = 3000
 
-interface StartResponse { ok: boolean; flow?: 'device'; url?: string; userCode?: string; error?: string }
+interface StartResponse { ok: boolean; flow?: 'device' | 'code'; url?: string; userCode?: string; error?: string }
+interface ModelsReport { listed: string[]; added: string[]; disabled: string[]; error?: string }
+interface CodeResponse<S> { ok: boolean; success?: boolean; pending?: boolean; error?: string; seat?: S; models?: ModelsReport }
 interface StatusResponse<S> { ok: boolean; success?: boolean; pending?: boolean; url?: string; userCode?: string; error?: string; seat?: S }
 
 function errText(err: unknown, fallback: string): string {
@@ -25,9 +31,13 @@ export function SeatDeviceLogin<S>({
 }: {
   seatId: string
   engine: string
-  onSuccess: (seat: S | undefined) => void
+  onSuccess: (seat: S | undefined, models?: ModelsReport) => void
   onCancel: () => void
 }) {
+  const [flow, setFlow] = useState<'device' | 'code'>('device')
+  const [code, setCode] = useState('')
+  const [sendingCode, setSendingCode] = useState(false)
+  const [codeError, setCodeError] = useState('')
   const [phase, setPhase] = useState<'starting' | 'waiting' | 'error'>('starting')
   const [url, setUrl] = useState<string | null>(null)
   const [userCode, setUserCode] = useState<string | null>(null)
@@ -53,7 +63,7 @@ export function SeatDeviceLogin<S>({
         const s = await api.post<StatusResponse<S>>(`/admin/seats/${id}/login/status`)
         if (!alive.current) return
         if (s.success) {
-          onSuccessRef.current(s.seat)
+          onSuccessRef.current(s.seat, (s as { models?: ModelsReport }).models)
           return
         }
         if (s.url) setUrl(s.url)
@@ -75,6 +85,7 @@ export function SeatDeviceLogin<S>({
       if (!alive.current || mine !== generation.current) return
       if (r.ok && r.url) {
         setUrl(r.url)
+        setFlow(r.flow === 'code' ? 'code' : 'device')
         setUserCode(r.userCode ?? null)
         setPhase('waiting')
         poll()
@@ -106,6 +117,30 @@ export function SeatDeviceLogin<S>({
       setTimeout(() => setCopied(false), 1500)
     } catch {
       /* clipboard unavailable; the code is on screen */
+    }
+  }
+
+  const submitCode = async () => {
+    const value = code.trim()
+    if (!value || sendingCode) return
+    setSendingCode(true)
+    setCodeError('')
+    try {
+      const r = await api.post<CodeResponse<S>>(`/admin/seats/${id}/login/code`, { code: value }, { timeoutMs: 60_000 })
+      if (!alive.current) return
+      if (r.success) {
+        stopPolling()
+        onSuccessRef.current(r.seat, r.models)
+        return
+      }
+      if (!r.ok) setCodeError(r.error || 'Google did not accept that code.')
+    } catch (err) {
+      if (alive.current) setCodeError(errText(err, 'Sending the code failed.'))
+    } finally {
+      if (alive.current) {
+        setSendingCode(false)
+        setCode('')
+      }
     }
   }
 
@@ -151,6 +186,29 @@ export function SeatDeviceLogin<S>({
                 </a>
               )}
             </li>
+            {flow === 'code' && (
+              <li>
+                <label htmlFor={`seat-code-${seatId}`} className="text-fg-1">2. Google then shows a code. Paste it here:</label>
+                <form
+                  className="mt-1.5 flex flex-wrap items-center gap-2"
+                  onSubmit={e => { e.preventDefault(); void submitCode() }}
+                >
+                  <Input
+                    id={`seat-code-${seatId}`}
+                    data-testid="seat-auth-code"
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="flex-1 font-mono"
+                    value={code}
+                    onChange={e => setCode(e.target.value)}
+                    disabled={sendingCode}
+                  />
+                  <Button type="submit" variant="primary" loading={sendingCode} disabled={!code.trim()}>Finish sign-in</Button>
+                </form>
+                {codeError && <Alert tone="alarm" className="mt-2" title={codeError} />}
+              </li>
+            )}
             {userCode && (
               <li>
                 <span className="text-fg-1">2. Enter this code when asked:</span>
@@ -168,7 +226,7 @@ export function SeatDeviceLogin<S>({
           </ol>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-2 text-sm text-fg-2">
-              <Spinner /> Waiting for approval…
+              <Spinner /> {flow === 'code' ? 'Waiting for the code…' : 'Waiting for approval…'}
             </span>
             <Button variant="ghost" onClick={cancel}>Cancel</Button>
           </div>

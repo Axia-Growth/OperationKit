@@ -26,9 +26,9 @@ import {
 
 export interface FloorGateDeps {
   /** Resolve the per-project config; wraps getFloorConfig and MAY THROW on a
-   *  malformed row (→ fail-safe-OPEN). Returns null when the project isn't opted in. */
+   *  malformed row (→ hold). Returns null when the project isn't opted in. */
   getConfig: () => FloorConfig | null
-  /** Resolve the cwd to run checks in; MAY THROW (resolveWorkdir fails closed). */
+  /** Resolve the cwd to run checks in; MAY THROW (→ hold). */
   resolveCwd: () => string
   /** Execute the floor (inject runFloor or a fake). */
   run: (cfg: FloorConfig, cwd: string) => FloorRunResult
@@ -38,26 +38,50 @@ export interface FloorGateDeps {
   logMilestone: (title: string, detail: string) => void
 }
 
+/** Why a gate could not reach a verdict. */
+export type GateHoldReason = 'cfg-error' | 'cwd-error' | 'open'
+
 export type FloorGateDecision =
-  | { action: 'proceed'; reason: 'green' | 'open' | 'not-opted-in' | 'cfg-error'; run?: FloorRunResult }
+  | { action: 'proceed'; reason: 'green' | 'not-opted-in'; run?: FloorRunResult }
   | { action: 'block'; run: FloorRunResult; followUp: string }
+  | { action: 'hold'; reason: GateHoldReason; detail: string; run?: FloorRunResult }
 
 /**
- * Resolve config → run checks → classify. Returns `block` ONLY on a clean red
- * floor (a check exited non-zero); every infra problem, parse error, or
- * not-opted-in case returns `proceed` (fail-safe-OPEN) so a floor bug can never
- * wedge a transition. The caller performs the actual status mutation: on `block`
- * it must NOT advance the objective (bounce it back to the worker / reject the
- * self-claim); on `proceed` it advances exactly as it would have without a floor.
+ * The note stored on a card a gate HELD (audit N12): the gate could not run, so
+ * the card did not advance. Shared by the floor, outcome and oracle gates.
+ */
+export function buildGateHoldNote(gate: string, detail: string): string {
+  return [
+    `## ${gate} could not run — held for a person`,
+    '',
+    `The ${gate.toLowerCase()} is set up for this card but could not reach a verdict, so the card did not advance.`,
+    'An error in a gate holds the card; it never counts as a pass.',
+    '',
+    `Reason: ${detail}`,
+    '',
+    'A person should fix the gate (config, working directory or the check itself) and move the card on.',
+  ].join('\n')
+}
+
+/**
+ * Resolve config → run checks → classify.
+ *
+ * FAILS CLOSED (audit N12, 29 Nov 2026). Only two answers let the transition go
+ * ahead: a green floor, or a project that is not opted in. A clean red floor
+ * returns `block` (bounce to the worker). Every error — malformed config, a cwd
+ * that cannot be resolved, a check that timed out or could not start (`open`),
+ * a runner that threw — returns `hold`: the caller must NOT advance the card to
+ * the reviewer or `done`; it parks it in `review` for a person. The worker is not
+ * bounced on a hold, because it cannot fix the gate's own infrastructure.
  */
 export function evaluateFloorGate(deps: FloorGateDeps): FloorGateDecision {
   let cfg: FloorConfig | null
   try {
     cfg = deps.getConfig()
   } catch (err) {
-    // Malformed config row = INFRA failure → fail-safe-OPEN (log + skip).
-    deps.logMilestone('floor_open', `config parse error; gate skipped (fail-open): ${String(err)}`)
-    return { action: 'proceed', reason: 'cfg-error' }
+    const detail = `floor config could not be parsed: ${String(err)}`
+    deps.logMilestone('floor_held', `${detail}; card held (fail-closed)`)
+    return { action: 'hold', reason: 'cfg-error', detail }
   }
   if (!cfg) return { action: 'proceed', reason: 'not-opted-in' }
 
@@ -65,8 +89,9 @@ export function evaluateFloorGate(deps: FloorGateDeps): FloorGateDecision {
   try {
     cwd = deps.resolveCwd()
   } catch (err) {
-    deps.logMilestone('floor_open', `resolveWorkdir threw; gate skipped (fail-open): ${String(err)}`)
-    return { action: 'proceed', reason: 'open' }
+    const detail = `working directory could not be resolved: ${String(err)}`
+    deps.logMilestone('floor_held', `${detail}; card held (fail-closed)`)
+    return { action: 'hold', reason: 'cwd-error', detail }
   }
 
   let run: FloorRunResult
@@ -81,11 +106,29 @@ export function evaluateFloorGate(deps: FloorGateDeps): FloorGateDecision {
     return { action: 'block', run, followUp: buildFloorFailFollowUp(run) }
   }
   if (run.outcome === 'open') {
-    deps.logMilestone('floor_open', `gate skipped (fail-open): ${run.openReason}`)
-    return { action: 'proceed', reason: 'open', run }
+    const detail = `floor checks could not run: ${run.openReason ?? 'unknown error'}`
+    deps.logMilestone('floor_held', `${detail}; card held (fail-closed)`)
+    return { action: 'hold', reason: 'open', detail, run }
   }
   deps.logMilestone('floor_pass', `all ${cfg.commands.length} check(s) green`)
   return { action: 'proceed', reason: 'green', run }
+}
+
+/**
+ * Record a gate HOLD on the card: verdict `blocked` + the hold note as findings
+ * (the same shape runner-failure / auth-park use for "a person must look"). The
+ * caller moves the card to `review`. Best-effort write; returns the note.
+ */
+export function recordGateHold(db: Database, objectiveId: number, gate: string, detail: string): string {
+  const note = buildGateHoldNote(gate, detail)
+  try {
+    db.prepare(
+      "UPDATE objectives SET ai_review_verdict = 'blocked', ai_review_findings = ?, updated_at = datetime('now') WHERE id = ?",
+    ).run(note, objectiveId)
+  } catch (err) {
+    console.error(`[floor] failed to record ${gate} hold for obj ${objectiveId}:`, err)
+  }
+  return note
 }
 
 // ── Shared persistence helpers (single source of truth for floor writes) ──────

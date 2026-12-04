@@ -31,7 +31,7 @@
 import http from 'http'
 import net from 'net'
 import dns from 'dns'
-import { decideEgress, type BrowserPolicy } from '../lib/browser-policy.js'
+import { decideEgress, isLoopbackAddress, type BrowserPolicy } from '../lib/browser-policy.js'
 
 export interface EgressProxyHandle {
   port: number
@@ -90,7 +90,23 @@ function parseAuthority(authority: string, defaultPort: number): { host: string;
  */
 export async function startBrowserEgressProxy(
   policy: BrowserPolicy,
-  opts: { port?: number; onDecision?: (e: EgressLogEntry) => void } = {},
+  opts: {
+    port?: number
+    onDecision?: (e: EgressLogEntry) => void
+    /**
+     * Separate card-browser container (obj 901742): where an ALLOWED loopback
+     * destination is really sent. The browser no longer shares the app's
+     * network namespace, so "localhost" in the browser would otherwise mean
+     * the browser container itself. With this set, an allowed loopback request
+     * (http://localhost:5173, …) is dialled to this host (the app container's
+     * name) on the SAME port. It reaches only what the app container listens
+     * on at its network address, and arrives there as an ordinary network
+     * peer, never as an on-box (loopback) caller. The policy decision is made
+     * first, exactly as before; this only changes where an allowed loopback
+     * socket goes. Unset = unchanged behaviour.
+     */
+    loopbackUpstream?: string
+  } = {},
 ): Promise<EgressProxyHandle> {
   const log: EgressLogEntry[] = []
   const record = (target: string, allowed: boolean, reason?: string) => {
@@ -137,6 +153,25 @@ export async function startBrowserEgressProxy(
     if (!decision.allow) {
       record(label, false, decision.reason)
       return { ok: false, reason: decision.reason }
+    }
+    if (opts.loopbackUpstream && isLoopbackAddress(ips[0])) {
+      // Separate card-browser container (obj 901742): the allowed loopback
+      // destination is the APP container, dialled by name on the same port.
+      let up: string[]
+      try {
+        up = await resolveTarget(opts.loopbackUpstream)
+      } catch (err) {
+        const reason = `loopback is forwarded to ${opts.loopbackUpstream}, which could not be resolved: ${(err as Error).message}`
+        record(label, false, reason)
+        return { ok: false, reason }
+      }
+      if (up.length === 0) {
+        const reason = `loopback is forwarded to ${opts.loopbackUpstream}, which resolved to no addresses`
+        record(label, false, reason)
+        return { ok: false, reason }
+      }
+      record(label, true, `loopback forwarded to ${opts.loopbackUpstream}`)
+      return { ok: true, ip: up[0] }
     }
     record(label, true)
     // Pin: connect to the address we judged, never re-resolve.

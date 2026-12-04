@@ -36,6 +36,8 @@ import {
 import { BackendError, createClaudeCliBackend, gatewaySlotFilter, type LlmBackend, type SeatAttempt, type TokenCandidate } from '../llm-gateway/claude-cli-backend.js'
 import { claudePoolSummary, pickAccount, type AccountSlot, type ClaudePoolSummary } from '../account-router.js'
 import { seatDisplayTimeZone, seatRotationSettings } from '../seat-rotation-settings.js'
+import { getModelEngine } from '../model-registry.js'
+import { looksLikeAntigravityModel } from '../antigravity-engine.js'
 import { CHAT_PROVIDERS, type ChatAgent, type ChatProviderId } from './agent-defs.js'
 import type { ToolSpec } from './tools.js'
 import { demoReply } from './demo-provider.js'
@@ -254,7 +256,23 @@ export function chooseProviderId(agent: ChatAgent, installDefault: string | null
  * the list used to skip the env step and could name a model the bot was not on.
  */
 export function resolveModel(id: ChatProviderId, agent: Pick<ChatAgent, 'model'>, env: NodeJS.ProcessEnv = process.env): string {
-  return agent.model || env1(env, `AGENT_CHAT_${id.toUpperCase().replace(/-/g, '_')}_MODEL`) || DEFAULT_MODELS[id]
+  const own = agent.model && !isCardOnlyModel(agent.model) ? agent.model : ''
+  return own || env1(env, `AGENT_CHAT_${id.toUpperCase().replace(/-/g, '_')}_MODEL`) || DEFAULT_MODELS[id]
+}
+
+/**
+ * A model only a CARD session can run (obj 901948): Gemini 4 Neon runs on a
+ * Google subscription seat through the agy CLI, and no chat provider speaks to
+ * it. A bot set to Neon files and works its cards on Neon (cardModelForBot);
+ * its chat replies use the provider's own model instead of sending a Gemini id
+ * to the Claude CLI (which would fail every turn and rest healthy Claude seats).
+ */
+export function isCardOnlyModel(model: string): boolean {
+  try {
+    return getModelEngine(model) === 'antigravity'
+  } catch {
+    return looksLikeAntigravityModel(model)
+  }
 }
 
 export function createProvider(id: ChatProviderId, agent: ChatAgent, deps: ProviderDeps = {}): ChatProvider {

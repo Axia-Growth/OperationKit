@@ -28,6 +28,7 @@ import {
 } from './seat-pool.js'
 import { listEnabledModels, getDefaultModelId } from './model-registry.js'
 import { CODEX_MODEL, GROK_DEFAULT_MODEL } from './session-spawn-command.js'
+import { ANTIGRAVITY_DEFAULT_MODEL } from './antigravity-engine.js'
 
 export const FAILOVER_SETTING_PREFIX = 'seat_failover:'
 
@@ -63,6 +64,7 @@ export function failoverModelFor(engine: SeatKind): string {
   } catch { /* registry unavailable — use the built-in default */ }
   if (engine === 'codex') return CODEX_MODEL
   if (engine === 'grok') return GROK_DEFAULT_MODEL
+  if (engine === 'antigravity') return ANTIGRAVITY_DEFAULT_MODEL
   return getDefaultModelId()
 }
 
@@ -74,7 +76,7 @@ export interface SeatAssignment {
   fellBackFrom: SeatKind | null
   /** Sign-in env for this seat (a pasted token). Never an API key. */
   env: Record<string, string>
-  /** Sandboxed Codex / Grok: the seat's login dir to bind into the jail. */
+  /** Sandboxed Codex / Grok / Antigravity: the seat's login dir to bind into the jail. */
   mount: SeatMount | null
 }
 

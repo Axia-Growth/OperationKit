@@ -136,6 +136,11 @@ export function planTmuxCardBrowser(opts: {
     proxyPort = port
   }
   const chromiumBin = opts.chromiumBin ?? resolveChromiumBinary()
+  if (!opts.chromiumBin && !fs.existsSync(chromiumBin)) {
+    // obj 901742: the app image no longer carries Chromium (the card browser
+    // runs in its own container), so there is nothing to launch here.
+    return { ok: false, reason: 'the app image carries no browser (since obj 901742 the card browser runs in its own container); use SESSION_ISOLATION=docker for a worker browser' }
+  }
   try {
     const launcherPath = path.join(opts.scriptDir, CARD_BROWSER_LAUNCHER_FILE)
     fs.mkdirSync(opts.scriptDir, { recursive: true })

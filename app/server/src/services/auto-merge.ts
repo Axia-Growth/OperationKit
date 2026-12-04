@@ -18,6 +18,8 @@ import { getDb } from '../db/index.js'
 import type { Objective } from '@operationkit/shared'
 import { isMoneyPath } from './merge-lane.js'
 import { resolveHarnessRepo } from '../lib/install-defaults.js'
+import { isProductionIssueCard } from '../lib/production-issue.js'
+import { codeHealthLimits, codeHealthMergeBlock, isCodeHealthCardStrict, readPrSize } from './code-health.js'
 
 export { isMoneyPath }
 
@@ -55,6 +57,23 @@ export interface AutoMergeInputs {
   unsafe?: boolean
   /** Title/description looks like a live money path. */
   moneyPath?: boolean
+  /**
+   * obj 901771 — a card filed from a production signal (origin
+   * 'production-issue'). Its fix ships to a live app: a person merges it.
+   */
+  productionIssue?: boolean
+  /**
+   * obj 901770 — a code-health run's PR that is not lightweight (over the size
+   * cap, a schema / dependency / CI path, or size unreadable). The reason string;
+   * null/omitted = no extra block.
+   */
+  codeHealthBlock?: string | null
+  /**
+   * Audit N9 — a gate input could not be read (repo lookup, merge state,
+   * code-health routine). The reason string; null/omitted = every input read.
+   * Any value means SKIP: an unknown gate is a closed gate.
+   */
+  gateError?: string | null
 }
 
 export type AutoMergeAction = 'merge' | 'dry-run' | 'skip'
@@ -74,6 +93,9 @@ export function decideAutoMerge(i: AutoMergeInputs): AutoMergeDecision {
   if (!i.hasPr || !i.prNumber) {
     return { action: 'skip', reason: 'no PR to merge' }
   }
+  if (i.gateError) {
+    return { action: 'skip', reason: `a merge check could not be read (${i.gateError}) — a person merges` }
+  }
   // Project objectives intentionally route to human review, not auto-merge.
   if (i.objectiveType === 'project') {
     return { action: 'skip', reason: 'project-type objective routes to human review, not auto-merge' }
@@ -87,8 +109,14 @@ export function decideAutoMerge(i: AutoMergeInputs): AutoMergeDecision {
   if (i.moneyPath) {
     return { action: 'skip', reason: 'money-path objective — human merge' }
   }
+  if (i.productionIssue) {
+    return { action: 'skip', reason: 'production-issue fix — a person merges anything that ships to production' }
+  }
   if (i.unsafe) {
     return { action: 'skip', reason: 'PR is behind/blocked/dirty — rebase before auto-merge' }
+  }
+  if (i.codeHealthBlock) {
+    return { action: 'skip', reason: i.codeHealthBlock }
   }
   // All gates green from here on.
   if (!i.enabled) {
@@ -100,14 +128,20 @@ export function decideAutoMerge(i: AutoMergeInputs): AutoMergeDecision {
   return { action: 'merge', reason: `PR #${i.prNumber} green + approved + switch ON — auto-merging` }
 }
 
-function githubRepoFor(obj: Pick<Objective, 'project'>): string {
+/**
+ * The GitHub repo a card's PR lives in. Audit N9: a workspace_repos read error
+ * used to fall back to HARNESS_REPO — i.e. merge "PR #N" in the WRONG repo.
+ * Now it throws; evaluateAutoMerge turns that into a skip.
+ */
+export function githubRepoFor(obj: Pick<Objective, 'project'>, db: Pick<ReturnType<typeof getDb>, 'prepare'> = getDb()): string {
   // obj 900803: HARNESS_REPO env → settings → '' (no built-in repo).
   const HARNESS_REPO = resolveHarnessRepo()
   const project = (obj.project || '').trim()
   if (project.includes('/')) return project
   if (!project) return HARNESS_REPO
+  let row: { github: string } | undefined
   try {
-    const row = getDb()
+    row = db
       .prepare(
         `SELECT github FROM workspace_repos
           WHERE github IS NOT NULL AND github != ''
@@ -115,11 +149,11 @@ function githubRepoFor(obj: Pick<Objective, 'project'>): string {
           LIMIT 1`,
       )
       .get(project, project, project) as { github: string } | undefined
-    const g = (row?.github || '').trim()
-    return g.includes('/') ? g : HARNESS_REPO
-  } catch {
-    return HARNESS_REPO
+  } catch (err) {
+    throw new Error(`repo lookup for project "${project}" failed: ${(err as Error).message}`)
   }
+  const g = (row?.github || '').trim()
+  return g.includes('/') ? g : HARNESS_REPO
 }
 
 function ghMerge(prNumber: number, repo: string): Promise<void> {
@@ -137,8 +171,11 @@ function ghMerge(prNumber: number, repo: string): Promise<void> {
   })
 }
 
-/** True when GitHub will not cleanly merge (behind main, conflicts, blocked). */
-function prUnsafeToAutoMerge(prNumber: number, repo: string): Promise<boolean> {
+/**
+ * True when GitHub will not cleanly merge (behind main, conflicts, blocked) —
+ * and also when the state cannot be read (gh error, bad JSON): fail closed.
+ */
+export function prUnsafeToAutoMerge(prNumber: number, repo: string): Promise<boolean> {
   return new Promise((resolve) => {
     execFile(
       'gh',
@@ -183,10 +220,35 @@ function logDecision(obj: Objective, decision: AutoMergeDecision, outcome: strin
   }
 }
 
+/** Host/GitHub-touching pieces of evaluateAutoMerge. Tests replace them. */
+export interface AutoMergeDeps {
+  repoFor: (obj: Objective) => string
+  isEnabled: () => boolean
+  prUnsafe: (prNumber: number, repo: string) => Promise<boolean>
+  isCodeHealthCard: (obj: Objective) => boolean
+  readPrSize: typeof readPrSize
+  merge: (prNumber: number, repo: string) => Promise<void>
+  log: (obj: Objective, decision: AutoMergeDecision, outcome: string) => void
+}
+
+const DEFAULT_DEPS: AutoMergeDeps = {
+  repoFor: obj => githubRepoFor(obj),
+  isEnabled: isAutoMergeEnabled,
+  prUnsafe: prUnsafeToAutoMerge,
+  isCodeHealthCard: obj => isCodeHealthCardStrict(obj),
+  readPrSize,
+  merge: ghMerge,
+  log: logDecision,
+}
+
 /**
  * Evaluate + (maybe) execute auto-merge for an objective whose adversarial
  * review just passed. Call this AFTER the harness 'success' status is posted.
  * Fully best-effort: never throws, never blocks the poller.
+ *
+ * FAILS CLOSED (audit N9, 29 Nov 2026): any error reading a gate input skips
+ * the merge with a logged reason; a person merges. The returned decision says
+ * what actually happened — a merge that GitHub refused comes back as `skip`.
  *
  * @param harnessGreen the harness status we just posted/confirmed for this PR.
  */
@@ -194,14 +256,30 @@ export async function evaluateAutoMerge(
   obj: Objective,
   reviewVerdict: 'pass' | 'fail' | 'blocked' | null,
   harnessGreen: boolean,
+  overrides: Partial<AutoMergeDeps> = {},
 ): Promise<AutoMergeDecision> {
-  const repo = githubRepoFor(obj)
+  const d: AutoMergeDeps = { ...DEFAULT_DEPS, ...overrides }
+  let repo = ''
   let unsafe = false
-  if (obj.pr_number && harnessGreen && reviewVerdict === 'pass' && obj.type !== 'project') {
-    unsafe = await prUnsafeToAutoMerge(obj.pr_number, repo)
+  let codeHealthBlock: string | null = null
+  let gateError: string | null = null
+  let enabled = false
+  try {
+    repo = d.repoFor(obj)
+    enabled = d.isEnabled()
+    if (obj.pr_number && harnessGreen && reviewVerdict === 'pass' && obj.type !== 'project') {
+      unsafe = await d.prUnsafe(obj.pr_number, repo)
+      // obj 901770: a code-health run may only auto-merge a LIGHTWEIGHT PR. Read
+      // its size from GitHub; unreadable fails closed (a person merges it).
+      if (d.isCodeHealthCard(obj)) {
+        codeHealthBlock = codeHealthMergeBlock(repo ? await d.readPrSize(repo, obj.pr_number) : null, codeHealthLimits())
+      }
+    }
+  } catch (err) {
+    gateError = err instanceof Error ? err.message : String(err)
   }
   const decision = decideAutoMerge({
-    enabled: isAutoMergeEnabled(),
+    enabled,
     hasPr: !!obj.pr_number,
     prNumber: obj.pr_number ?? null,
     harnessStatus: harnessGreen ? 'success' : 'unknown',
@@ -209,29 +287,35 @@ export async function evaluateAutoMerge(
     objectiveType: obj.type,
     unsafe,
     moneyPath: isMoneyPath(obj),
+    productionIssue: isProductionIssueCard(obj),
+    codeHealthBlock,
+    gateError,
   })
 
   if (decision.action === 'skip') {
     // Skips are common and noisy — only log when there was a PR in play.
-    if (obj.pr_number) logDecision(obj, decision, 'no action')
+    if (obj.pr_number) d.log(obj, decision, 'no action')
     return decision
   }
 
   if (decision.action === 'dry-run') {
-    logDecision(obj, decision, 'DRY-RUN — not merged (enable via settings.auto_merge_enabled=1)')
+    d.log(obj, decision, 'DRY-RUN — not merged (enable via settings.auto_merge_enabled=1)')
     return decision
   }
 
   // action === 'merge'
   if (!repo) {
-    logDecision(obj, decision, 'not merged — no GitHub repo resolved (set HARNESS_REPO or the project repo)')
-    return decision
+    const skipped: AutoMergeDecision = { action: 'skip', reason: 'no GitHub repo resolved (set HARNESS_REPO or the project repo)' }
+    d.log(obj, skipped, 'not merged')
+    return skipped
   }
   try {
-    await ghMerge(obj.pr_number as number, repo)
-    logDecision(obj, decision, `MERGED via gh pr merge --squash --repo ${repo}`)
+    await d.merge(obj.pr_number as number, repo)
+    d.log(obj, decision, `MERGED via gh pr merge --squash --repo ${repo}`)
+    return decision
   } catch (err) {
-    logDecision(obj, decision, `MERGE FAILED: ${(err as Error).message}`)
+    const failed: AutoMergeDecision = { action: 'skip', reason: `merge failed: ${(err as Error).message}` }
+    d.log(obj, failed, 'MERGE FAILED — not merged')
+    return failed
   }
-  return decision
 }

@@ -10,13 +10,15 @@
  *    into the remote URL and never logged. Failure stays non-fatal.
  *
  * 2. `ensureRepoCredentialHelper` — when a repo is registered, give it a
- *    repo-local `credential.helper = !gh auth git-credential` so https pushes from
- *    sessions (which carry GH_TOKEN in their env) authenticate.
+ *    repo-local `credential.helper = !gh auth git-credential` (server-side and
+ *    operator use). Card sessions no longer carry GH_TOKEN (obj 901743): their
+ *    env-scoped config resets this helper and asks the connector broker instead.
  */
-import { execFileSync, execSync } from 'child_process'
+import { execFileSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import type { Objective } from '@operationkit/shared'
+import { PROJECTS_DIR } from '../config.js'
 import { CONNECTOR_ID as GITHUB_CONNECTOR, getDecryptedForUser } from './user-github-tokens.js'
 import { checkConnectorCredential } from './connector-guard.js'
 import { getRawConfig } from './workspace-integrations.js'
@@ -114,9 +116,13 @@ export function redactSecret(text: string, secret: string | null | undefined): s
   return text.split(secret).join('[REDACTED]')
 }
 
+/** argv (after `git`) for the unauthenticated fetch. One argument per value, never a shell string. */
+export function buildPlainFetchArgv(projectDir: string): string[] {
+  return ['-C', projectDir, 'fetch', 'origin', '--quiet']
+}
+
 export interface FetchDeps {
   execFile?: (file: string, args: string[], opts: { env: NodeJS.ProcessEnv; timeout: number; stdio: 'pipe' }) => unknown
-  execShell?: (cmd: string, opts: { timeout: number; stdio: 'pipe' }) => unknown
   warn?: (msg: string) => void
   helperDir?: string
   baseEnv?: NodeJS.ProcessEnv
@@ -128,11 +134,12 @@ export interface FetchDeps {
  */
 export function bestEffortFetch(projectDir: string, token: string | null, deps: FetchDeps = {}): boolean {
   const warn = deps.warn ?? ((m: string) => console.warn(m))
-  const execShell = deps.execShell ?? ((cmd, opts) => execSync(cmd, opts))
   const execFile = deps.execFile ?? ((file, args, opts) => execFileSync(file, args, opts))
   try {
     if (!token) {
-      execShell(`git -C ${JSON.stringify(projectDir)} fetch origin --quiet`, { timeout: 30000, stdio: 'pipe' })
+      // No shell: the path is one argv entry, so quotes, `$( )`, `;` in it are
+      // just characters of a directory name (CodeQL js/shell-command-injection-from-environment).
+      execFile('git', buildPlainFetchArgv(projectDir), { env: deps.baseEnv ?? process.env, timeout: 30000, stdio: 'pipe' })
       return true
     }
     const helper = ensureCredentialHelperScript(deps.helperDir ?? (process.env.CC_SCRIPT_DIR || '/tmp/cc-scripts'))
@@ -163,16 +170,45 @@ const defaultGitConfigRunner: GitConfigRunner = (args) =>
  * unless it already has a local helper. Returns 'set' | 'kept' | 'skipped'.
  * Best-effort: never throws (registration must not fail on this).
  */
+/**
+ * Resolve a registered repo path INSIDE `baseDir` (the projects folder), or
+ * null. The path must be absolute; `..` segments, a path outside the base and
+ * a symlink whose target leaves the base are all refused: both sides are
+ * compared after `realpath`, segment-wise (`/srv/projects-evil` is not inside
+ * `/srv/projects`). The base itself is not a repo path.
+ */
+export function resolveRepoPathInside(repoPath: string, baseDir: string = PROJECTS_DIR): string | null {
+  if (typeof repoPath !== 'string' || !repoPath || !path.isAbsolute(repoPath)) return null
+  if (repoPath.split(/[\\/]/).includes('..')) return null
+  let base: string
+  let real: string
+  try {
+    base = fs.realpathSync(path.resolve(baseDir))
+    real = fs.realpathSync(path.resolve(repoPath))
+  } catch {
+    return null
+  }
+  if (!real.startsWith(base + path.sep)) return null
+  return real
+}
+
 export function ensureRepoCredentialHelper(
   repoPath: string,
   run: GitConfigRunner = defaultGitConfigRunner,
+  baseDir: string = PROJECTS_DIR,
 ): 'set' | 'kept' | 'skipped' {
-  if (!repoPath || !repoPath.startsWith('/')) return 'skipped'
+  // Only a checkout inside the projects folder gets a helper (CodeQL js/path-injection):
+  // the path comes from an admin request body.
+  const repoDir = resolveRepoPathInside(repoPath, baseDir)
+  if (!repoDir) {
+    if (repoPath) console.warn('[workspace-repos] credential.helper not set: repo path is not inside the projects folder')
+    return 'skipped'
+  }
   try {
-    if (!fs.existsSync(path.join(repoPath, '.git'))) return 'skipped'
+    if (!fs.existsSync(path.join(repoDir, '.git'))) return 'skipped'
   } catch { return 'skipped' }
   // safe.directory on the command line: the server may not own the checkout.
-  const base = ['-c', 'safe.directory=*', '-C', repoPath, 'config', '--local']
+  const base = ['-c', 'safe.directory=*', '-C', repoDir, 'config', '--local']
   try {
     const existing = run([...base, '--get-all', 'credential.helper']).trim()
     if (existing) return 'kept'
@@ -181,7 +217,7 @@ export function ensureRepoCredentialHelper(
     run([...base, 'credential.helper', REPO_CREDENTIAL_HELPER])
     return 'set'
   } catch (err) {
-    console.warn(`[workspace-repos] could not set credential.helper on ${repoPath}: ${(err as Error).message?.split('\n')[0]}`)
+    console.warn(`[workspace-repos] could not set credential.helper on ${repoDir}: ${(err as Error).message?.split('\n')[0]}`)
     return 'skipped'
   }
 }

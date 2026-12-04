@@ -46,6 +46,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # The Claude CLI the session actually runs.
 RUN npm install -g @anthropic-ai/claude-code tsx && npm cache clean --force
 
+# Google Antigravity CLI for Gemini 4 Neon cards (obj 901948). The seat's
+# ~/.gemini login dir is bind-mounted per session (seat-credentials.ts); no
+# credential is ever baked into this image. Self-update off (read-only rootfs).
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
+RUN curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/agy-install.sh \
+  && bash /tmp/agy-install.sh --dir /usr/local/bin \
+  && rm -f /tmp/agy-install.sh \
+  && chmod 755 /usr/local/bin/agy \
+  && agy --version
+
 # ── Optional card browser (obj 901029) ────────────────────────────────────────
 # OFF by default: the stock `ok-jail:local` image carries no Playwright, no
 # Chromium and none of its shared libraries, so a card that did not ask for a

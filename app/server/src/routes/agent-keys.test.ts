@@ -260,11 +260,84 @@ describe('[scope-enforcement] server-side scope guardrails', () => {
     expect(requiredScope('PUT', '/api/docs/file', {})).toEqual({ kind: 'scope', scope: 'vault:write' })
     expect(requiredScope('POST', '/api/kb-wiki/answers', {})).toEqual({ kind: 'scope', scope: 'vault:write' })
     expect(requiredScope('POST', '/api/kb-wiki/rebuild', {})).toEqual({ kind: 'off_surface' })
+    // obj 901746: only a person clears a held answer; an agent key never reaches the review route.
+    expect(requiredScope('POST', '/api/kb-wiki/answers/review', {})).toEqual({ kind: 'off_surface' })
     expect(requiredScope('GET', '/api/kb-wiki/graph', undefined)).toEqual({ kind: 'scope', scope: 'vault:read' })
     expect(requiredScope('GET', '/api/kb-wiki/graph/unresolved', undefined)).toEqual({ kind: 'scope', scope: 'vault:read' })
     expect(requiredScope('GET', '/api/docs/search', undefined)).toEqual({ kind: 'scope', scope: 'vault:read' })
     expect(requiredScope('GET', '/api/secrets', undefined)).toEqual({ kind: 'off_surface' })
     expect(requiredScope('POST', '/api/internal/deploy', {})).toEqual({ kind: 'off_surface' })
+  })
+})
+
+// Neon audit N5 (obj 901942): Express routing is case-insensitive and ignores
+// one trailing slash, so the guard must apply the same scope however the path
+// is capitalised — otherwise /Status falls through to the board:write catch-all.
+describe('[case-insensitive-paths] scope rules ignore path capitalisation like Express does', () => {
+  it('requiredScope maps mixed-case and trailing-slash paths to the same scope', () => {
+    for (const p of ['/api/objectives/12/status', '/api/objectives/12/Status', '/api/objectives/12/STATUS', '/API/Objectives/12/sTaTuS/']) {
+      expect(requiredScope('PATCH', p, { status: 'done' })).toEqual({ kind: 'scope', scope: 'board:done' })
+      expect(requiredScope('PATCH', p, { status: 'cancelled' })).toEqual({ kind: 'scope', scope: 'board:cancel' })
+      expect(requiredScope('PATCH', p, { status: 'working' })).toEqual({ kind: 'scope', scope: 'board:start' })
+    }
+    expect(requiredScope('patch', '/api/objectives/12/Status', { status: 'done' })).toEqual({ kind: 'scope', scope: 'board:done' })
+    expect(requiredScope('DELETE', '/api/Objectives/12', undefined)).toEqual({ kind: 'scope', scope: 'board:delete' })
+    expect(requiredScope('POST', '/api/objectives/12/Planning/Approve', {})).toEqual({ kind: 'scope', scope: 'board:start' })
+    expect(requiredScope('POST', '/api/objectives/12/planning/START', {})).toEqual({ kind: 'scope', scope: 'board:start' })
+    expect(requiredScope('POST', '/api/objectives/12/Secret-Requests/abc/Upload-Token', {})).toEqual({ kind: 'scope', scope: 'board:secrets_request' })
+    expect(requiredScope('POST', '/API/OBJECTIVES', { start: true })).toEqual({ kind: 'scope', scope: 'board:write', also: 'board:start' })
+    expect(requiredScope('POST', '/api/Objectives/Search/AI', {})).toEqual({ kind: 'scope', scope: 'board:read' })
+    // Workflows: a live run needs board:start, and publish stays off-surface, in any case.
+    expect(requiredScope('POST', '/api/Flows/3/Runs', {})).toEqual({ kind: 'scope', scope: 'board:start' })
+    expect(requiredScope('POST', '/api/flows/3/TEST', {})).toEqual({ kind: 'scope', scope: 'board:start' })
+    expect(requiredScope('POST', '/api/Flows/3/Publish', {})).toEqual({ kind: 'off_surface' })
+    // Off-surface stays off-surface.
+    expect(requiredScope('GET', '/api/Secrets', undefined)).toEqual({ kind: 'off_surface' })
+    expect(requiredScope('POST', '/API/Internal/Deploy', {})).toEqual({ kind: 'off_surface' })
+    expect(requiredScope('GET', '/api/Secrets-Broker/List', undefined)).toEqual({ kind: 'scope', scope: 'secrets:use' })
+    expect(requiredScope('PUT', '/api/Docs/File', {})).toEqual({ kind: 'scope', scope: 'vault:write' })
+    expect(requiredScope('GET', '/api/Files/Download', undefined)).toEqual({ kind: 'scope', scope: 'vault:read' })
+  })
+
+  it('a board:write key cannot mark done / start / cancel through a mixed-case /Status path', async () => {
+    const key = await mintAgentKey({ label: 'Grok: Case Probe', scopes: ['board:read', 'board:write'] })
+    const id = seed('example', 'review')
+    for (const suffix of ['Status', 'STATUS', 'sTaTuS/']) {
+      const done = await call('PATCH', `/api/objectives/${id}/${suffix}`, { bearer: key.token, body: { status: 'done' } })
+      expect(done.status).toBe(403)
+      expect(done.json.missing_scope).toBe('board:done')
+      const cancel = await call('PATCH', `/api/Objectives/${id}/${suffix}`, { bearer: key.token, body: { status: 'cancelled' } })
+      expect(cancel.status).toBe(403)
+      expect(cancel.json.missing_scope).toBe('board:cancel')
+      const start = await call('PATCH', `/API/OBJECTIVES/${id}/${suffix}`, { bearer: key.token, body: { status: 'working' } })
+      expect(start.status).toBe(403)
+      expect(start.json.missing_scope).toBe('board:start')
+    }
+    const del = await call('DELETE', `/api/Objectives/${id}`, { bearer: key.token })
+    expect(del.status).toBe(403)
+    expect(del.json.missing_scope).toBe('board:delete')
+    expect((getDb().prepare('SELECT status FROM objectives WHERE id = ?').get(id) as { status: string }).status).toBe('review')
+  })
+
+  it('a key that holds the scope works the same through a mixed-case path, and is audited', async () => {
+    const key = await mintAgentKey({ label: 'Grok: Case Closer', scopes: ['board:read', 'board:done'] })
+    const id = seed('example', 'review')
+    const r = await call('PATCH', `/api/Objectives/${id}/Status`, { bearer: key.token, body: { status: 'done' } })
+    expect(r.status).toBe(200)
+    expect(r.json.status).toBe('done')
+    const audit = getDb()
+      .prepare(`SELECT event_type, actor FROM objective_audit WHERE objective_id = ? ORDER BY id DESC LIMIT 1`)
+      .get(id) as { event_type: string; actor: string } | undefined
+    expect(audit?.event_type).toBe('status_change')
+    expect(audit?.actor).toContain('Grok: Case Closer')
+  })
+
+  it('a workspace-pinned key cannot reach another workspace card through a mixed-case path', async () => {
+    const key = await mintAgentKey({ label: 'Grok: Case Pinned', workspaces: ['example'] })
+    const other = seed('operationkit', 'review')
+    const read = await call('GET', `/api/Objectives/${other}`, { bearer: key.token })
+    expect(read.status).toBe(403)
+    expect(read.json.workspace).toBe('operationkit')
   })
 })
 

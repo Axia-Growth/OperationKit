@@ -16,6 +16,7 @@ import jobsRouter from './admin-jobs.js'
 import queueAutostartRouter from './admin-queue-autostart.js'
 import deployStatusRouter from './admin-deploy-status.js'
 import chatDeployRouter from './admin-chat-deploy.js'
+import fullAutoRouter from './admin-full-auto.js'
 import kbSearchRouter from './admin-kb-search.js'
 
 const router = Router()
@@ -30,6 +31,7 @@ router.use(jobsRouter)
 router.use(queueAutostartRouter)  // /api/admin/queue-autostart (obj 900625)
 router.use(deployStatusRouter)  // /api/admin/deploy-status, read-only (obj 901389)
 router.use(chatDeployRouter)  // /api/admin/chat-deploy, owner switch + last chat deploy (obj 901393)
+router.use(fullAutoRouter)  // /api/admin/full-auto, per-workspace Full Auto switch (obj 901865)
 router.use(kbSearchRouter)  // /api/admin/kb-search (obj 900816)
 
 export default router

@@ -1,7 +1,7 @@
 // ── Outcome verification — generalized state-delta floor for NON-CODE objectives ──
 // (obj 700028). Covers: flag default-OFF byte-identical no-op, kill switch, the
-// per-objective/category/type opt-in precedence + fail-safe-open on a malformed
-// row, the evaluateOutcomeGate decision (block ONLY on a clean non-zero exit), and
+// per-objective/category/type opt-in precedence + a hold (fail-closed) on a malformed
+// row, the evaluateOutcomeGate decision (block on a clean non-zero exit, hold on any gate error), and
 // the `source='outcome'` recording discriminator that keeps code-floor metrics
 // uncorrupted.
 import { describe, it, expect, vi } from 'vitest'
@@ -189,21 +189,23 @@ describe('evaluateOutcomeGate decision', () => {
     expect(run).not.toHaveBeenCalled()
   })
 
-  it('malformed config (getConfig throws) → proceed(cfg-error) — fail-safe-open', () => {
+  // Audit N12: an outcome gate that cannot run HOLDS the card — never proceed.
+  it('malformed config (getConfig throws) → HOLD(cfg-error)', () => {
     const d = evaluateOutcomeGate(baseDeps({ getConfig: () => { throw new Error('bad json') } }))
-    expect(d.action === 'proceed' && d.reason).toBe('cfg-error')
+    expect(d.action === 'hold' && d.reason).toBe('cfg-error')
   })
 
-  it('infra error on the assertion → proceed(open) — never a wedge', () => {
+  it('infra error on the assertion → HOLD(open), never proceed', () => {
     const d = evaluateOutcomeGate(
       baseDeps({ run: (c: FloorConfig, cwd: string) => runFloor(c, cwd, fakeRunner({ 'node check.mjs': { infraError: 'timeout', exitCode: null } })) }),
     )
-    expect(d.action === 'proceed' && d.reason).toBe('open')
+    expect(d.action === 'hold' && d.reason).toBe('open')
   })
 
-  it('resolveFallbackCwd throws → proceed(open); but an explicit config cwd bypasses it', () => {
+  it('resolveFallbackCwd throws → HOLD(cwd-error); but an explicit config cwd bypasses it', () => {
     const threw = vi.fn(() => { throw new Error('no workdir') })
-    expect(evaluateOutcomeGate(baseDeps({ resolveFallbackCwd: threw })).action).toBe('proceed')
+    const held = evaluateOutcomeGate(baseDeps({ resolveFallbackCwd: threw }))
+    expect(held.action === 'hold' && held.reason).toBe('cwd-error')
     // explicit cwd → fallback never called
     const fallback = vi.fn(() => '/should/not/be/used')
     const seen: string[] = []

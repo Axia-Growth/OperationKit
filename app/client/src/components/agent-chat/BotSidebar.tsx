@@ -37,6 +37,7 @@ import type { BotSidebarApi } from './useBotSidebar'
 import type { AgentsResponse, ChatAgentInfo, SidebarBot, SidebarSection } from './types'
 import type { BotStatusEntry, BotStatusResponse } from '@operationkit/shared'
 import { BotLiveLine } from './BotLiveStatus'
+import { RunningWorkSection } from '../sessions/RunningWorkSection'
 
 /* The Bots sidebar (obj 900798).
 
@@ -448,6 +449,7 @@ export function BotSidebar({
   onAgentDeleted,
   liveStatus = null,
   onNeedsYou,
+  workspace,
 }: {
   data: AgentsResponse
   active: string | null
@@ -468,6 +470,11 @@ export function BotSidebar({
   onAgentDeleted: (slug: string) => void
   /** obj 900947: every bot's live line + the "Needs you" count across bots. Optional. */
   liveStatus?: BotStatusResponse | null
+  /**
+   * obj 901867: the top bar's workspace (one slug, or 'all'). When given, the
+   * sidebar shows the Running work section for that one workspace.
+   */
+  workspace?: string
   /** Open the bot whose card needs the person (the header's "Needs you" link). */
   onNeedsYou?: (slug: string) => void
 }) {
@@ -867,6 +874,8 @@ export function BotSidebar({
 
         {view.empty && <p className="px-3 py-6 text-center text-sm text-fg-2">{emptyText}</p>}
       </nav>
+
+      {workspace !== undefined && <RunningWorkSection workspace={workspace} />}
 
       {isAdmin && (data.problems?.length ?? 0) > 0 && (
         <section aria-label="Bots that need fixing" className="relative max-h-[40%] shrink-0 overflow-y-auto border-t border-line-soft px-3 py-3">

@@ -50,6 +50,9 @@ import {
 } from '../services/secret-requests.js'
 import { resolveWriteWorkspace } from '../services/workspaces.js'
 import { resolvePublicBaseUrl } from '../lib/public-url.js'
+import { triageSecretRequest } from '../services/full-auto.js'
+import { resolveSecretNames } from '../services/secrets-store.js'
+import { resolveActingUserId, sessionSecretKeyFilter } from '../services/session-spawn-env.js'
 
 export { SECRET_NAME_RE }
 
@@ -135,15 +138,62 @@ export function mergeNeedsSecret(
   return { items, added }
 }
 
+/**
+ * obj 901865 — does THIS card's session hold NAME already? Same buckets the
+ * spawn resolves (card workspace + acting user) and the same D4 key filter, so
+ * "held" means the worker really has it (env, or the broker for a value saved
+ * after its session started). Names only: nothing is decrypted.
+ */
+export function cardHoldsSecret(objective: Objective): (name: string) => boolean {
+  const userId = resolveActingUserId(objective)
+  const names = new Set(resolveSecretNames({ workspace: resolveWriteWorkspace(objective.workspace), userId }))
+  const filter = sessionSecretKeyFilter(objective, userId)
+  return name => names.has(name) && (filter ? filter(name) : true)
+}
+
 function raise(req: NeedsSecretRequest, res: Response, incoming: unknown): void {
   const objective = loadObjective(String(req.params.id))
   if (!objective) {
     res.status(404).json({ error: 'Objective not found' })
     return
   }
-  const merged = mergeNeedsSecret(pending(objective), incoming)
+  let merged = mergeNeedsSecret(pending(objective), incoming)
   if ('error' in merged) {
     res.status(400).json({ error: merged.error })
+    return
+  }
+
+  // obj 901865 — Full Auto: when it is on for the bot working this card in the
+  // card's workspace, a name this card already holds is answered here instead
+  // of becoming an owner prompt. Off = everything asks, as before. A hard-stop
+  // name (bank / payment, DNS / Cloudflare) always asks.
+  const triage = triageSecretRequest(getDb(), objective, resolveWriteWorkspace(objective.workspace), merged.added, cardHoldsSecret(objective))
+  if (triage.available.length) {
+    const skip = new Set(triage.available)
+    const before = new Set(pending(objective).map(i => i.name))
+    merged = {
+      items: merged.items.filter(i => !skip.has(i.name) || before.has(i.name)),
+      added: merged.added.filter(n => !skip.has(n)),
+    }
+    logActivity({
+      project: objective.project || 'operationkit',
+      workspace: objective.workspace,
+      objective_id: objective.id,
+      event_type: 'decision',
+      title: `Full Auto: ${triage.available.join(', ')} already available; the owner was not asked`,
+      metadata: { kind: 'full_auto_secret_available', names: triage.available, raised_by: req.sessionObjectiveId ? 'worker' : req.user?.username ?? null },
+    })
+  }
+  if (triage.available.length && merged.added.length === 0) {
+    res.json({
+      needs_secret: pending(objective),
+      request_ids: [],
+      already_available: triage.available,
+      full_auto: true,
+      message:
+        `Full Auto is on for this card's bot: ${triage.available.join(', ')} ${triage.available.length === 1 ? 'is' : 'are'} already in this card's vault scope, so the owner was not asked. ` +
+        'Use it by name ($NAME). If it is not in your environment yet, it was saved after your session started: use {{secret:NAME}} through the secrets broker now; it is in your environment on your next resume.',
+    })
     return
   }
   const updated = saveNeedsSecret(objective.id, merged.items)
@@ -159,6 +209,7 @@ function raise(req: NeedsSecretRequest, res: Response, incoming: unknown): void 
   res.json({
     needs_secret: updated.needs_secret,
     request_ids: merged.added.map(n => requestIdFor(objective.id, n)),
+    ...(triage.available.length ? { already_available: triage.available, full_auto: true } : {}),
   })
 }
 

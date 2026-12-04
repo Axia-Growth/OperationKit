@@ -28,6 +28,7 @@ import {
 import { isAutoDeployEnabled, shouldAutoDeploy, triggerAutoDeploy, selfRepo } from '../services/auto-deploy.js'
 import { getDb } from '../db/index.js'
 import { decideMergeAutoDeploy, skippedDeployLine } from '../services/merge-deploy-gate.js'
+import { isCodeHealthPr } from '../services/code-health.js'
 import { sendFollowUp } from '../services/session-manager.js'
 import { broadcast } from '../ws/index.js'
 
@@ -517,7 +518,37 @@ router.post('/', (req: Request, res: Response) => {
           // that bot in that workspace; otherwise the owner deploys. A person's
           // merge and the background auto-merge are unchanged.
           const gate = decideMergeAutoDeploy(getDb(), normalized.repo, normalized.prNumber)
-          if (!gate.deploy) {
+          // Audit N11: a lookup that could forbid the deploy failed → do not deploy.
+          let codeHealth: boolean | 'error' = false
+          try {
+            codeHealth = isCodeHealthPr(getDb(), normalized.repo, normalized.prNumber)
+          } catch (e) {
+            codeHealth = 'error'
+            // Constant format string: request text is only ever an argument (CodeQL js/tainted-format-string).
+            console.error('[auto-deploy] code-health lookup failed for %s#%s: %s', normalized.repo, normalized.prNumber, (e as Error).message)
+          }
+          if (!gate.deploy && gate.reason === 'lookup_error') {
+            console.error(
+              `[auto-deploy] NOT deployed — ${normalized.repo}#${normalized.prNumber}: ${gate.detail}. ` +
+                'An unreadable deploy check fails closed. Merged, not live until a person deploys.',
+            )
+          } else if (codeHealth === 'error') {
+            console.error(
+              `[auto-deploy] NOT deployed — ${normalized.repo}#${normalized.prNumber}: could not tell whether it is a code-health PR. ` +
+                'An unreadable deploy check fails closed. Merged, not live until a person deploys.',
+            )
+          } else if (!gate.deploy && gate.reason === 'production_issue_fix') {
+            // obj 901771: a fix filed from a production signal never auto-deploys.
+            console.log(
+              `[auto-deploy] SKIPPED — ${normalized.repo}#${normalized.prNumber} fixes production-issue card #${gate.objectiveId}; ` +
+                'a fix filed from a production signal never auto-deploys. Merged, not live until a person deploys.',
+            )
+          } else if (codeHealth) {
+            // obj 901770: a code-health run's merge is never a deploy. The owner deploys.
+            console.log(
+              `[auto-deploy] SKIPPED — ${normalized.repo}#${normalized.prNumber} is a code-health PR; merged, not live until the owner deploys.`,
+            )
+          } else if (!gate.deploy) {
             console.log(skippedDeployLine(normalized.repo, normalized.prNumber, gate.grantMerge))
           } else {
             triggerAutoDeploy(
@@ -533,7 +564,8 @@ router.post('/', (req: Request, res: Response) => {
         }
       }
     } catch (e) {
-      console.warn('[auto-deploy] trigger check failed:', (e as Error).message)
+      // Fails closed: nothing above deployed before throwing, and nothing deploys now.
+      console.error('[auto-deploy] NOT deployed — trigger check failed:', (e as Error).message)
     }
 
     return res.status(200).json({ ok: true, entryId, status })

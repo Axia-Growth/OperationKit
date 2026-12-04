@@ -38,11 +38,15 @@ import { initBotCardWakesSchema } from './schema/bot-card-wakes.js'
 import { initBotSecretAccessSchema } from './schema/bot-secret-access.js'
 import { initChatTurnJobsSchema } from './schema/chat-turn-jobs.js'
 import { initBotFollowupsSchema } from './schema/bot-followups.js'
+import { initExternalSessionsSchema } from './schema/external-sessions.js'
+import { initSessionCommandAuditSchema } from './schema/session-command-audit.js'
+import { initOutcomeIntakeSchema } from './schema/outcome-intake.js'
 import { initDevOpsSchema } from './schema/dev-ops.js'
 import { initAgentWebhooksSchema } from './schema/agent-webhooks.js'
 import { initEmailSchema } from './schema/email.js'
 import { initAccountabilitySchema } from './schema/accountability.js'
 import { initSupervisorSchema } from './schema/supervisor.js'
+import { initKbFlagsSchema } from './schema/kb-flags.js'
 import { initStallWatchdogSchema } from './schema/stall-watchdog.js'
 import { initMcpServersSchema } from './schema/mcp-servers.js'
 import { initQueueAutostartSchema } from './schema/queue-autostart.js'
@@ -50,10 +54,12 @@ import { initFlowSchema, enableFlowsOnce } from './schema/flow.js'
 import { initRoutineRunsSchema } from './schema/routine-runs.js'
 import { initKbEmbeddingsSchema } from './schema/kb-embeddings.js'
 import { initDelegationGrantsSchema } from './schema/delegation-grants.js'
+import { initFullAutoSchema } from './schema/full-auto.js'
 import { initChatDeploysSchema } from './schema/chat-deploys.js'
 import { initBotAttentionSchema } from './schema/bot-attention.js'
 import { initDecisionSchema } from './schema/decisions.js'
 import { initBoardTriageSchema } from './schema/board-triage.js'
+import { initProductionIntakeSchema } from './schema/production-intake.js'
 import { installWriteScrubber } from './write-scrubber.js'
 import { redactForStorage } from '../services/secret-redaction.js'
 import { carryLegacyInstallDefaults, dbHadObjectivesTable } from '../lib/install-defaults.js'
@@ -1091,6 +1097,18 @@ export function initDb(): Database.Database {
     db.exec('ALTER TABLE objectives ADD COLUMN blocked_reason TEXT')
   }
 
+  // `ai_review_reviewer_model` / `ai_review_worker_model` (obj 901966, public
+  // issue #163): the model each AI review actually ran under, and the worker
+  // model it graded, recorded at reviewer spawn time so the card (and anyone
+  // judging the review) can see whether the same model reviewed its own work.
+  // NULL for a review from before this column.
+  if (!colNames.has('ai_review_reviewer_model')) {
+    db.exec('ALTER TABLE objectives ADD COLUMN ai_review_reviewer_model TEXT')
+  }
+  if (!colNames.has('ai_review_worker_model')) {
+    db.exec('ALTER TABLE objectives ADD COLUMN ai_review_worker_model TEXT')
+  }
+
   // ── PostHog Self-Driving source uniqueness (obj 712024 W2) ──────────────
   // Ensures INSERT OR IGNORE idempotency for posthog-bot-discovered dev_items.
   // The DDL in development.ts includes this, but CREATE TABLE IF NOT EXISTS
@@ -1128,6 +1146,12 @@ export function initDb(): Database.Database {
   initChatTurnJobsSchema(db)
   // One-off follow-up wakes a chat bot sets for itself (obj 901392). Additive only.
   initBotFollowupsSchema(db)
+  // Other-machine / terminal session registry (obj 901867). Additive only; nothing writes it yet.
+  initExternalSessionsSchema(db)
+  // Commands typed into a session from Running work (obj 901868): one audit row each. Additive only.
+  initSessionCommandAuditSchema(db)
+  // Outcome-first intake (obj 901764): proposed breakdowns + standing outcome rules. Additive only.
+  initOutcomeIntakeSchema(db)
   // Operation Kit Dev operator tools (obj 901424): switch, audit, pending merges, deploys.
   initDevOpsSchema(db)
   // One-time email sign-in links (obj 900497). Additive CREATE TABLE only.
@@ -1142,6 +1166,8 @@ export function initDb(): Database.Database {
   initAccountabilitySchema(db)
   // High Agency supervisor run log (obj 900795). Additive CREATE TABLE only.
   initSupervisorSchema(db)
+  // Knowledge-gap flags (obj 901767). Additive CREATE TABLE only.
+  initKbFlagsSchema(db)
   // Sprint 7.8 (obj 900620): workspace MCP servers. Additive table only.
   initMcpServersSchema(db)
   // Workflow engine tables (obj 900638, docs/design/WORKFLOWS.md §4.3). Additive
@@ -1165,6 +1191,8 @@ export function initDb(): Database.Database {
   // Delegated approvals (obj 900839): owner-issued bot grants + their audit log.
   // Additive tables only; no rows = the approval gate is unchanged (default deny).
   initDelegationGrantsSchema(db)
+  // Full Auto (obj 901865): per-workspace switch + audit. No row = off.
+  initFullAutoSchema(db)
   // obj 901393: audit of the chat deploy tool ("deploy on your word").
   initChatDeploysSchema(db)
   // Needs You bulk triage audit (obj 900869): one batch row + one row per card.
@@ -1174,6 +1202,8 @@ export function initDb(): Database.Database {
   initBotAttentionSchema(db)
   // Decision briefings + Q&A threads + learning log (obj 901059). Additive tables only.
   initDecisionSchema(db)
+  // Production issue intake (obj 901771): webhook sources + received signals. Additive tables only.
+  initProductionIntakeSchema(db)
   // ── Secret scrubbing on persistence (obj 715532) ──────────────────────────
   // Installed LAST so migrations above run unwrapped. From here on, writes to
   // activity_log / objectives / session_events / … have known secret values and

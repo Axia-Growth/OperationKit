@@ -44,6 +44,15 @@ vi.mock('node:child_process', () => ({
   execFileSync: (file: string, argv: string[]) => fakeExecFileSync(file, argv),
 }))
 
+// obj 901742: the app image no longer carries Chromium, and the tmux opt-in
+// path refuses when the binary is missing. Point it at a stub binary the test
+// creates so these tests do not depend on the host having a browser installed.
+const chromeStub = vi.hoisted(() => ({ path: '' }))
+vi.mock('../lib/card-browser.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../lib/card-browser.js')>()
+  return { ...real, resolveChromiumBinary: (root?: string) => chromeStub.path || real.resolveChromiumBinary(root) }
+})
+
 const SID = 'cc-901029-1763260000000'
 let tmp: string
 const saved: Record<string, string | undefined> = {}
@@ -117,6 +126,8 @@ beforeEach(async () => {
   docker.allRunsFail = false
   for (const k of ENV_KEYS) saved[k] = process.env[k]
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'card-browser-'))
+  chromeStub.path = path.join(tmp, 'chrome')
+  fs.writeFileSync(chromeStub.path, '')
   for (const d of ['home', 'worktree', 'transcripts']) fs.mkdirSync(path.join(tmp, d), { recursive: true })
   fs.writeFileSync(path.join(tmp, 'transcripts', 'session.jsonl'), '{"type":"prompt"}\n')
   fs.writeFileSync(path.join(tmp, 'transcripts', 'session.log'), 'header\n')
@@ -150,8 +161,8 @@ describe('tmux mode (live droplet): every worker asks; the app container refuses
       } finally { await stop() }
       const wrapper = tmuxWrapper()
       expect(wrapper).not.toContain('--mcp-config')
-      expect(wrapper).toContain('export CC_CARD_BROWSER="0"')
-      expect(wrapper).toMatch(/export CC_CARD_BROWSER_REFUSED=".*only available in jailed sessions \(SESSION_ISOLATION=docker\)/)
+      expect(wrapper).toContain("export CC_CARD_BROWSER='0'")
+      expect(wrapper).toMatch(/export CC_CARD_BROWSER_REFUSED='.*only available in jailed sessions \(SESSION_ISOLATION=docker\)/)
       expect(wrapper).not.toContain('CC_BROWSER_EXECUTABLE')
       expect(fs.existsSync(path.join(tmp, 'cc-scripts', `${SID}.mcp.json`))).toBe(false)
       expect(fs.existsSync(path.join(tmp, 'cc-scripts', 'cc-browser.mjs'))).toBe(false)
@@ -170,10 +181,10 @@ describe('tmux mode (live droplet): every worker asks; the app container refuses
     const wrapper = tmuxWrapper()
     const cfgPath = path.join(tmp, 'cc-scripts', `${SID}.mcp.json`)
     expect(wrapper).toContain(`--mcp-config ${JSON.stringify(cfgPath)}`)
-    expect(wrapper).toContain('export CC_CARD_BROWSER="1"')
-    expect(wrapper).toContain('export CC_BROWSER_SANDBOX="1"')
-    expect(wrapper).toContain(`export CC_BROWSER_PROXY="http://127.0.0.1:${process.env.CARD_BROWSER_WORKER_PROXY_PORT}"`)
-    expect(wrapper).toContain('export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD="1"')
+    expect(wrapper).toContain("export CC_CARD_BROWSER='1'")
+    expect(wrapper).toContain("export CC_BROWSER_SANDBOX='1'")
+    expect(wrapper).toContain(`export CC_BROWSER_PROXY=\'http://127.0.0.1:${process.env.CARD_BROWSER_WORKER_PROXY_PORT}\'`)
+    expect(wrapper).toContain("export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD='1'")
 
     const args: string[] = JSON.parse(fs.readFileSync(cfgPath, 'utf8')).mcpServers.playwright.args
     expect(args).toContain(`@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}`)
@@ -212,8 +223,8 @@ describe('tmux mode (live droplet): every worker asks; the app container refuses
     spawnInTmux(spawnOpts(tmp, true))
     const wrapper = tmuxWrapper()
     expect(wrapper).not.toContain('--mcp-config')
-    expect(wrapper).toContain('export CC_CARD_BROWSER="0"')
-    expect(wrapper).toMatch(/export CC_CARD_BROWSER_REFUSED=".*egress guard is not running/)
+    expect(wrapper).toContain("export CC_CARD_BROWSER='0'")
+    expect(wrapper).toMatch(/export CC_CARD_BROWSER_REFUSED='.*egress guard is not running/)
     expect(wrapper).not.toContain('CC_BROWSER_EXECUTABLE')
   })
 })
@@ -249,9 +260,9 @@ describe('jail mode (SESSION_ISOLATION=docker): every worker gets the browser im
       .toBe(fs.readFileSync(path.join(__dirname, 'browser-egress-proxy.ts'), 'utf8'))
 
     const wrapper = jailWrapper()
-    expect(wrapper).toContain('export CC_CARD_BROWSER="1"')
-    expect(wrapper).toContain('export CC_BROWSER_PROXY="http://127.0.0.1:3099"')
-    expect(wrapper).toContain(`export CC_BROWSER_EXECUTABLE="/usr/local/share/playwright/chromium-${CHROMIUM_REVISION}/chrome-linux64/chrome"`)
+    expect(wrapper).toContain("export CC_CARD_BROWSER='1'")
+    expect(wrapper).toContain("export CC_BROWSER_PROXY='http://127.0.0.1:3099'")
+    expect(wrapper).toContain(`export CC_BROWSER_EXECUTABLE='/usr/local/share/playwright/chromium-${CHROMIUM_REVISION}/chrome-linux64/chrome'`)
     expect(wrapper).toContain(`--mcp-config "/home/jailuser/.cc/${SID}.browser-mcp.json"`)
     const args: string[] = JSON.parse(fs.readFileSync(path.join(home, `${SID}.browser-mcp.json`), 'utf8')).mcpServers.playwright.args
     expect(args).toContain('--sandbox')
@@ -305,8 +316,8 @@ describe('fail soft: the browser never stops a card from starting (obj 901075)',
     expect(argv.join(' ')).not.toContain('seccomp=')
     expect(argv[argv.length - 1]).not.toContain('browser-guard')
     const wrapper = jailWrapper()
-    expect(wrapper).toContain('export CC_CARD_BROWSER="0"')
-    expect(wrapper).toMatch(/export CC_CARD_BROWSER_REFUSED=".*ok-jail-browser:local is not on this host/)
+    expect(wrapper).toContain("export CC_CARD_BROWSER='0'")
+    expect(wrapper).toMatch(/export CC_CARD_BROWSER_REFUSED='.*ok-jail-browser:local is not on this host/)
     expect(wrapper).not.toContain('--mcp-config')
     expect(wrapper).not.toContain('CC_BROWSER_EXECUTABLE')
     expect(jailPrompt()).toMatch(/No browser is available in this session: the browser jail image ok-jail-browser:local is not on this host/)
@@ -323,7 +334,7 @@ describe('fail soft: the browser never stops a card from starting (obj 901075)',
     expect(runs[1].argv).toContain('ok-jail:local')
     expect(runs[1].argv.join(' ')).not.toContain('seccomp=')
     expect(runs[1].argv[runs[1].argv.length - 1]).not.toContain('browser-guard')
-    expect(jailWrapper()).toMatch(/export CC_CARD_BROWSER_REFUSED=".*browser jail would not start \(docker: Error response from daemon: invalid seccomp profile\)/)
+    expect(jailWrapper()).toMatch(/export CC_CARD_BROWSER_REFUSED='.*browser jail would not start \(docker: Error response from daemon: invalid seccomp profile\)/)
     expect(jailWrapper()).not.toContain('--mcp-config')
     expect(jailPrompt()).toMatch(/No browser is available in this session: the browser jail would not start/)
     // The env file of the failed attempt is gone (no plaintext credential left behind).
@@ -345,7 +356,7 @@ describe('fail soft: the browser never stops a card from starting (obj 901075)',
     const { spawnInTmux } = await load({ guard: false })
     spawnInTmux({ ...spawnOpts(tmp, true), resumeSessionId: 'abc' })
     expect(jailPrompt()).not.toContain('## Browser')
-    expect(jailWrapper()).toContain('export CC_CARD_BROWSER="1"')
+    expect(jailWrapper()).toContain("export CC_CARD_BROWSER='1'")
   })
 })
 
@@ -401,6 +412,21 @@ describe('no secret reaches the browser process, its env, its MCP config or its 
     assertCleanConfig(path.join(tmp, 'cc-scripts', `${SID}.mcp.json`), path.join(tmp, 'home'))
     expect(fs.readFileSync(path.join(tmp, 'cc-scripts', 'cc-browser.mjs'), 'utf8')).not.toContain(PLANTED)
     assertNoSecretUnder(path.join(tmp, 'home', '.cache', 'playwright-mcp'))
+  })
+
+  it('tmux mode opt-in on an app image with no Chromium (obj 901742): refused with a reason, the session still starts', async () => {
+    process.env.CARD_BROWSER_WORKER_IN_APP_CONTAINER = 'on'
+    chromeStub.path = path.join(tmp, 'no-such-chrome')
+    const { spawnInTmux, stop } = await load({ guard: true })
+    try {
+      spawnInTmux(spawnOpts(tmp, true))
+    } finally { await stop() }
+    const wrapper = tmuxWrapper()
+    expect(wrapper).not.toContain('--mcp-config')
+    expect(wrapper).toContain("export CC_CARD_BROWSER='0'")
+    expect(wrapper).toMatch(/export CC_CARD_BROWSER_REFUSED='.*the app image carries no browser/)
+    expect(fs.existsSync(path.join(tmp, 'cc-scripts', `${SID}.mcp.json`))).toBe(false)
+    expect(execSyncCalls.some((c) => c.includes('tmux new-session'))).toBe(true)
   })
 
   it('jail mode: same — the in-jail MCP config, launcher and guard copy carry no secret', async () => {

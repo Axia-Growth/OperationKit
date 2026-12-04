@@ -101,6 +101,9 @@ step "2. Install folder $OK_DIR"
 run install -d -m 755 "$OK_DIR" "$OK_STATE" "$OK_STATE/data" "$OK_STATE/home" "$OK_STATE/data/branding"
 run install -d -m 1777 "$OK_STATE/tmp"
 run install -d -m 700 "$OK_SECRETS"
+# The Docker policy sidecar's audit log (obj 901741). Host-only: no app or
+# sandbox mount reaches it, so a compromised app cannot rewrite its own trail.
+run install -d -m 750 "$OK_DIR/logs/docker-proxy"
 # Sandboxes run as uid 1000 and write into session folders under these roots.
 for d in projects ai-workspace second-brain transcripts assistant; do run install -d -m 777 "$OK_STATE/home/$d"; done
 # Project registry the server resolves session workdirs from. Repos registered in
@@ -185,11 +188,17 @@ OK_DOMAIN=${DOMAIN:-localhost}
 OK_LOCAL_ONLY=$SKIP_CF
 OK_GIT_SHA=$(repo_sha)
 OK_BRAND_NAME=$(conf BRAND_NAME OperationKit)
+OK_FALLBACK_GIT_NAME=$(conf FALLBACK_GIT_NAME)
+OK_FALLBACK_GIT_EMAIL=$(conf FALLBACK_GIT_EMAIL)
 OK_TIMEZONE=$(conf TIMEZONE UTC)
 OK_SESSION_ISOLATION=$(conf SESSION_ISOLATION docker)
 OK_JAIL_TMP_SIZE=$(conf JAIL_TMP_SIZE 2g)
 OK_JAIL_CLAUDE_TMPDIR=$(conf JAIL_CLAUDE_TMPDIR)
 OK_DOCKER_BRIDGE_IP=$BRIDGE_IP
+OK_DOCKER_PROXY_LOG_DIR=$OK_DIR/logs/docker-proxy
+OK_DOCKER_PROXY_HOST_RUNNER=$(conf HOST_RUNNER off)
+OK_REPO_DIR=$OK_REPO_DIR
+OK_CONFIG_FILE=$CONFIG
 OK_BROWSER_SANDBOX=$(conf BROWSER_SANDBOX on)
 OK_BROWSER_EGRESS_GUARD=$(conf BROWSER_EGRESS_GUARD on)
 OK_BROWSER_ALLOWED_ORIGINS=$(conf BROWSER_ALLOWED_ORIGINS)
@@ -215,7 +224,7 @@ mark "3 secrets + settings"
 # ── 4. Images ─────────────────────────────────────────────────────────────────
 step "4. Building the app image and the session sandbox image (the slow step: ~5-10 min)"
 if [ "$DRY_RUN" -eq 1 ]; then
-  log "  [dry-run] docker compose build command-center"
+  log "  [dry-run] docker compose build command-center card-browser  (card browser: its own secret-free container, obj 901742)"
   log "  [dry-run] docker build -t ok-jail:local app/jail"
   if ok_jb_needed "$(conf SESSION_ISOLATION docker)"; then
     log "  [dry-run] docker build -t $OK_JB_IMAGE_DEFAULT --build-arg WITH_BROWSER=1 app/jail  (card browser, pins: $(ok_jb_pins "$OK_REPO_DIR/app/jail/Dockerfile" || echo 'NOT PINNED'))"
@@ -226,7 +235,9 @@ else
   install -d -m 755 "$OK_DIR/logs"
   BUILD_LOG=$OK_DIR/logs/build-$(date -u +%Y%m%dT%H%M%SZ).log
   log "  commit $(repo_sha | cut -c1-12); full build log: $BUILD_LOG"
-  if ! { BUILDKIT_PROGRESS=plain dc build command-center \
+  # card-browser = the card browser's own secret-free image (obj 901742,
+  # app/browser/Dockerfile); the app image carries no browser.
+  if ! { BUILDKIT_PROGRESS=plain dc build command-center card-browser \
          && BUILDKIT_PROGRESS=plain docker build -t ok-jail:local -f "$OK_REPO_DIR/app/jail/Dockerfile" "$OK_REPO_DIR/app/jail"; } >"$BUILD_LOG" 2>&1; then
     tail -n 40 "$BUILD_LOG" | sed 's/^/    | /' >&2
     die "the image build failed — last 40 lines above, everything in $BUILD_LOG"

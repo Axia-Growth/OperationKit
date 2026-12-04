@@ -14,7 +14,8 @@ process.env.DB_PATH = TMP_DB
 
 import { initDb, getDb } from '../db/index.js'
 import { seedLegacyWorkspaces } from '../__fixtures__/legacy-workspaces.js'
-import { buildPrompt, resolveWorkdir, loadWorkspacesConfig, resolveGithubRepo } from './prompt-builder.js'
+import { buildPrompt, resolveWorkdir, loadWorkspacesConfig, resolveGithubRepo, escapeShellDoubleQuoted } from './prompt-builder.js'
+import { execFileSync } from 'child_process'
 import { HOME_DIR, PROJECTS_DIR, WORKSPACES_JSON } from '../config.js'
 import type { Objective, AcceptanceCriterion } from '@operationkit/shared'
 
@@ -79,6 +80,17 @@ const CRITERIA: AcceptanceCriterion[] = [
   { id: 'criteria-block-present', criterion: 'The worker prompt lists each acceptance criterion verbatim', type: 'functional', method: 'doc' },
   { id: 'self-verify-line', criterion: 'The worker is told to run tests and paste output before done', type: 'functional', method: 'doc' },
 ]
+
+it('includes failed reviewer findings in the next worker prompt', () => {
+  const findings = 'Add a test for an empty CSV file.'
+  const prompt = buildPrompt(makeObjective({
+    ai_review_verdict: 'fail',
+    ai_review_findings: findings,
+  }))
+
+  expect(prompt).toContain('## Prior AI Review Findings')
+  expect(prompt).toContain(findings)
+})
 
 describe('buildPrompt — QW1 (inject acceptance_criteria)', () => {
   it('renders the criteria block with each criterion id, text, type, and method', () => {
@@ -262,6 +274,37 @@ describe('resolveGithubRepo + gh pr create --repo', () => {
   })
 })
 
+// CodeQL js/incomplete-sanitization (public sync PR 159, prompt-builder.ts:524/525):
+// the card title goes inside `--title "…"` of the gh pr create command the worker
+// runs, and only `"` used to be escaped.
+describe('gh pr create --title: the card title is fully escaped for a double-quoted shell word', () => {
+  const HOSTILE = [
+    'ends with a backslash \\',
+    'backslash-quote \\"; touch /tmp/cc-pwned-title; echo \\"',
+    'dollar $(id) and ${HOME} and $USER',
+    'backtick `id` here',
+    'plain "quoted" title',
+    '%s%n format and <script>alert(1)</script>',
+  ]
+
+  it('bash reads the escaped text back as exactly the original title', () => {
+    for (const title of HOSTILE) {
+      const out = execFileSync('bash', ['-c', `printf '%s' "${escapeShellDoubleQuoted(title)}"`], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: '/nonexistent', USER: 'nobody' } })
+      expect(out, title).toBe(title)
+    }
+  })
+
+  it('leaves an ordinary title unchanged, and a quote is escaped exactly as before', () => {
+    expect(escapeShellDoubleQuoted('Clear the 10 CodeQL alerts (PR only)')).toBe('Clear the 10 CodeQL alerts (PR only)')
+    expect(escapeShellDoubleQuoted('Fix "quoted" bug')).toBe('Fix \\"quoted\\" bug')
+  })
+
+  it('the prompt carries the escaped title (backslash escaped before the quote)', () => {
+    const prompt = buildPrompt(makeObjective({ create_pr: true, project: 'factory-align-test', title: 'tail \\" $(id)' }))
+    expect(prompt).toContain('--title "tail \\\\\\" \\$(id)"')
+  })
+})
+
 // Distillation 2026-08-12 P1 — a worker must BLOCK on its own background jobs and
 // capture the post-exit measured artifact before routing to review. Five intern-churn
 // objectives (705594/705601/705602/705605/705608) routed while their sharded
@@ -364,6 +407,34 @@ describe('Git Workflow — push once per session (obj 901348)', () => {
   it('is absent when there is no git workflow (no project)', () => {
     const prompt = buildPrompt(makeObjective({ create_pr: false, project: null }))
     expect(prompt).not.toContain('### Push once per session')
+  })
+})
+
+// obj 901769 — touched-area health pass: every card that changes a linked repo
+// gets the bounded-cleanup rule, in both integration modes; no repo, no rule.
+describe('Git Workflow — touched-area health pass (obj 901769)', () => {
+  it('emits the bounded cleanup block in `pr` mode, before the PR step', () => {
+    const prompt = buildPrompt(makeObjective({ id: 901769001, create_pr: true, project: 'operationkit' }))
+    expect(prompt).toContain('### Touched-area health pass (bounded cleanup')
+    expect(prompt).toContain('Nothing nearby needs fixing? Do nothing.')
+    expect(prompt.indexOf('### Touched-area health pass')).toBeLessThan(prompt.indexOf('### Integration — open a pull request'))
+  })
+
+  it('emits it in `merge-back` mode too', () => {
+    const parentId = 901769900
+    getDb()
+      .prepare(
+        `INSERT OR REPLACE INTO objectives (id, title, status, agent_context, workspace, project, create_pr)
+         VALUES (?, 'Parent delegator', 'working', 'cto', 'example', 'operationkit', 1)`,
+      )
+      .run(parentId)
+    const prompt = buildPrompt(makeObjective({ id: 901769901, create_pr: false, parent_id: parentId, project: 'operationkit' }))
+    expect(prompt).toContain('### Touched-area health pass (bounded cleanup')
+  })
+
+  it('is absent when the card has no linked repo', () => {
+    const prompt = buildPrompt(makeObjective({ create_pr: false, project: null }))
+    expect(prompt).not.toContain('Touched-area health pass')
   })
 })
 
