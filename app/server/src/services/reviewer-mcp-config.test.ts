@@ -24,7 +24,8 @@ describe('writeReviewerPlaywrightMcpConfig — explicit Playwright registration 
     process.env.CARD_BROWSER_EGRESS_GUARD = 'off'
     try {
       const { writeReviewerPlaywrightMcpConfig } = await import('./session-manager.js')
-      const cfgPath = writeReviewerPlaywrightMcpConfig('test-session-mcp', '/home/ccuser-e')
+      // Legacy in-app path: pretend this image still carries Chromium (CI has none).
+      const cfgPath = writeReviewerPlaywrightMcpConfig('test-session-mcp', '/home/ccuser-e', { env: {}, chromiumPresent: () => true })
       expect(cfgPath).toBeTruthy()
       const parsed = JSON.parse(fs.readFileSync(cfgPath as string, 'utf-8'))
       // The exact shape Claude Code's --mcp-config expects.
@@ -58,10 +59,60 @@ describe('writeReviewerPlaywrightMcpConfig — explicit Playwright registration 
     try {
       const { writeReviewerPlaywrightMcpConfig } = await import('./session-manager.js')
       // No guard was started in this process, so the only safe answer is "no browser".
-      expect(writeReviewerPlaywrightMcpConfig('test-session-failclosed', '/home/ccuser-e')).toBeNull()
+      expect(writeReviewerPlaywrightMcpConfig('test-session-failclosed', '/home/ccuser-e', { env: {}, chromiumPresent: () => true })).toBeNull()
     } finally {
       if (prev !== undefined) process.env.CARD_BROWSER_EGRESS_GUARD = prev
     }
+  })
+})
+
+describe('writeReviewerPlaywrightMcpConfig — separate card-browser container (obj 901742)', () => {
+  it('registers the container\'s Playwright MCP over HTTP: same server name, no local Chromium, no npx', async () => {
+    const { writeReviewerPlaywrightMcpConfig } = await import('./session-manager.js')
+    const cfgPath = writeReviewerPlaywrightMcpConfig('test-session-remote', '/home/ccuser-e', {
+      env: { CARD_BROWSER_SERVICE_URL: 'http://card-browser:8931/mcp' } as NodeJS.ProcessEnv,
+      chromiumPresent: () => false,
+    })
+    expect(cfgPath).toBeTruthy()
+    const parsed = JSON.parse(fs.readFileSync(cfgPath as string, 'utf-8'))
+    expect(parsed).toEqual({ mcpServers: { playwright: { type: 'http', url: 'http://card-browser:8931/mcp' } } })
+    fs.unlinkSync(cfgPath as string)
+  })
+
+  it('needs no in-app egress guard in that mode (the guard runs in the browser container)', async () => {
+    const prev = process.env.CARD_BROWSER_EGRESS_GUARD
+    delete process.env.CARD_BROWSER_EGRESS_GUARD
+    try {
+      const { writeReviewerPlaywrightMcpConfig } = await import('./session-manager.js')
+      const cfgPath = writeReviewerPlaywrightMcpConfig('test-session-remote-guard', '/home/ccuser-e', {
+        env: { CARD_BROWSER_SERVICE_URL: 'http://card-browser:8931/mcp' } as NodeJS.ProcessEnv,
+      })
+      expect(cfgPath).toBeTruthy()
+      fs.unlinkSync(cfgPath as string)
+    } finally {
+      if (prev !== undefined) process.env.CARD_BROWSER_EGRESS_GUARD = prev
+    }
+  })
+
+  it('registers NO browser when the service is not configured and the app image has no Chromium', async () => {
+    const prev = process.env.CARD_BROWSER_EGRESS_GUARD
+    process.env.CARD_BROWSER_EGRESS_GUARD = 'off'
+    try {
+      const { writeReviewerPlaywrightMcpConfig } = await import('./session-manager.js')
+      expect(writeReviewerPlaywrightMcpConfig('test-session-nobrowser', '/home/ccuser-e', { env: {}, chromiumPresent: () => false })).toBeNull()
+    } finally {
+      if (prev === undefined) delete process.env.CARD_BROWSER_EGRESS_GUARD
+      else process.env.CARD_BROWSER_EGRESS_GUARD = prev
+    }
+  })
+
+  it('ignores a malformed or credentialed service URL (falls back, never half-registers)', async () => {
+    const { cardBrowserServiceUrl } = await import('../lib/card-browser-service.js')
+    expect(cardBrowserServiceUrl('review', { CARD_BROWSER_SERVICE_URL: 'http://u:p@card-browser:8931/mcp' } as NodeJS.ProcessEnv)).toBeNull()
+    expect(cardBrowserServiceUrl('review', { CARD_BROWSER_SERVICE_URL: 'file:///etc/passwd' } as NodeJS.ProcessEnv)).toBeNull()
+    expect(cardBrowserServiceUrl('review', { CARD_BROWSER_SERVICE_URL: 'not a url' } as NodeJS.ProcessEnv)).toBeNull()
+    expect(cardBrowserServiceUrl('chat', { CARD_BROWSER_CHAT_SERVICE_URL: 'http://card-browser:8932/mcp' } as NodeJS.ProcessEnv)).toBe('http://card-browser:8932/mcp')
+    expect(cardBrowserServiceUrl('chat', { CARD_BROWSER_SERVICE_URL: 'http://card-browser:8931/mcp' } as NodeJS.ProcessEnv)).toBeNull()
   })
 })
 

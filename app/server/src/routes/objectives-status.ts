@@ -42,6 +42,7 @@ import {
   recordOutcomeRunRow,
   isOracleGateActiveForObjective,
   evaluateOracleGate,
+  recordGateHold,
 } from '../services/deterministic-floor.js'
 import { runCompletionGate, applyGateHandback } from '../services/ci-green-gate.js'
 import { insertAlert } from '../services/notifier.js'
@@ -332,6 +333,19 @@ async function handleStatusPatch(req: StatusRequest, res: Response): Promise<voi
           })
           return
         }
+        if (decision.action === 'hold') {
+          // Audit N12: the gate could not run → the self-claim does NOT complete.
+          // Park in `review` for a person (no worker bounce: it cannot fix the gate).
+          const note = recordGateHold(db, existing.id, 'Deterministic floor', decision.detail)
+          db.prepare("UPDATE objectives SET status = 'review', updated_at = datetime('now') WHERE id = ?").run(existing.id)
+          const held = db.prepare('SELECT * FROM objectives WHERE id = ?').get(existing.id) as Objective
+          broadcast({ type: 'objective_updated', payload: held })
+          res.status(409).json({
+            error: 'Deterministic floor could not run — completion held for a person',
+            floor: { held: true, reason: decision.reason, findings: note },
+          })
+          return
+        }
       }
 
       // ── Oracle hard merge gate on the SELF-CLAIM path (obj 700316) ─────────
@@ -379,6 +393,19 @@ async function handleStatusPatch(req: StatusRequest, res: Response): Promise<voi
           res.status(409).json({
             error: 'Regression oracle non-GREEN — completion blocked',
             oracle: { findings: oracleDecision.followUp },
+          })
+          return
+        }
+        if (oracleDecision.action === 'hold') {
+          // Audit N12: the gate could not run → the self-claim does NOT complete.
+          // Park in `review` for a person (no worker bounce: it cannot fix the gate).
+          const note = recordGateHold(db, existing.id, 'Regression oracle', oracleDecision.detail)
+          db.prepare("UPDATE objectives SET status = 'review', updated_at = datetime('now') WHERE id = ?").run(existing.id)
+          const held = db.prepare('SELECT * FROM objectives WHERE id = ?').get(existing.id) as Objective
+          broadcast({ type: 'objective_updated', payload: held })
+          res.status(409).json({
+            error: 'Regression oracle could not run — completion held for a person',
+            oracle: { held: true, reason: oracleDecision.reason, findings: note },
           })
           return
         }
@@ -433,6 +460,19 @@ async function handleStatusPatch(req: StatusRequest, res: Response): Promise<voi
           res.status(409).json({
             error: 'Outcome verification failed — completion blocked',
             outcome: { failedCommand: outcomeDecision.run.failedCommand, findings: outcomeDecision.followUp },
+          })
+          return
+        }
+        if (outcomeDecision.action === 'hold') {
+          // Audit N12: the gate could not run → the self-claim does NOT complete.
+          // Park in `review` for a person (no worker bounce: it cannot fix the gate).
+          const note = recordGateHold(db, existing.id, 'Outcome verification', outcomeDecision.detail)
+          db.prepare("UPDATE objectives SET status = 'review', updated_at = datetime('now') WHERE id = ?").run(existing.id)
+          const held = db.prepare('SELECT * FROM objectives WHERE id = ?').get(existing.id) as Objective
+          broadcast({ type: 'objective_updated', payload: held })
+          res.status(409).json({
+            error: 'Outcome verification could not run — completion held for a person',
+            outcome: { held: true, reason: outcomeDecision.reason, findings: note },
           })
           return
         }

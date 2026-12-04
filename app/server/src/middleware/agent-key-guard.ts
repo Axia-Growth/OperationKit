@@ -38,12 +38,29 @@ export type ScopeRule =
 const OBJ_ID = /^\/api\/objectives\/(\d+)(?:\/|$)/
 
 /**
+ * The path every guard check compares against (Neon audit N5, obj 901942).
+ *
+ * Express routing is case-insensitive by default (app and every Router — the
+ * app never turns on 'case sensitive routing'), and non-strict about one
+ * trailing slash. So `/api/Objectives/5/STATUS/` reaches the same handler as
+ * `/api/objectives/5/status`. The guard must see the two as the same path, or
+ * a mixed-case request slips past a narrower rule — e.g. a board:write key
+ * PATCHing `/Status` with status=done would fall through to the board:write
+ * catch-all instead of needing board:done. Lower-case it and drop one
+ * trailing slash, exactly as the router treats it.
+ */
+export function normalizeGuardPath(path: string): string {
+  const lower = path.toLowerCase()
+  return lower.length > 1 && lower.endsWith('/') ? lower.slice(0, -1) : lower
+}
+
+/**
  * The agent surface, as a scope map. Order matters: first match wins.
  * Exported so the tests (and OpenAPI docs) assert the same table.
  */
 export function requiredScope(method: string, path: string, body: unknown): ScopeRule {
   const m = method.toUpperCase()
-  const p = path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path
+  const p = normalizeGuardPath(path)
 
   if (m === 'GET' && (p === '/api/health' || p === '/api/agent' || p === '/api/openapi.json')) {
     return { kind: 'public' }
@@ -127,6 +144,11 @@ export function requiredScope(method: string, path: string, body: unknown): Scop
   // Knowledge-base wiki (obj 720117): an agent may file an answer as a wiki page
   // (MCP file_answer). Imports, cleanup and rebuild stay off-surface.
   if (m === 'POST' && p === '/api/kb-wiki/answers') return { kind: 'scope', scope: 'vault:write' }
+  // Knowledge-gap flags (obj 901767): filing a flag is not a wiki edit, but it
+  // is a write to the shared queue, so filing and closing need vault:write;
+  // reading the queue (a curator run) needs vault:read.
+  if (p === '/api/kb-wiki/flags' && m === 'GET') return { kind: 'scope', scope: 'vault:read' }
+  if (m === 'POST' && (p === '/api/kb-wiki/flags' || /^\/api\/kb-wiki\/flags\/\d+\/status$/.test(p))) return { kind: 'scope', scope: 'vault:write' }
   // Link graph (obj 720162): read-only lookups (MCP kb_related / kb_who_knows).
   if (m === 'GET' && (p === '/api/kb-wiki/graph' || p === '/api/kb-wiki/graph/related' || p === '/api/kb-wiki/graph/who-knows' || p === '/api/kb-wiki/graph/unresolved')) return { kind: 'scope', scope: 'vault:read' }
 
@@ -161,8 +183,10 @@ const FLOW_ID = String.raw`\d+`
  * (publish, and whatever a later card adds) is off-surface until it is added.
  */
 export function flowScope(method: string, path: string): ScopeRule {
-  const is = (re: string) => new RegExp(`^/api/flows${re}$`).test(path)
-  if (method === 'GET') {
+  const m = method.toUpperCase()
+  const p = normalizeGuardPath(path)
+  const is = (re: string) => new RegExp(`^/api/flows${re}$`).test(p)
+  if (m === 'GET') {
     // obj 900911: the Tools a workflow can call (read-only list; switching one on is cookie owner/admin only).
     if (is('/tools')) return { kind: 'scope', scope: 'board:read' }
     if (is('') || is('/runs') || is(`/${FLOW_ID}`) || is(`/${FLOW_ID}/runs`) || is(`/${FLOW_ID}/runs/${FLOW_ID}`) ||
@@ -173,12 +197,12 @@ export function flowScope(method: string, path: string): ScopeRule {
     }
     return { kind: 'off_surface' }
   }
-  if (method === 'POST') {
+  if (m === 'POST') {
     if (is('') || is('/validate') || is(`/${FLOW_ID}/versions`)) return { kind: 'scope', scope: 'board:write' }
     if (is(`/${FLOW_ID}/test`) || is(`/${FLOW_ID}/runs`)) return { kind: 'scope', scope: 'board:start' }
   }
   // obj 900868: Notes + Tools on a workflow describe it; same scope as drafting.
-  if (method === 'PATCH' && is(`/${FLOW_ID}`)) return { kind: 'scope', scope: 'board:write' }
+  if (m === 'PATCH' && is(`/${FLOW_ID}`)) return { kind: 'scope', scope: 'board:write' }
   // POST /api/flows/:id/publish lands here on purpose.
   return { kind: 'off_surface' }
 }
@@ -223,7 +247,7 @@ function enforceWorkspaces(
   existing: { workspace: string } | undefined,
 ): boolean {
   const m = req.method.toUpperCase()
-  const p = req.path.length > 1 && req.path.endsWith('/') ? req.path.slice(0, -1) : req.path
+  const p = normalizeGuardPath(req.path)
   const q = req.query as Record<string, unknown>
 
   // Files API (obj 718417): an agent key reads workspace files only. Without
@@ -327,7 +351,7 @@ function attachAudit(
 ): void {
   const m = req.method.toUpperCase()
   if (m === 'GET') return
-  const p = req.path.length > 1 && req.path.endsWith('/') ? req.path.slice(0, -1) : req.path
+  const p = normalizeGuardPath(req.path)
   if (p === '/api/objectives/search/ai') return
   const isCreate = m === 'POST' && p === '/api/objectives'
   if (!isCreate && !existing) return
@@ -398,7 +422,7 @@ export function agentKeyGuard(req: AuthRequest, res: Response, next: NextFunctio
     return
   }
 
-  const id = OBJ_ID.exec(req.path)
+  const id = OBJ_ID.exec(normalizeGuardPath(req.path))
   const existing = id
     ? (getDb()
         .prepare('SELECT id, workspace, status, title FROM objectives WHERE id = ?')

@@ -2,6 +2,7 @@
  * Transcript JSONL helpers — extracted from session-manager.ts (behavior frozen).
  */
 import fs from 'fs'
+import { parseAgyResult } from './antigravity-engine.js'
 
 /**
  * Session-state detection (getSessionState / jsonlHasResult) only cares about
@@ -37,6 +38,8 @@ export function readJsonlTail(jsonlPath: string, tailBytes = 1_000_000): string 
  * Claude: each process spawn appends a `system/init` event carrying
  * `session_id`. Codex: each spawn emits a `thread.started` event carrying
  * `thread_id` (the handle for `codex exec resume`). In both cases the LAST
+ * one wins. Antigravity (obj 901948): agy's terminal `{"event":"result"}` line
+ * carries `conversation_id` (the handle for `agy --conversation`). The LAST
  * one wins — follow-up respawns append to the same file and resume keeps the
  * same id across turns, so the latest event is always the resumable session.
  */
@@ -47,13 +50,16 @@ export function extractClaudeSessionId(jsonlPath: string): string | null {
     for (const line of content.split('\n')) {
       const trimmed = line.trim()
       if (!trimmed) continue
-      if (!trimmed.includes('"init"') && !trimmed.includes('thread.started')) continue
+      if (!trimmed.includes('"init"') && !trimmed.includes('thread.started') && !trimmed.includes('"conversation_id"')) continue
       try {
         const event = JSON.parse(trimmed)
         if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string' && event.session_id) {
           found = event.session_id
         } else if (event.type === 'thread.started' && typeof event.thread_id === 'string' && event.thread_id) {
           found = event.thread_id
+        } else {
+          const agy = parseAgyResult(event)
+          if (agy?.conversation_id) found = agy.conversation_id
         }
       } catch {}
     }

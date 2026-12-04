@@ -52,8 +52,8 @@ import { invalidateSessionLivenessCache, spawnInTmux } from './session-tmux.js'
 import { overloadRetryPending } from './session-death.js'
 import { extractClaudeSessionId } from './session-jsonl.js'
 import { getModelEngine } from './model-registry.js'
+import { SEAT_KIND_NAME, seatKind } from './seat-pool.js'
 import { buildSpawnEnv } from './session-spawn-env.js'
-import { seatKind } from './seat-pool.js'
 import { recordSessionSeat, seatSignIn } from './seat-assign.js'
 import { buildPlannerPrompt } from './session-planner-prompt.js'
 import {
@@ -393,7 +393,7 @@ function sendFollowUpInner(
     const choice = chooseFollowUpAccount(accountId, undefined, engine)
     if (!choice.account) {
       if (engine !== 'claude' && seatCount(engine) === 0) {
-        throw new Error(`No ${engine === 'codex' ? 'Codex' : 'Grok'} seat is connected. Add one in Settings → Seats.`)
+        throw new Error(`No ${SEAT_KIND_NAME[engine]} seat is connected. Add one in Settings → Seats.`)
       }
       console.log(`[session-manager] No healthy ${engine} seat for follow-up ${sessionId} (original ${accountId || 'none'}), enqueueing`)
       enqueueSession(objective.id)

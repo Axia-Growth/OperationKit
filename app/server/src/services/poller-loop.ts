@@ -37,6 +37,7 @@ import {
   recordOutcomeRunRow,
   isOracleGateActiveForObjective,
   evaluateOracleGate,
+  recordGateHold,
   type FloorRunResult,
 } from './deterministic-floor.js'
 import { heartbeatBranchLease, releaseBranchLease } from './branch-lease.js'
@@ -69,6 +70,7 @@ import { queueExtraction } from './session-intel-pipeline.js'
 import { hasArenaCohort } from './arena-lifecycle.js'
 import { broadcast } from '../ws/index.js'
 import { mustRouteToHumanReview } from '../lib/human-tracked.js'
+import { isCodeHealthCard } from './code-health.js'
 import { isRedLaneText, GREEN_LANE_FINDINGS, type MergeLane } from './merge-lane.js'
 import { isBackendOnlyChange } from './design-context.js'
 import { resolveFilesTouched } from './files-touched.js'
@@ -1139,6 +1141,8 @@ export async function pollActiveSessions(): Promise<void> {
       // Green lane skips the tmux reviewer (CI is the gate). Yellow/Red keep
       // the existing table in resolveWorkerEndStatus.
       let resolvedStatus: ObjectiveStatus = newStatus
+      // Audit N12: set when a floor / oracle / outcome gate could not run and HELD the card.
+      let gateHeld = false
       let mergeLane: MergeLane | undefined
       if (newStatus === 'review' && objective.status === 'working') {
         let filesKnown = false
@@ -1164,6 +1168,8 @@ export async function pollActiveSessions(): Promise<void> {
           // nothing) must not auto-complete to `done`. `decision` is the
           // no-op classifier already computed above for this same session.
           producedNothing: decisionProducedNothing,
+          // obj 901770 — a code-health run's PR always gets the AI reviewer.
+          alwaysReviewPr: isCodeHealthCard(objective),
         })
         mergeLane = route.lane
         resolvedStatus = route.status
@@ -1286,13 +1292,15 @@ export async function pollActiveSessions(): Promise<void> {
       if (objective.status === 'working' && newStatus === 'review' && isFloorActiveForProject(db, objective.project)) {
         let floorCfg: ReturnType<typeof getFloorConfig> = null
         let cfgError = false
+        let floorHoldDetail: string | null = null
         try {
           floorCfg = getFloorConfig(db, objective.project)
         } catch (err) {
-          // Malformed config row = INFRA failure → fail-safe-OPEN (log + skip).
+          // Malformed/unreadable config = INFRA failure → HOLD the card (audit N12, fail-closed).
           cfgError = true
-          console.error(`[state-poller][floor] config parse error for obj ${objective.id} (${objective.project}) — FAILING OPEN:`, err)
-          logFloorMilestone(db, objective, 'floor_open', `config parse error; gate skipped (fail-open): ${String(err)}`)
+          floorHoldDetail = `floor config could not be parsed: ${String(err)}`
+          console.error(`[state-poller][floor] config error for obj ${objective.id} (${objective.project}) — HOLDING for a person:`, err)
+          logFloorMilestone(db, objective, 'floor_held', `${floorHoldDetail}; card held (fail-closed)`)
         }
 
         // resolveWorkdir fails closed for an unresolvable project-linked objective
@@ -1305,8 +1313,9 @@ export async function pollActiveSessions(): Promise<void> {
           try {
             floorCwd = resolveFloorCwd(objective, () => resolveWorkdir(objective))
           } catch (err) {
-            console.warn(`[state-poller][floor] resolveWorkdir failed for obj ${objective.id} — skipping floor (fail-open): ${err instanceof Error ? err.message : err}`)
-            logFloorMilestone(db, objective, 'floor_open', `resolveWorkdir threw; gate skipped (fail-open): ${String(err)}`)
+            floorHoldDetail = `working directory could not be resolved: ${String(err)}`
+            console.warn(`[state-poller][floor] resolveWorkdir failed for obj ${objective.id} — HOLDING for a person: ${err instanceof Error ? err.message : err}`)
+            logFloorMilestone(db, objective, 'floor_held', `${floorHoldDetail}; card held (fail-closed)`)
           }
         }
         if (!cfgError && floorCfg && floorCwd !== null) {
@@ -1367,10 +1376,10 @@ export async function pollActiveSessions(): Promise<void> {
             broadcast({ type: 'objective_updated', payload: updated })
             continue // gate applied — never reach the reviewer/advance path
           } else if (run.outcome === 'open') {
-            // ── FAIL-SAFE-OPEN: infra error/timeout → log loudly, skip the gate. ──
-            console.error(`[state-poller][floor] FAIL-OPEN on obj ${objective.id}: ${run.openReason} — proceeding as today.`)
-            logFloorMilestone(db, objective, 'floor_open', `gate skipped (fail-open): ${run.openReason}`)
-            // fall through to the normal advance path
+            // ── FAIL-CLOSED (audit N12): infra error/timeout → hold for a person. ──
+            floorHoldDetail = `floor checks could not run: ${run.openReason ?? 'unknown error'}`
+            console.error(`[state-poller][floor] HOLD on obj ${objective.id}: ${run.openReason} — not advancing to ${resolvedStatus}.`)
+            logFloorMilestone(db, objective, 'floor_held', `${floorHoldDetail}; card held (fail-closed)`)
           } else {
             // ── GREEN FLOOR → proceed; the floor verified the build. ──
             logFloorMilestone(db, objective, 'floor_pass', `all ${floorCfg.commands.length} check(s) green; advancing to ${resolvedStatus}`)
@@ -1387,10 +1396,16 @@ export async function pollActiveSessions(): Promise<void> {
           objective,
           'floor_transition',
           `working→${resolvedStatus} floor-gated=${wasGated}` +
-            (wasGated
+            (floorHoldDetail
+              ? ' (HELD — the floor could not run; card parked in review)'
+              : wasGated
               ? ''
               : ` (noop/bypass — ${objective.completion_goal ? 'completion_goal attached as justification' : 'NO completion_goal justification'})`),
         )
+        if (floorHoldDetail) {
+          resolvedStatus = holdForGate(db, objective, 'Deterministic floor', floorHoldDetail)
+          gateHeld = true
+        }
       }
 
       // ── Oracle hard merge gate (obj 700316, Stage-C enforcement) ───────────
@@ -1455,6 +1470,10 @@ export async function pollActiveSessions(): Promise<void> {
           broadcast({ type: 'objective_updated', payload: updated })
           continue // oracle gate applied — never reach the reviewer/advance path
         }
+        if (oracleDecision.action === 'hold') {
+          resolvedStatus = holdForGate(db, objective, 'Regression oracle', oracleDecision.detail)
+          gateHeld = true
+        }
       }
 
       // ── Outcome verification (obj 700028): generalized state-delta floor for ──
@@ -1514,6 +1533,10 @@ export async function pollActiveSessions(): Promise<void> {
           const updated = db.prepare('SELECT * FROM objectives WHERE id = ?').get(objective.id) as Objective
           broadcast({ type: 'objective_updated', payload: updated })
           continue // outcome gate applied — never reach the reviewer/advance path
+        }
+        if (outcomeDecision.action === 'hold') {
+          resolvedStatus = holdForGate(db, objective, 'Outcome verification', outcomeDecision.detail)
+          gateHeld = true
         }
       }
 
@@ -1610,7 +1633,8 @@ export async function pollActiveSessions(): Promise<void> {
       // Green lane skipped the tmux reviewer. If this card opened a PR, post
       // harness/test-agent so branch protection is not starved. Never auto-merge
       // and never auto-done — a human or the Agent API closes the card.
-      if (!ciGateBlocked && mergeLane === 'green') {
+      // A held card (gate could not run) never gets a success status on its PR.
+      if (!ciGateBlocked && !gateHeld && mergeLane === 'green') {
         if (updated.create_pr || updated.pr_number) {
           postHarnessStatus(updated, 'success', GREEN_LANE_FINDINGS)
         }
@@ -1898,4 +1922,17 @@ export async function handleDeadSessionOutcome(objective: Objective): Promise<bo
     console.error(`[state-poller] truthful-outcome check failed for obj ${objective.id}:`, err)
     return false
   }
+}
+
+
+/**
+ * Audit N12: a floor / oracle / outcome gate that could not reach a verdict
+ * HOLDS the card. Records verdict `blocked` + the hold note and returns
+ * `review`, which the caller assigns to `resolvedStatus` so the card never
+ * reaches the LLM reviewer or `done` on an unknown gate.
+ */
+function holdForGate(db: Parameters<typeof recordGateHold>[0], objective: Objective, gate: string, detail: string): ObjectiveStatus {
+  recordGateHold(db, objective.id, gate, detail)
+  console.error(`[state-poller][gate] ${gate} could not run for obj ${objective.id} — held in review: ${detail}`)
+  return 'review'
 }

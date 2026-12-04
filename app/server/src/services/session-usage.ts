@@ -16,6 +16,7 @@ import { getDb } from '../db/index.js'
 import { TRANSCRIPT_DIR } from '../config.js'
 import { ResultCostTracker } from './result-cost.js'
 import { UnresultedUsageTracker } from './unresulted-usage.js'
+import { parseAgyResult } from './antigravity-engine.js'
 
 /**
  * Sum token count and cost across every `result` event in a jsonl file.
@@ -56,6 +57,11 @@ export function sumResultEventsFromContent(content: string): { tokens: number; c
         // cached_input_tokens / reasoning_output_tokens are subsets of
         // input/output — don't double-count. Cost stays 0 (ChatGPT subscription).
         tokens += (event.usage.input_tokens || 0) + (event.usage.output_tokens || 0)
+      } else if (event.event === 'result') {
+        // Antigravity engine (obj 901948): one `{"event":"result"}` per agy run.
+        // Cost stays 0 (flat-rate Google AI subscription, like Codex / Grok).
+        const agy = parseAgyResult(event)
+        if (agy) tokens += agy.input_tokens + agy.output_tokens
       }
     } catch {}
   }

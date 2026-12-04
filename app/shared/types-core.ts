@@ -35,7 +35,7 @@ export type ObjectiveType = 'project' | 'bug' | 'task'
  *  - 'job_reply' — spawned from a job's in-thread "create an objective" reply.
  *  - 'workflow'  — the home card of a workflow (obj 900640, docs/design/WORKFLOWS.md §7.2).
  */
-export type ObjectiveOrigin = 'manual' | 'strategy' | 'routine' | 'job_reply' | 'agent_api' | 'agent_chat' | 'workflow'
+export type ObjectiveOrigin = 'manual' | 'strategy' | 'routine' | 'job_reply' | 'agent_api' | 'agent_chat' | 'workflow' | 'production-issue'
 /**
  * Disposition of a job (routine-spawned objective) once its run is done.
  * - `complete`     — clean run, nothing for Operator to do. Default.
@@ -145,7 +145,8 @@ export type EffortLevel = 'normal' | 'high' | 'ultracode'
 // MODEL_LABELS below are kept only as static display fallbacks; the registry —
 // surfaced via GET /api/models — is the runtime source of truth.
 export type ModelChoice = string
-export type ModelEngine = 'claude' | 'codex' | 'grok'
+/** 'antigravity' = Google's agy CLI on a Google AI Ultra / Pro subscription seat (Gemini 4 Neon, obj 901948). */
+export type ModelEngine = 'claude' | 'codex' | 'grok' | 'antigravity'
 
 /** A model as configured in the registry. Drives the objective dropdown and the
  *  default/planner selection. */
@@ -550,6 +551,13 @@ export interface Objective {
   /** The PR head commit the AI reviewer read (obj 901455). NULL for a review
    *  from before the column, or when GitHub could not be read. */
   ai_review_head_sha?: string | null
+  /** The model the reviewer session actually ran on (obj 901966, public issue
+   *  #163), recorded at spawn time. NULL for a review from before the column. */
+  ai_review_reviewer_model?: string | null
+  /** The worker model the review graded (obj 901966) — objective.model, or
+   *  ran_model's first entry when the worker had already run by spawn time.
+   *  NULL for a review from before the column. */
+  ai_review_worker_model?: string | null
   /** WHY a `blocked` ai_review_verdict happened (obj 719328). Currently only
    *  `'preview-infra'` is populated — the reviewer's findings began with the P1
    *  marker `PREVIEW-INFRA-UNREACHABLE:`, meaning the preview HOST was down, not the

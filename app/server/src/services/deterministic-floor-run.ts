@@ -194,7 +194,7 @@ export function isFloorActiveForProject(
 /**
  * Resolve the per-project floor config. Returns null when the project is not
  * opted in (missing row, disabled, or no commands) — that is a NO-OP, NOT a fail.
- * THROWS on a malformed config row so the caller can fail-safe-OPEN (log + skip).
+ * THROWS on a malformed or unreadable config row so the gate holds the card (fail-closed).
  */
 export function getFloorConfig(db: Database, project: string | null): FloorConfig | null {
   if (!project) return null
@@ -204,12 +204,14 @@ export function getFloorConfig(db: Database, project: string | null): FloorConfi
       .prepare('SELECT value FROM settings WHERE key = ?')
       .get(`floor_config:${project}`) as { value?: string } | undefined
     raw = row?.value
-  } catch {
-    return null // settings table unreadable → treat as not opted in
+  } catch (err) {
+    // Audit N12: callers only ask once the floor is active for this project, so an
+    // unreadable settings table is an INFRA error, not "not opted in". Throw → hold.
+    throw new Error(`floor config unreadable: ${err instanceof Error ? err.message : String(err)}`)
   }
   if (!raw) return null
   // A parse error here is an INFRA problem, not "not opted in" — let it throw so
-  // the poller fails open loudly rather than silently skipping a configured gate.
+  // the gate holds the card (fail-closed) rather than silently skipping it.
   const parsed = JSON.parse(raw) as Partial<FloorConfig>
   if (!parsed || parsed.enabled !== true) return null
   const commands = Array.isArray(parsed.commands)

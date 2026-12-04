@@ -9,7 +9,7 @@
  * credentials additionally get the secrets store's own audit rows.
  */
 import { Router } from 'express'
-import { execSync, spawnSync } from 'child_process'
+import { spawnSync } from 'child_process'
 import fs from 'fs'
 import type { AuthRequest } from '../middleware/auth.js'
 import { getDb } from '../db/index.js'
@@ -40,9 +40,11 @@ import { deleteSeatCredential, findSeatWithCredential, maskSeat, storeSeatCreden
 import { createOnce, parseIdempotencyKey } from '../services/seat-idempotency.js'
 import { getWorkspaceFailover, setWorkspaceFailover } from '../services/seat-assign.js'
 import { computeSeatUsage, RATE_LIMIT_HISTORY_SCAN, type ProvisioningHint, type SeatUsageView } from '../services/seat-usage.js'
-import { normalizeOrder, parseCardFailover, SEAT_KINDS, type SeatKind } from '../services/seat-pool.js'
+import { normalizeOrder, parseCardFailover, parseSeatKind, SEAT_KINDS, type SeatKind } from '../services/seat-pool.js'
 import { ensureGrokCliExecutable } from '../services/session-spawn-command.js'
 import { extractGrokDeviceAuth, grokLoginSucceeded } from '../services/grok-device-auth.js'
+import { antigravityLoginCommand, cleanAuthorizationCode, parseAgyLoginScreen, shellSafePath } from '../services/antigravity-engine.js'
+import { refreshAntigravityModels, type AntigravityModelsReport } from '../services/antigravity-models.js'
 import {
   SEAT_ROTATION_DEFAULT,
   SEAT_ROTATION_ENV,
@@ -108,7 +110,7 @@ function summaryOf(id: string): SeatSummary | null {
 }
 
 function parseKind(v: unknown): SeatKind | null {
-  return v === 'claude' || v === 'codex' || v === 'grok' ? v : null
+  return parseSeatKind(v)
 }
 
 function parseExpiry(v: unknown): string | null | undefined {
@@ -165,7 +167,7 @@ router.post('/seats', async (req: AuthRequest, res) => {
 
 function addSeat(req: AuthRequest): SeatWrite {
   const kind = parseKind(req.body?.kind)
-  if (!kind) return { status: 400, body: { error: 'kind must be claude, codex or grok' } }
+  if (!kind) return { status: 400, body: { error: 'kind must be claude, codex, grok or antigravity' } }
   const credential = credentialFrom(req.body)
   if (kind === 'claude' && !credential) {
     return { status: 400, body: { error: 'paste the setup token for a Claude seat (from `claude setup-token`)' } }
@@ -351,10 +353,15 @@ router.post('/seats/:id/rotate', (req: AuthRequest, res) => {
 /** Test now: one tiny subscription turn (Claude) or a login-file check (Codex / Grok). */
 router.post('/seats/:id/test', async (req: AuthRequest, res) => {
   const id = req.params.id as string
-  if (!seatOr404(id, res)) return
+  const seat = seatOr404(id, res)
+  if (!seat) return
   const outcome = await checkSlot(id)
-  auditSeat(req.user?.id, 'test', id, `outcome=${outcome}`)
-  res.json({ ok: true, outcome, seat: summaryOf(id) })
+  // obj 901948: a signed-in Google seat re-reads which Gemini models it offers.
+  const models = (seat.kind || 'claude') === 'antigravity' && (outcome === 'healthy' || outcome === 'unparked')
+    ? refreshAntigravityModels(seat.homeDir)
+    : undefined
+  auditSeat(req.user?.id, 'test', id, `outcome=${outcome}${models ? ` ${modelsAuditDetail(models)}` : ''}`)
+  res.json({ ok: true, outcome, seat: summaryOf(id), ...(models ? { models: modelsView(models) } : {}) })
 })
 
 /**
@@ -412,15 +419,34 @@ router.delete('/seats/:id', (req: AuthRequest, res) => {
 
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms))
 
-function capturePane(tmuxName: string): string {
-  try {
-    return execSync(`tmux capture-pane -p -J -t ${tmuxName} 2>/dev/null || true`, { encoding: 'utf-8', timeout: 5000 })
-  } catch {
-    return ''
-  }
+// Every tmux call below takes an argument array (no shell), so a seat id can never
+// become shell syntax (CodeQL js/command-line-injection, obj 902001). The id is also
+// held to a plain shape so it cannot carry a tmux target separator (`:` / `.`).
+const SEAT_LOGIN_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+export function seatLoginTmuxName(id: string): string | null {
+  return SEAT_LOGIN_ID.test(id) ? `seat-login-${id}` : null
 }
 
-export function deviceLoginCommand(kind: 'codex' | 'grok', homeDir: string): string {
+export function capturePane(tmuxName: string): string {
+  const r = spawnSync('tmux', ['capture-pane', '-p', '-J', '-t', tmuxName], { encoding: 'utf-8', timeout: 5000 })
+  if (r.error || r.status !== 0) return ''
+  return r.stdout || ''
+}
+
+function killLoginSession(tmuxName: string): void {
+  spawnSync('tmux', ['kill-session', '-t', tmuxName], { timeout: 5000, stdio: 'ignore' })
+}
+
+/** The tmux name for a seat's login, or null after answering 400 for an id tmux cannot take safely. */
+function loginTmuxOr400(id: string, res: import('express').Response): string | null {
+  const name = seatLoginTmuxName(id)
+  if (!name) res.status(400).json({ error: 'seat id is not usable for a sign-in', code: 'bad_seat_id' })
+  return name
+}
+
+export function deviceLoginCommand(kind: 'codex' | 'grok' | 'antigravity', homeDir: string): string {
+  if (kind === 'antigravity') return antigravityLoginCommand(homeDir)
   if (kind === 'grok') {
     // Global grok flags MUST precede `login`.
     return `runuser -u ccuser -- env -u XAI_API_KEY -u GROK_CODE_XAI_API_KEY HOME=${homeDir} PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color grok --no-auto-update --no-alt-screen login --device-auth`
@@ -432,6 +458,8 @@ router.post('/seats/:id/login/start', async (req: AuthRequest, res) => {
   const id = req.params.id as string
   const seat = seatOr404(id, res)
   if (!seat) return
+  const tmuxName = loginTmuxOr400(id, res)
+  if (!tmuxName) return
   const kind = seat.kind || 'claude'
   if (kind === 'claude') {
     res.status(400).json({ error: 'Claude seats sign in with /seats/claude-oauth/start or a pasted setup token' })
@@ -445,13 +473,18 @@ router.post('/seats/:id/login/start', async (req: AuthRequest, res) => {
     fs.mkdirSync(seat.homeDir, { recursive: true })
     fs.chmodSync(seat.homeDir, 0o777)
   } catch { /* runuser fails loudly if unwritable */ }
+  if (kind === 'antigravity') {
+    await startAntigravityLogin(req, res, id, tmuxName, seat.homeDir)
+    return
+  }
   if (kind === 'grok') ensureGrokCliExecutable()
-  const tmuxName = `seat-login-${id}`
-  try {
-    execSync(`tmux kill-session -t ${tmuxName} 2>/dev/null || true`, { timeout: 5000 })
-    execSync(`tmux new-session -d -s ${tmuxName} "${deviceLoginCommand(kind, seat.homeDir)}"`, { timeout: 10000 })
-  } catch (err) {
-    res.status(500).json({ error: `Failed to start the ${kind} login: ${err instanceof Error ? err.message : String(err)}` })
+  killLoginSession(tmuxName)
+  // tmux runs the one command argument through its shell, as before; the seat id
+  // only reaches tmux as the -s argument, never inside a shell string.
+  const started = spawnSync('tmux', ['new-session', '-d', '-s', tmuxName, deviceLoginCommand(kind, seat.homeDir)], { timeout: 10000, encoding: 'utf-8' })
+  if (started.error || started.status !== 0) {
+    const why = started.error ? started.error.message : (started.stderr || '').trim() || `tmux exited ${started.status}`
+    res.status(500).json({ error: `Failed to start the ${kind} login: ${why}` })
     return
   }
   auditSeat(req.user?.id, 'login_start', id, `kind=${kind}`)
@@ -475,12 +508,14 @@ router.post('/seats/:id/login/status', async (req: AuthRequest, res) => {
   const id = req.params.id as string
   const seat = seatOr404(id, res)
   if (!seat) return
-  const tmuxName = `seat-login-${id}`
+  const tmuxName = loginTmuxOr400(id, res)
+  if (!tmuxName) return
   const done = () => {
     clearAuthFailure(id)
-    try { execSync(`tmux kill-session -t ${tmuxName} 2>/dev/null || true`, { timeout: 5000 }) } catch { /* noop */ }
-    auditSeat(req.user?.id, 'login_done', id)
-    res.json({ ok: true, success: true, seat: summaryOf(id) })
+    killLoginSession(tmuxName)
+    const models = (seat.kind || 'claude') === 'antigravity' ? refreshAntigravityModels(seat.homeDir) : undefined
+    auditSeat(req.user?.id, 'login_done', id, models ? modelsAuditDetail(models) : undefined)
+    res.json({ ok: true, success: true, seat: summaryOf(id), ...(models ? { models: modelsView(models) } : {}) })
   }
   if (seatCredentialUsable(seat, false)) return done()
   const pane = capturePane(tmuxName)
@@ -492,6 +527,107 @@ router.post('/seats/:id/login/status', async (req: AuthRequest, res) => {
   }
   const parsed = extractGrokDeviceAuth(pane)
   res.json({ ok: true, pending: true, ...(parsed || {}) })
+})
+
+// ── Google AI subscription sign-in (Antigravity, obj 901948) ────────────────
+// agy's own sign-in, run in the seat's HOME as ccuser: pick "Google OAuth", show
+// the owner the accounts.google.com link, and take back the code Google shows
+// after they sign in with the AI Ultra account — the same paste-the-code shape
+// as the Claude sign-in. Nothing is copied from another machine; the code is
+// typed into agy (tmux send-keys, literal), never stored, logged or audited.
+
+const TMUX_SIZE = ['-x', '400', '-y', '80']
+
+function modelsView(r: AntigravityModelsReport) {
+  return { listed: r.listed, added: r.added, disabled: r.disabled, ...(r.error ? { error: r.error } : {}) }
+}
+
+function modelsAuditDetail(r: AntigravityModelsReport): string {
+  return `kind=antigravity models_listed=${r.listed.length} added=${r.added.length} disabled=${r.disabled.length}${r.error ? ' models_error=1' : ''}`
+}
+
+async function startAntigravityLogin(req: AuthRequest, res: import('express').Response, id: string, tmuxName: string, homeDir: string): Promise<void> {
+  if (!shellSafePath(homeDir)) {
+    res.status(500).json({ error: 'seat home path is not shell-safe' })
+    return
+  }
+  killLoginSession(tmuxName)
+  const started = spawnSync('tmux', ['new-session', '-d', '-s', tmuxName, ...TMUX_SIZE, antigravityLoginCommand(homeDir)], { timeout: 10000, encoding: 'utf-8' })
+  if (started.status !== 0) {
+    res.status(500).json({ error: `Failed to start the Antigravity sign-in: ${(started.stderr || '').trim() || 'tmux error'}` })
+    return
+  }
+  auditSeat(req.user?.id, 'login_start', id, 'kind=antigravity')
+  let pickedGoogle = false
+  for (let i = 0; i < 25; i++) {
+    await sleep(1000)
+    const pane = capturePane(tmuxName)
+    if (/permission denied|command not found|No such file or directory|exec format error/i.test(pane)) {
+      res.json({ ok: false, error: 'The Antigravity CLI (agy) could not start. It is installed by the image rebuild that ships with this change.' })
+      return
+    }
+    const screen = parseAgyLoginScreen(pane)
+    if (screen.state === 'url') {
+      res.json({ ok: true, flow: 'code', url: screen.url })
+      return
+    }
+    if (screen.state === 'error') {
+      res.json({ ok: false, error: `Google sign-in failed: ${screen.message}` })
+      return
+    }
+    if (screen.state === 'menu' && !pickedGoogle) {
+      // "> 1. Google OAuth" is the highlighted first option: Enter picks it.
+      // Never option 2 (a Google Cloud project = pay-as-you-go billing).
+      spawnSync('tmux', ['send-keys', '-t', tmuxName, 'Enter'], { timeout: 5000, stdio: 'ignore' })
+      pickedGoogle = true
+    }
+  }
+  res.json({ ok: false, error: 'Timed out waiting for the Google sign-in link. Try again.' })
+}
+
+/**
+ * The code Google shows after the owner signs in. Typed into the waiting agy
+ * sign-in; success = agy wrote its token file into the seat's ~/.gemini.
+ */
+router.post('/seats/:id/login/code', async (req: AuthRequest, res) => {
+  const id = req.params.id as string
+  const seat = seatOr404(id, res)
+  if (!seat) return
+  if ((seat.kind || 'claude') !== 'antigravity') {
+    res.status(400).json({ error: 'Only Google AI (Antigravity) seats take a pasted sign-in code here', code: 'not_antigravity' })
+    return
+  }
+  const code = cleanAuthorizationCode(req.body?.code)
+  if (!code) {
+    res.status(400).json({ error: 'Paste the code Google showed after you signed in (letters, digits and / _ . - only).', code: 'bad_code' })
+    return
+  }
+  const tmuxName = loginTmuxOr400(id, res)
+  if (!tmuxName) return
+  if (spawnSync('tmux', ['has-session', '-t', tmuxName], { timeout: 5000, stdio: 'ignore' }).status !== 0) {
+    res.status(409).json({ error: 'That sign-in is no longer waiting. Start the sign-in again.', code: 'login_not_running' })
+    return
+  }
+  spawnSync('tmux', ['send-keys', '-t', tmuxName, '-l', code], { timeout: 5000, stdio: 'ignore' })
+  spawnSync('tmux', ['send-keys', '-t', tmuxName, 'Enter'], { timeout: 5000, stdio: 'ignore' })
+  auditSeat(req.user?.id, 'login_code', id, 'kind=antigravity')
+  for (let i = 0; i < 30; i++) {
+    await sleep(500)
+    if (seatCredentialUsable(seat, false)) {
+      clearAuthFailure(id)
+      killLoginSession(tmuxName)
+      const models = refreshAntigravityModels(seat.homeDir)
+      auditSeat(req.user?.id, 'login_done', id, modelsAuditDetail(models))
+      res.json({ ok: true, success: true, seat: summaryOf(id), models: modelsView(models) })
+      return
+    }
+    const screen = parseAgyLoginScreen(capturePane(tmuxName))
+    if (screen.state === 'error') {
+      res.json({ ok: false, error: `Google did not accept that code: ${screen.message}. Start the sign-in again.` })
+      return
+    }
+  }
+  res.json({ ok: true, pending: true })
 })
 
 // ── Cross-engine failover (opt-in) ──────────────────────────────────────────

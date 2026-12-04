@@ -243,7 +243,7 @@ export function computeSeatUsage(args: {
   return { usage, provisioning: provisioningHint(seats.map(s => ({ kind: seatKind(s), enabled: s.enabled !== false, health: health.get(s.id)!, usage: usage.get(s.id)! }))) }
 }
 
-const KIND_NAME: Record<SeatKind, string> = { claude: 'Claude', codex: 'Codex', grok: 'Grok' }
+const KIND_NAME: Record<SeatKind, string> = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Google AI' }
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 function verdictOf(limited: number, idle: number): Exclude<ProvisioningVerdict, 'no_seats'> {

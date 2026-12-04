@@ -2,10 +2,14 @@
 
 Review and QA sessions drive a real Chromium through
 [Playwright MCP](https://github.com/microsoft/playwright-mcp) to look at pages —
-"open the preview and tell me whether the button renders". That browser runs
-**inside the app's own container**, next to the secrets store, the AI seat
-logins and the SQLite database. So the browser is a boundary: whatever a page
-can do to Chromium, it starts out being able to do to that container.
+"open the preview and tell me whether the button renders". That browser used to
+run **inside the app's own container**, next to the secrets store, the AI seat
+logins and the SQLite database, so whatever a page could do to Chromium it
+started out being able to do to that container. Since obj 901742 (public issue
+#154) it runs in **its own secret-free container** instead — see
+[Its own container](#its-own-container-obj-901742) — and the app image carries no
+browser at all. The sandbox and egress controls below are unchanged; they now
+fence a container that holds nothing of the app's.
 
 This page is what that boundary is, how to configure it, and how to move the
 browser forward when a Chromium advisory lands.
@@ -82,9 +86,57 @@ and is not, the server declines to register Playwright for the session at all
 rather than handing it an unrestricted browser.
 
 **Versions are pinned.** `@playwright/mcp@latest` used to be re-resolved at
-every single session spawn. Both versions now live in exactly two places —
-`app/server/src/lib/browser-pins.ts` and the `ARG` lines in `app/Dockerfile` —
-and `browser-pins.test.ts` fails CI if those two disagree.
+every single session spawn. The versions live in `app/server/src/lib/browser-pins.ts`
+and the `ARG` lines in `app/browser/Dockerfile` (the card-browser image) and
+`app/jail/Dockerfile` (the browser jail), and `browser-pins.test.ts` fails CI if
+they disagree — or if `app/Dockerfile` installs a browser again.
+
+## Its own container (obj 901742)
+
+Public issue #154 named the structural gap: sandboxed and egress-restricted, but
+still sharing the app container. Now:
+
+| | Before | Now |
+| --- | --- | --- |
+| Where Chromium runs | the app container (`command-center`) | `ok-card-browser`, built from `app/browser/Dockerfile` |
+| Its environment | the app's: secrets store, KEK, JWT secret, provider keys | the `CARD_BROWSER_*` policy and the install's domain, nothing else |
+| Its files | the app's data dir, homes, seat logins | no volumes; read-only root, tmpfs scratch |
+| Docker | the app's Docker API (via the sidecar) | none |
+| Networks | the app's | `ok-browser` (internal, shared with the app only) + `ok-browser-egress` (shared with nobody) |
+| Privileges | the session account | uid 10042, cap-drop ALL, no-new-privileges, the browser seccomp profile |
+
+**Same interface.** The app still talks to the browser through the Playwright
+MCP tools; only the transport changed. Reviewer and design-arena sessions get
+`{"mcpServers":{"playwright":{"type":"http","url":"http://card-browser:8931/mcp"}}}`
+instead of a stdio `npx @playwright/mcp` child (`CARD_BROWSER_SERVICE_URL`), and
+the chat bots' `browser_screenshot` tool calls the container's strict endpoint
+(`CARD_BROWSER_CHAT_SERVICE_URL`, `:8932`). Every MCP client gets an isolated
+in-memory browser context.
+
+**Same allowlist.** The container runs the same guard code
+(`services/browser-egress-proxy.ts`) and resolves the same policy from the same
+`BROWSER_*` settings, one guard per endpoint: the reviewer endpoint under the
+install policy, the chat endpoint under the strict chat policy (no loopback,
+private network or metadata, ever). One translation was needed: `localhost` in
+the reviewer's browser used to be the app container, so an allowed loopback
+destination is now forwarded to the app container by name
+(`CARD_BROWSER_LOOPBACK_UPSTREAM=command-center`). It arrives there as an
+ordinary network peer, never as an on-box caller, so the browser no longer gets
+the loopback trust the app gives `127.0.0.1`. A preview server it should reach
+must listen on the app container's network address (`0.0.0.0`), not only on
+`127.0.0.1`.
+
+**Fail closed.** The container's process (`services/card-browser-server.ts`)
+refuses to start when its environment has any secret-looking name (an
+`env_file` added by mistake would otherwise bring the app's keys back), when the
+egress guard is switched off (in this container it is the boundary, not an
+option), or when Chromium is missing; if a guard or an MCP server dies, the
+container restarts. In the app, with `CARD_BROWSER_SERVICE_URL` unset and no
+Chromium in the image, a session is given **no** browser rather than a broken one.
+
+**Worker browsers are unchanged.** A jailed worker's browser already runs in the
+card's own jail (`ok-jail-browser`, see below), with the card's own reach, not the
+app's.
 
 ## Every worker gets the browser (obj 901029, default-on since obj 901075)
 
@@ -407,14 +459,29 @@ sudo bash install/verify.sh --config client.conf
 
 Check 9 asserts, live and through the same proxy Chromium uses, that:
 
-* the OS sandbox is on
-* the browser's user is `ccuser`, not root
+* the browser runs in its own container (`ok-card-browser`) and the app
+  container carries no Chromium (obj 901742)
+* that container holds no secret names and no volumes
+* the OS sandbox is on (both MCP endpoints launch with `--sandbox`)
+* the browser's user is not root
 * the guard is listening
 * `http://169.254.169.254/` is refused (**403**)
 * an off-allowlist site is refused (**403**)
 * an **allowed** origin still loads (**200**) — the other direction matters just
   as much; a policy that breaks preview review has not secured anything
 * Playwright is pinned to a version, not `latest`
+
+In CI, the **Card Browser Container Proof** workflow
+(`scripts/card-browser-container-proof.sh`) starts the real `card-browser`
+service from `install/docker-compose.yml` with the app's secrets set to canary
+values, drives it over MCP from the app's network, and proves: no secret name or
+canary value in the container's config or any live process, no mounts, only its
+two networks, non-root / read-only / no capabilities, a refusal to start with a
+secret in its env; off-allowlist sites, an off-allowlist redirect hop, metadata,
+private addresses and (on the chat endpoint) localhost refused while the
+allowlisted domain and the app still load; renderers in their own namespaces;
+and that the built app image carries no Chromium, Playwright or Chromium
+libraries.
 
 The same rules are unit-tested, with real sockets, in
 `app/server/src/services/browser-egress-proxy.test.ts`, and the policy itself in
@@ -424,7 +491,8 @@ Ad hoc, on a running install:
 
 ```sh
 docker exec command-center curl -s -H "X-Internal-Secret: $INTERNAL_API_SECRET" \
-  http://127.0.0.1:3002/api/internal/install/browser-status | jq
+  http://127.0.0.1:3002/api/internal/install/browser-status | jq   # mode: "container"
+docker logs ok-card-browser | grep '^\[card-browser\]'           # both endpoints, their guards and policy
 ```
 
 ## Updating the card browser
@@ -457,7 +525,8 @@ Pinning makes the update an explicit act. When a Chromium advisory lands:
    ```
    If no MCP release matches yet, stay on the previous Playwright pin.
 5. Bump the versions in **all three** places — CI fails the PR if you miss one:
-   * `app/Dockerfile` → `ARG PLAYWRIGHT_VERSION` / `ARG PLAYWRIGHT_MCP_VERSION`
+   * `app/browser/Dockerfile` → `ARG PLAYWRIGHT_VERSION` / `ARG PLAYWRIGHT_MCP_VERSION`
+     (the card-browser container; `app/Dockerfile` has no browser since obj 901742)
    * `app/jail/Dockerfile` → the same two `ARG`s (the browser jail image)
    * `app/server/src/lib/browser-pins.ts` → `PLAYWRIGHT_VERSION`,
      `PLAYWRIGHT_MCP_VERSION`, `CHROMIUM_VERSION`, `CHROMIUM_REVISION`
@@ -471,17 +540,26 @@ Pinning makes the update an explicit act. When a Chromium advisory lands:
 ## Residual risk (not hidden)
 
 * **Loopback is allowed by default for reviewer and arena browsers** (not for
-  worker browsers, which refuse it), because preview review needs it. A
-  compromised browser can therefore reach the app on `127.0.0.1:3002` — which
-  still has to get past the app's own auth, but is a bigger surface than the
-  public internet. An install that never previews locally should set
+  worker browsers, which refuse it), because preview review needs it. In the
+  card-browser container that means the app container's network address
+  (port 3002 included), reached as an ordinary peer that still has to pass the
+  app's own auth — no longer as an on-box `127.0.0.1` caller. An install that
+  never previews locally should set
   `BROWSER_ALLOW_LOOPBACK="off"`; the guard then forces loopback back through
   itself (`--proxy-bypass <-loopback>`) rather than letting Chromium's default
   bypass apply.
-* **The browser still shares the app's container.** The sandbox and the egress
-  guard are the controls; container separation is not. Moving the browser into
-  its own secret-free container is the structural fix and is a separate change —
-  it needs a `docker-compose.yml` mount change, which is a rebuild.
+* **The card-browser container has its own way out.** The guard decides what
+  Chromium reaches, but a process that fully escaped Chromium inside that
+  container could open sockets on `ok-browser-egress` without the guard. That
+  bridge is shared with no other container, and the container holds no secret,
+  no volume and no Docker API, but from it the host and the internet are as
+  reachable as from any container. Splitting the guard into a third container
+  (the browser on an internal network only) would close that, at the cost of
+  one more service.
+* **Anything that can call the MCP endpoint drives the browser.** Playwright MCP
+  has no client auth; only the app is on `ok-browser`, and Playwright MCP's own
+  `browser_run_code_unsafe` tool runs code in the container — which, by design,
+  holds nothing worth taking.
 * **Non-proxied protocols.** The guard covers http/https, which is what
   Playwright MCP navigates. WebRTC and raw DNS are not proxied by Chromium's
   `--proxy-server`.

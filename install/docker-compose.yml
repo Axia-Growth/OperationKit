@@ -27,6 +27,23 @@
 # localhost:3002 to command-center:3002 over it, so the ~60 prompt/script call
 # sites that say "curl localhost:3002" (AI review criteria, pr-created, ...)
 # reach the app. The app treats that subnet as on-box (INTERNAL_TRUSTED_PEER_CIDRS).
+#
+# Docker API (obj 901741, public issue #97): the app does NOT mount
+# /var/run/docker.sock — that socket is the same as host root. The docker-proxy
+# sidecar below owns it and serves a filtered Docker API on the private
+# `ok-docker-api` network, which only the app shares. The app's docker CLI points
+# at it with DOCKER_HOST. The rules (install/docker-proxy/policy.mjs): only the
+# endpoints the app uses; a create must be a jail (non-root, CapDrop ALL,
+# no-new-privileges, read-only root, binds only inside OK_STATE); no privileged,
+# CapAdd, host network/pid/ipc, devices; exec/rm/etc only on containers with
+# the ok.objective label. Every call is logged to $OK_DIR/logs/docker-proxy.
+#
+# Card browser (obj 901742, public issue #154): Chromium does NOT run in the app
+# container. The card-browser service below runs it from its own image
+# (app/browser/Dockerfile) with no secrets, no volumes and no Docker access. It
+# shares the internal `ok-browser` network with the app ONLY (Playwright MCP over
+# HTTP on 8931/8932) and reaches the internet through its own `ok-browser-egress`
+# network, behind the same egress guard and allowlist as before.
 # ==============================================================================
 name: operationkit
 
@@ -51,13 +68,20 @@ services:
     networks:
       - default
       - jails
+      # The filtered Docker API (see header). The sandboxes are not on it.
+      - docker-api
+      # The card browser's MCP endpoints (obj 901742). Only the app and the
+      # card-browser container are on it; no sandbox, no route out.
+      - browser
+    depends_on:
+      docker-proxy:
+        condition: service_healthy
     volumes:
       - ${OK_STATE:?run ./install.sh}/data:/app/data
       - ${OK_STATE}/home:${OK_APP_HOME:?run ./install.sh}
       - ${OK_STATE}/tmp:/tmp
-      # Needed ONLY to start the per-session sandbox containers. Sessions never
-      # see this socket: each sandbox mounts just its own work folder + home.
-      - /var/run/docker.sock:/var/run/docker.sock
+      # No /var/run/docker.sock here (obj 901741): the app reaches Docker only
+      # through the docker-proxy sidecar (DOCKER_HOST below).
       # D2 (obj 900540): the secrets-store key-encryption key, read-only, app only.
       # Root-owned mode 400 on the host (install/lib.sh kek_file_ensure). Session
       # sandboxes mount only their own work folder + home, so they never see it.
@@ -77,10 +101,25 @@ services:
       TEST_CRED_ENCRYPTION_KEY: ${TEST_CRED_ENCRYPTION_KEY:?missing — run ./install.sh}
       CORS_ORIGINS: https://${OK_DOMAIN}
       OK_BRAND_NAME: ${OK_BRAND_NAME:-OperationKit}
+      # Git identity for commits by sessions whose card owner has not connected
+      # GitHub (session-spawn-env.ts resolveFallbackGitIdentity). Empty = no
+      # fallback: such a commit fails with a "connect GitHub" message.
+      OK_FALLBACK_GIT_NAME: ${OK_FALLBACK_GIT_NAME:-}
+      OK_FALLBACK_GIT_EMAIL: ${OK_FALLBACK_GIT_EMAIL:-}
       # The operator's own background jobs; nothing to run on a client install.
       HOST_BOOT_DAEMONS_ENABLED: "false"
       # Image-based install: no live checkout, so the drift guard has nothing to watch.
       DRIFT_GUARD: "off"
+      # The filtered Docker API (obj 901741). The docker CLI in this container
+      # talks to the sidecar, never to the host socket.
+      DOCKER_HOST: tcp://docker-proxy:2375
+      # The preview-spool host kick needs a privileged container, which the
+      # sidecar refuses; client installs have no preview spool anyway.
+      PREVIEW_SPOOL_HOST_KICK: "0"
+      # Where the Operation Kit Dev host runner finds this install (must match
+      # what the sidecar pins; install.sh writes both from the same values).
+      CC_DEV_OPS_SRC_DIR: ${OK_REPO_DIR:-/opt/operationkit-src}
+      CC_DEV_OPS_CONFIG: ${OK_CONFIG_FILE:-/opt/operationkit-src/client.conf}
       # Per-session sandbox (app/server/src/services/session-jail.ts).
       SESSION_ISOLATION: ${OK_SESSION_ISOLATION:-docker}
       SESSION_JAIL_IMAGE: ok-jail:local
@@ -114,6 +153,11 @@ services:
       CARD_BROWSER_ALLOW_PRIVATE_NETWORK: ${OK_BROWSER_ALLOW_PRIVATE_NETWORK:-off}
       CARD_BROWSER_ALLOW_METADATA: "off"
       OK_DOMAIN: ${OK_DOMAIN:-localhost}
+      # The card browser runs in its own container (obj 901742): reviewer /
+      # design-arena sessions get its Playwright MCP over HTTP, and the chat
+      # screenshot tool its strict endpoint. The app image has no Chromium.
+      CARD_BROWSER_SERVICE_URL: http://card-browser:8931/mcp
+      CARD_BROWSER_CHAT_SERVICE_URL: http://card-browser:8932/mcp
       # Adding a teammate from Settings -> Users (obj 900023). The first three
       # are not secrets (account, app, and the addresses client.conf already
       # listed); OK_CF_ACCESS_API_TOKEN is, and is optional — without it the app
@@ -132,6 +176,121 @@ services:
       retries: 3
       start_period: 30s
 
+  # The Docker policy sidecar (obj 901741, public issue #97). The ONLY service
+  # that holds the host Docker socket. It runs install/docker-proxy/server.mjs
+  # (no dependencies) from the app image the installer already builds; the code
+  # is mounted read-only from this checkout, which the app container cannot see.
+  docker-proxy:
+    image: operationkit-app:local
+    container_name: ok-docker-proxy
+    entrypoint: ["node", "/opt/ok-docker-proxy/server.mjs"]
+    command: []
+    restart: unless-stopped
+    init: true
+    # root only to open the socket (root:docker 0660). Every capability is
+    # dropped except DAC_READ_SEARCH, which lets it resolve bind sources (realpath)
+    # inside OK_STATE folders owned by the app user. Nothing on disk is writable
+    # except the audit log folder.
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=16m
+    networks:
+      - docker-api
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./docker-proxy:/opt/ok-docker-proxy:ro
+      # The exact host runner script this checkout ships; the sidecar allows the
+      # Dev host runner only with these bytes (and only when HOST_RUNNER=on).
+      - ../app/server/src/services/dev-ops/host-runner.sh:/opt/ok-docker-proxy-host-runner.sh:ro
+      # The one seccomp profile a jail may ask for (the card-browser jail's).
+      - ../app/server/src/lib/jail-browser-seccomp.json:/opt/ok-docker-proxy-seccomp/jail-browser.json:ro
+      # Read-only, at the SAME path as on the host, so a bind source is resolved
+      # (symlinks followed) exactly where Docker will resolve it.
+      - ${OK_STATE}:${OK_STATE}:ro
+      - ${OK_DOCKER_PROXY_LOG_DIR:?run ./install.sh}:/var/log/ok-docker-proxy
+    environment:
+      DOCKER_PROXY_LISTEN: 0.0.0.0:2375
+      DOCKER_PROXY_UPSTREAM: /var/run/docker.sock
+      DOCKER_PROXY_AUDIT_LOG: /var/log/ok-docker-proxy/audit.jsonl
+      DOCKER_PROXY_BIND_ROOTS: ${OK_STATE}
+      DOCKER_PROXY_IMAGES: ok-jail:local,ok-jail-browser:local
+      DOCKER_PROXY_NETWORKS: ok-jails
+      DOCKER_PROXY_NAME_PREFIX: ok-jail-
+      DOCKER_PROXY_SECCOMP_PROFILES: /opt/ok-docker-proxy-seccomp/jail-browser.json
+      # Operation Kit Dev deploy / Cloudflare tools (privileged host runner).
+      # OFF unless client.conf says HOST_RUNNER="on".
+      DOCKER_PROXY_HOST_RUNNER: ${OK_DOCKER_PROXY_HOST_RUNNER:-off}
+      DOCKER_PROXY_HOST_RUNNER_IMAGE: operationkit-app:local
+      DOCKER_PROXY_HOST_RUNNER_SCRIPT: /opt/ok-docker-proxy-host-runner.sh
+      DOCKER_PROXY_HOST_RUNNER_SRC: ${OK_REPO_DIR:-/opt/operationkit-src}
+      DOCKER_PROXY_HOST_RUNNER_CONF: ${OK_CONFIG_FILE:-/opt/operationkit-src/client.conf}
+      DOCKER_PROXY_HOST_RUNNER_DATA: ${OK_STATE}/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:2375/_ping').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  # The card browser (obj 901742, public issue #154). Chromium + Playwright MCP
+  # in their OWN container, so a browser compromise inherits this container's
+  # reach, which holds nothing of the app's:
+  #   * environment: only the browser policy below. NO secret and NO connector
+  #     credential; the process refuses to start if a secret-looking name appears
+  #     (services/card-browser-server.ts secretLikeEnvNames).
+  #   * no volumes at all (no data dir, no KEK, no app home, no docker socket);
+  #     read-only root, tmpfs scratch, cap-drop ALL, no-new-privileges, the
+  #     browser seccomp profile (Chromium's user-namespace sandbox), non-root.
+  #   * networks: `browser` (internal, shared with the app only: the app calls
+  #     the MCP endpoints) and `browser-egress` (shared with nobody: the guard's
+  #     way out). Not on ok-jails, not on ok-docker-api.
+  # Egress: the same guard and allowlist as before (services/browser-egress-
+  # proxy.ts), running INSIDE this container. An allowed localhost destination
+  # is forwarded to the app container, where it arrives as an ordinary network
+  # peer, never as an on-box caller. install/verify.sh check 9 proves it on the
+  # install; scripts/card-browser-container-proof.sh proves it in CI.
+  card-browser:
+    build:
+      context: ../app
+      dockerfile: browser/Dockerfile
+    image: ok-card-browser:local
+    container_name: ok-card-browser
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m
+    shm_size: 1gb
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=../app/server/src/lib/jail-browser-seccomp.json
+    pids_limit: 1024
+    networks:
+      - browser
+      - browser-egress
+    environment:
+      TZ: ${OK_TIMEZONE:-UTC}
+      # The SAME policy inputs the app resolves (lib/browser-policy.ts), so the
+      # allowlist does not change with the move.
+      CARD_BROWSER_SANDBOX: ${OK_BROWSER_SANDBOX:-on}
+      CARD_BROWSER_EGRESS_GUARD: ${OK_BROWSER_EGRESS_GUARD:-on}
+      CARD_BROWSER_ALLOWED_ORIGINS: ${OK_BROWSER_ALLOWED_ORIGINS:-}
+      CARD_BROWSER_BLOCKED_ORIGINS: ${OK_BROWSER_BLOCKED_ORIGINS:-}
+      CARD_BROWSER_ALLOW_LOOPBACK: ${OK_BROWSER_ALLOW_LOOPBACK:-on}
+      CARD_BROWSER_ALLOW_PRIVATE_NETWORK: ${OK_BROWSER_ALLOW_PRIVATE_NETWORK:-off}
+      CARD_BROWSER_ALLOW_METADATA: "off"
+      OK_DOMAIN: ${OK_DOMAIN:-localhost}
+      CORS_ORIGINS: https://${OK_DOMAIN}
+      # "localhost" in the reviewer's browser = the app container, as before.
+      CARD_BROWSER_LOOPBACK_UPSTREAM: command-center
+      # The name the app reaches this container by (Playwright MCP host check).
+      CARD_BROWSER_SERVICE_HOST: card-browser
+
   cloudflared:
     image: cloudflare/cloudflared:latest
     restart: unless-stopped
@@ -144,6 +303,24 @@ services:
     profiles: ["tunnel"]
 
 networks:
+  # The filtered Docker API (obj 901741): the app and docker-proxy only. Internal:
+  # no route out, and no sandbox is ever attached to it.
+  docker-api:
+    name: ok-docker-api
+    driver: bridge
+    internal: true
+  # The card browser's MCP endpoints (obj 901742): the app and card-browser
+  # only. Internal: no route out from here.
+  browser:
+    name: ok-browser
+    driver: bridge
+    internal: true
+  # The card browser's ONLY way out (obj 901742): nothing else is attached, so
+  # from it the browser cannot reach the app, the sandboxes or the Docker API
+  # sidecar; the guard inside the container decides what it may reach outside.
+  browser-egress:
+    name: ok-browser-egress
+    driver: bridge
   # Shared ONLY by the app container and the per-session sandboxes (obj 900113).
   # Fixed name: the app passes it to `docker run --network` for each sandbox.
   # Fixed subnet: the app trusts exactly this range as on-box callers.

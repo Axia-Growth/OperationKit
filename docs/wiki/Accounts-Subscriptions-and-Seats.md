@@ -15,7 +15,7 @@ Each seat has:
 
 | Field | Meaning |
 |---|---|
-| kind | `claude`, `codex` or `grok`. Any number of seats per kind. |
+| kind | `claude`, `codex`, `grok` or `antigravity` (a Google AI Ultra / Pro subscription for Gemini 4 Neon). Any number of seats per kind. |
 | label | A display name you choose ("Seat 1"). |
 | priority | Lower is used first. |
 | enabled | A disabled seat is never picked. |
@@ -32,6 +32,8 @@ There are no built-in seats. A fresh install starts with an empty pool. An opera
 A pasted setup token goes straight into the secrets store (AES-256-GCM, every write and read audited). The seat record keeps only the name of that secret. The screen and the API show a masked summary only: the credential kind, at most its last 4 characters, the date it was added and its expiry. Seat credentials are never injected into other sessions' environments and never go through the secrets broker. Each one is handed only to the session assigned to that seat.
 
 Codex and Grok seats are connected with the official CLI's own device login: press **Add**, open the link shown, enter the code, and the login lands in that seat's own home directory.
+
+Google AI seats (Gemini 4 Neon, obj 901948) use `agy`'s own sign-in the other way round: open the Google link, sign in with the AI Ultra account, and paste the code Google shows back into the seat. Neon cards never fail over to another engine. Full page: [Gemini 4 Neon on a Google AI subscription](./Gemini-4-Neon-Google-AI-Seats).
 
 ### Adding a Claude seat (no terminal)
 

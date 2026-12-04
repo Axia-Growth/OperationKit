@@ -82,6 +82,7 @@ rollback_help() {
     2. old images:    sudo docker tag operationkit-app:pre-update-$TS operationkit-app:local
                       sudo docker tag ok-jail:pre-update-$TS ok-jail:local
                       sudo docker tag ok-jail-browser:pre-update-$TS ok-jail-browser:local   # if it existed
+                      sudo docker tag ok-card-browser:pre-update-$TS ok-card-browser:local   # if it existed
     3. old database (only if the new version changed data you want undone —
        this replaces everything written since the update):
                       $([ -n "$BACKUP_DIR" ] && echo "sudo bash $OK_LIB_DIR/backup.sh restore $BACKUP_DIR --config $CONFIG --yes" || echo "(no pre-update backup: --skip-backup was used)")
@@ -107,7 +108,7 @@ fi
 
 # ── 2. Images ─────────────────────────────────────────────────────────────────
 step "Keep the current images for rollback"
-for img in operationkit-app ok-jail ok-jail-browser; do
+for img in operationkit-app ok-jail ok-jail-browser ok-card-browser; do
   if docker image inspect "$img:local" >/dev/null 2>&1; then
     run docker tag "$img:local" "$img:pre-update-$TS"; log "  $img:local → $img:pre-update-$TS"
     # Keep the 3 newest rollback tags of each image.
@@ -144,7 +145,7 @@ if ! bash "$OK_REPO_DIR/install.sh" "${i_args[@]}" "${INSTALL_ARGS[@]+"${INSTALL
 fi
 
 # ── 5. Card browser ───────────────────────────────────────────────────────────
-# The browser is PINNED (obj 900024): app/Dockerfile installs exact versions and
+# The browser is PINNED (obj 900024): app/browser/Dockerfile (the card-browser container, obj 901742) installs exact versions and
 # the app launches exactly those. So an update moves it only because the new code
 # says so — which is the point, but it also means an operator has to be able to
 # SEE which browser they are now running, and be told how to move it on its own
@@ -162,8 +163,8 @@ else
   fi
   log "  To check whether a newer browser has shipped:"
   log "    npm view playwright version && npm view @playwright/mcp version"
-  log "  To move to it: bump PLAYWRIGHT_VERSION / PLAYWRIGHT_MCP_VERSION in BOTH"
-  log "    app/Dockerfile  and  app/server/src/lib/browser-pins.ts  (CI fails if they disagree),"
+  log "  To move to it: bump PLAYWRIGHT_VERSION / PLAYWRIGHT_MCP_VERSION in"
+  log "    app/browser/Dockerfile, app/jail/Dockerfile and app/server/src/lib/browser-pins.ts (CI fails if they disagree),"
   log "    then re-run this script. Details: docs/wiki/Card-Browser-Lockdown.md"
 fi
 

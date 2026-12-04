@@ -20,10 +20,11 @@
  * Two spawn modes, one browser path:
  *
  *   tmux (SESSION_ISOLATION unset — the live droplet): the worker runs in the
- *     app container, which already has the pinned Chromium with its setuid
- *     sandbox helper. A worker is REFUSED a browser here by default (Chromium would
+ *     app container. A worker is REFUSED a browser here by default (Chromium would
  *     sit next to the secrets store); only CARD_BROWSER_WORKER_IN_APP_CONTAINER=on
- *     gives it one, behind the worker guard.
+ *     gives it one, behind the worker guard — and only on an app image built
+ *     before obj 901742, the last one with Chromium in it (the card browser now
+ *     runs in its own container; see services/card-browser-server.ts).
  *
  *   docker (SESSION_ISOLATION=docker — client installs): the worker runs in a
  *     jail. Every worker's jail is started from a SEPARATE image built with

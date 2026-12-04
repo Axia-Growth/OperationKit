@@ -10,6 +10,7 @@ import os from 'os'
 import path from 'path'
 import http from 'http'
 import crypto from 'crypto'
+import util from 'util'
 import express from 'express'
 
 process.env.HARNESS_REPO = 'your-org/operationkit'
@@ -200,6 +201,53 @@ describe('auto-deploy ON', () => {
     grantMergeAudit(g.id, pr + 1000)
     await merged(pr)
     expect(triggerSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('auto-deploy ON — fails closed on an unreadable check (audit N11)', () => {
+  it('delegation_audit unreadable → no deploy, logged as NOT deployed (was: treated as a person\'s merge and deployed)', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const db = getDb()
+    db.exec('ALTER TABLE delegation_audit RENAME TO delegation_audit_hidden')
+    try {
+      const pr = ++seq
+      await merged(pr)
+      expect(triggerSpy).not.toHaveBeenCalled()
+      expect(errSpy.mock.calls.some(c => /\[auto-deploy\] NOT deployed — .*grant-merge lookup failed/.test(String(c[0])))).toBe(true)
+    } finally {
+      db.exec('ALTER TABLE delegation_audit_hidden RENAME TO delegation_audit')
+      errSpy.mockRestore()
+    }
+  })
+})
+
+describe('auto-deploy ON — code-health lookup failure log (CodeQL js/tainted-format-string)', () => {
+  it('logs with a CONSTANT format string; the repo, PR and error are arguments, so a % in them is never a format directive', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const db = getDb()
+    db.exec('ALTER TABLE routines RENAME TO routines_hidden')
+    try {
+      const pr = ++seq
+      await merged(pr)
+      expect(triggerSpy).not.toHaveBeenCalled()
+      const call = errSpy.mock.calls.find(c => String(c[0]).startsWith('[auto-deploy] code-health lookup failed'))
+      expect(call, 'code-health lookup failure was logged').toBeTruthy()
+      expect(call![0]).toBe('[auto-deploy] code-health lookup failed for %s#%s: %s')
+      expect(call!.slice(1, 3)).toEqual([REPO, pr])
+      // The printed line is the same one the old template produced.
+      expect(util.format(...(call as [string, ...unknown[]]))).toMatch(new RegExp(`^\\[auto-deploy\\] code-health lookup failed for ${REPO}#${pr}: .*routines`))
+      expect(errSpy.mock.calls.some(c => /\[auto-deploy\] NOT deployed — .*could not tell whether it is a code-health PR/.test(String(c[0])))).toBe(true)
+    } finally {
+      db.exec('ALTER TABLE routines_hidden RENAME TO routines')
+      errSpy.mockRestore()
+    }
+  })
+
+  it('a format specifier in a logged value is printed literally', () => {
+    // What the old call did with `%s%n` in the interpolated text vs. the new one.
+    const hostile = 'evil%s%n%o/repo'
+    expect(util.format(`lookup failed for ${hostile}#1:`, 'MSG')).toBe('lookup failed for evilMSG%n%o/repo#1:')
+    expect(util.format('lookup failed for %s#%s: %s', hostile, 1, 'MSG')).toBe('lookup failed for evil%s%n%o/repo#1: MSG')
   })
 })
 

@@ -5,6 +5,7 @@
  * runFloor lives in deterministic-floor-run.ts.
  */
 import type { Database } from 'better-sqlite3'
+import type { GateHoldReason } from './deterministic-floor-gate.js'
 import {
   DEFAULT_TIMEOUT_MS,
   type FloorConfig,
@@ -113,7 +114,7 @@ function parseOutcomeRow(raw: string | undefined, source: OutcomeAssertionConfig
  *   2. per-category   `outcome_assertion:category:<category>`
  *   3. per-type       `outcome_assertion:type:<type>`
  * Returns null when no row resolves (NOT a fail — a NO-OP). THROWS on a malformed
- * row that DOES match, so evaluateOutcomeGate can fail-safe-OPEN. The settings
+ * row that DOES match, so evaluateOutcomeGate can hold the card (fail-closed). The settings
  * table being unreadable is treated as "not opted in" (returns null), mirroring
  * getFloorConfig.
  */
@@ -133,7 +134,7 @@ export function getOutcomeAssertion(db: Database, objective: OutcomeObjectiveRef
       return null // settings unreadable → treat as not opted in (fail-safe)
     }
     if (raw && raw.trim().length > 0) {
-      // A matching row that is malformed must THROW (→ fail-safe-OPEN), not fall
+      // A matching row that is malformed must THROW (→ the gate holds the card), not fall
       // through to a less-specific key — a broken explicit opt-in is an infra
       // problem the operator should see, never a silent downgrade.
       return parseOutcomeRow(raw, source)
@@ -196,7 +197,7 @@ export function buildOutcomeFailFollowUp(run: FloorRunResult): string {
 // ── Shared outcome-gate decision (used by BOTH the poller and the working→done route) ──
 export interface OutcomeGateDeps {
   /** Resolve the per-objective/type assertion; wraps getOutcomeAssertion and MAY THROW
-   *  on a malformed row (→ fail-safe-OPEN). Returns null when not opted in. */
+   *  on a malformed row (→ hold). Returns null when not opted in. */
   getConfig: () => OutcomeAssertionConfig | null
   /** Resolve the FALLBACK cwd (used only when the config has no explicit cwd); MAY THROW. */
   resolveFallbackCwd: () => string
@@ -209,14 +210,15 @@ export interface OutcomeGateDeps {
 }
 
 export type OutcomeGateDecision =
-  | { action: 'proceed'; reason: 'green' | 'open' | 'not-opted-in' | 'cfg-error'; run?: FloorRunResult }
+  | { action: 'proceed'; reason: 'green' | 'not-opted-in'; run?: FloorRunResult }
   | { action: 'block'; run: FloorRunResult; followUp: string }
+  | { action: 'hold'; reason: GateHoldReason; detail: string; run?: FloorRunResult }
 
 /**
  * Resolve assertion → run it (as a commands-empty layer-4 floor) → classify.
- * Returns `block` ONLY on a clean non-zero exit; every infra problem, parse error,
- * or not-opted-in case returns `proceed` (fail-safe-OPEN) so an outcome-floor bug
- * can never wedge a transition. The CALLER performs the status mutation. Activation
+ * Returns `block` on a clean non-zero exit and `proceed` only on green or not
+ * opted in. Every infra problem or parse error returns `hold` (FAILS CLOSED, audit
+ * N12): the caller parks the card in `review` for a person instead of advancing. The CALLER performs the status mutation. Activation
  * (isOutcomeVerificationActiveForObjective) is the caller's responsibility — this
  * function assumes the objective is active and only resolves config→run→verdict.
  */
@@ -225,8 +227,9 @@ export function evaluateOutcomeGate(deps: OutcomeGateDeps): OutcomeGateDecision 
   try {
     cfg = deps.getConfig()
   } catch (err) {
-    deps.logMilestone('outcome_open', `assertion config parse error; gate skipped (fail-open): ${String(err)}`)
-    return { action: 'proceed', reason: 'cfg-error' }
+    const detail = `outcome assertion config could not be parsed: ${String(err)}`
+    deps.logMilestone('outcome_held', `${detail}; card held (fail-closed)`)
+    return { action: 'hold', reason: 'cfg-error', detail }
   }
   if (!cfg) return { action: 'proceed', reason: 'not-opted-in' }
 
@@ -236,8 +239,9 @@ export function evaluateOutcomeGate(deps: OutcomeGateDeps): OutcomeGateDecision 
   try {
     cwd = cfg.cwd ?? deps.resolveFallbackCwd()
   } catch (err) {
-    deps.logMilestone('outcome_open', `cwd resolution threw; gate skipped (fail-open): ${String(err)}`)
-    return { action: 'proceed', reason: 'open' }
+    const detail = `working directory could not be resolved: ${String(err)}`
+    deps.logMilestone('outcome_held', `${detail}; card held (fail-closed)`)
+    return { action: 'hold', reason: 'cwd-error', detail }
   }
 
   // Reuse the layer-4 machinery: a commands-empty floor whose ONLY step is the
@@ -256,8 +260,9 @@ export function evaluateOutcomeGate(deps: OutcomeGateDeps): OutcomeGateDecision 
     return { action: 'block', run, followUp: buildOutcomeFailFollowUp(run) }
   }
   if (run.outcome === 'open') {
-    deps.logMilestone('outcome_open', `gate skipped (fail-open): ${run.openReason}`)
-    return { action: 'proceed', reason: 'open', run }
+    const detail = `outcome assertion could not run: ${run.openReason ?? 'unknown error'}`
+    deps.logMilestone('outcome_held', `${detail}; card held (fail-closed)`)
+    return { action: 'hold', reason: 'open', detail, run }
   }
   deps.logMilestone('outcome_pass', `outcome assertion green (source=${cfg.source}): \`${cfg.command}\``)
   return { action: 'proceed', reason: 'green', run }
@@ -418,15 +423,16 @@ export interface OracleGateDeps {
 }
 
 export type OracleGateDecision =
-  | { action: 'proceed'; reason: 'green' | 'open'; run?: FloorRunResult }
+  | { action: 'proceed'; reason: 'green'; run?: FloorRunResult }
   | { action: 'block'; run: FloorRunResult; followUp: string }
+  | { action: 'hold'; reason: Exclude<GateHoldReason, 'cfg-error'>; detail: string; run?: FloorRunResult }
 
 /**
  * Run the regression oracle as a commands-empty layer-4 floor whose ONLY step is
  * ORACLE_COMMAND, then classify with the floor's exact infra→open / non-zero→block /
- * 0→proceed rules. Returns `block` ONLY on a clean non-zero exit (RED verdict);
- * every infra problem returns `proceed` (fail-safe-OPEN) so an oracle bug can never
- * wedge a transition. Activation (isOracleGateActiveForObjective, incl. the scope
+ * 0→proceed rules. Returns `block` on a clean non-zero exit (RED verdict); every
+ * infra problem returns `hold` (FAILS CLOSED, audit N12) — the caller parks the
+ * card in `review` for a person instead of advancing. Activation (isOracleGateActiveForObjective, incl. the scope
  * guard) is the CALLER's responsibility — this function assumes the gate is active
  * and only runs→classifies, mirroring evaluateOutcomeGate.
  */
@@ -435,8 +441,9 @@ export function evaluateOracleGate(deps: OracleGateDeps): OracleGateDecision {
   try {
     cwd = deps.resolveCwd()
   } catch (err) {
-    deps.logMilestone('oracle_open', `cwd resolution threw; oracle gate skipped (fail-open): ${String(err)}`)
-    return { action: 'proceed', reason: 'open' }
+    const detail = `working directory could not be resolved: ${String(err)}`
+    deps.logMilestone('oracle_held', `${detail}; card held (fail-closed)`)
+    return { action: 'hold', reason: 'cwd-error', detail }
   }
 
   const floorCfg: FloorConfig = { enabled: true, commands: [], stateDeltaCommand: ORACLE_COMMAND, timeoutMs: deps.timeoutMs }
@@ -452,8 +459,9 @@ export function evaluateOracleGate(deps: OracleGateDeps): OracleGateDecision {
     return { action: 'block', run, followUp: buildOracleFailFollowUp(run) }
   }
   if (run.outcome === 'open') {
-    deps.logMilestone('oracle_open', `oracle gate skipped (fail-open): ${run.openReason}`)
-    return { action: 'proceed', reason: 'open', run }
+    const detail = `regression oracle could not run: ${run.openReason ?? 'unknown error'}`
+    deps.logMilestone('oracle_held', `${detail}; card held (fail-closed)`)
+    return { action: 'hold', reason: 'open', detail, run }
   }
   deps.logMilestone('oracle_pass', 'regression oracle verdict GREEN (at-least-as-good)')
   return { action: 'proceed', reason: 'green', run }

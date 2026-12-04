@@ -1,14 +1,35 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import zlib from 'zlib'
+import { execFileSync } from 'child_process'
+import { parse as parseYaml } from 'yaml'
 import { writeZip, readZip } from './zip.js'
-import { extractDocument, kindForFile, sniffDelimiter, UnsupportedFileError } from './extract.js'
-import { upsertEntityNote, notePathFor, relLink, slugify, loadEntityIndex, sameOrganization, writeOrganized, type Entity, type SourceRef } from './notes.js'
+import { excelSerialToIso, extractDocument, extractPdfBuiltin, kindForFile, sniffDelimiter, UnsupportedFileError, workbookUsesDate1904 } from './extract.js'
+import { upsertEntityNote, notePathFor, relLink, slugify, loadEntityIndex, sameOrganization, writeOrganized, renderFrontmatter, parseNote, type Entity, type SourceRef } from './notes.js'
 import { applyNameGroups, claimInbox, drainQueue, ingestOne, mergeOrganized, reconcileNames, parseOrganizeReply, readManifest, recoverInterrupted, requeue, splitForOrganize } from './ingest.js'
 import { askKnowledgeBase, rankNotes, terms } from './ask.js'
 import { createIngestLlm, credentialSource } from './llm.js'
+
+// `pdftotext` isn't installed in this sandbox, so every pdftotext-path test mocks
+// `execFileSync` directly rather than depending on the real binary. Default behavior
+// mirrors "not installed" (throws), matching the environment this suite actually runs in.
+vi.mock('child_process', () => ({ execFileSync: vi.fn() }))
+const mockExecFileSync = vi.mocked(execFileSync)
+
+/** Make the mocked `pdftotext` look installed and return `output` (pages joined with \f, as the real CLI does). */
+function mockPdftotext(output: string): void {
+  mockExecFileSync.mockImplementation((_cmd, args) => {
+    if (Array.isArray(args) && args.includes('-v')) return Buffer.from('')
+    return Buffer.from(output, 'utf8')
+  })
+}
+
+beforeEach(() => {
+  mockExecFileSync.mockReset()
+  mockExecFileSync.mockImplementation(() => { throw new Error('pdftotext: command not found') })
+})
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -25,6 +46,18 @@ function xlsx(): Buffer {
       '<row r="3"/>' +
       '</sheetData></worksheet>'],
     ['xl/worksheets/sheet2.xml', '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>free text | with pipe</t></is></c></row></sheetData></worksheet>'],
+  ])
+}
+
+/** One-sheet workbook with date-styled serials 0, 1, 45000; `workbookPr` is spliced into workbook.xml as-is. */
+function datedXlsx(workbookPr: string): Buffer {
+  return writeZip([
+    ['xl/workbook.xml', `<workbook>${workbookPr}<sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>'],
+    ['xl/styles.xml', '<styleSheet><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>'],
+    ['xl/worksheets/sheet1.xml', '<worksheet><sheetData><row r="1">' +
+      '<c r="A1" s="1"><v>1</v></c><c r="B1" s="1"><v>45000</v></c><c r="C1"><v>1</v></c><c r="D1" s="1"><v>0</v></c>' +
+      '</row></sheetData></worksheet>'],
   ])
 }
 
@@ -58,6 +91,43 @@ function pdf(lines: string[]): Buffer {
   return Buffer.concat(parts)
 }
 
+/**
+ * Multi-page PDF for the built-in reader: `pages[i] === null` is an image-only page
+ * (a content stream that draws an XObject image, no text-showing operators — same as
+ * a real scanned page, without needing an actual embedded image).
+ */
+function pdfPages(pages: (string[] | null)[]): Buffer {
+  const streams = pages.map(lines => {
+    const content = lines
+      ? `BT /F1 12 Tf 72 720 Td ${lines.map(l => `(${l.replace(/[()\\]/g, m => `\\${m}`)}) Tj 0 -16 Td`).join(' ')} ET`
+      : 'q /Im0 Do Q'
+    return zlib.deflateSync(Buffer.from(content, 'latin1'))
+  })
+  const n = pages.length
+  const fontObjNum = 2 + n * 2 + 1
+  const objs: (string | null)[] = new Array(fontObjNum).fill(null)
+  objs[0] = '<< /Type /Catalog /Pages 2 0 R >>'
+  objs[1] = `<< /Type /Pages /Kids [${Array.from({ length: n }, (_, i) => `${3 + i * 2} 0 R`).join(' ')}] /Count ${n} >>`
+  for (let i = 0; i < n; i++) {
+    objs[3 + i * 2 - 1] = `<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 ${fontObjNum} 0 R >> >> /Contents ${4 + i * 2} 0 R >>`
+    // objs[4 + i * 2 - 1] stays null — it's the content stream, filled in below.
+  }
+  objs[fontObjNum - 1] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
+
+  const parts: Buffer[] = [Buffer.from('%PDF-1.4\n')]
+  let streamIdx = 0
+  objs.forEach((o, i) => {
+    if (o === null) {
+      const stream = streams[streamIdx++]
+      parts.push(Buffer.from(`${i + 1} 0 obj\n<< /Length ${stream.length} /Filter /FlateDecode >>\nstream\n`), stream, Buffer.from('\nendstream\nendobj\n'))
+    } else {
+      parts.push(Buffer.from(`${i + 1} 0 obj\n${o}\nendobj\n`))
+    }
+  })
+  parts.push(Buffer.from('trailer\n<< /Root 1 0 R >>\n%%EOF\n'))
+  return Buffer.concat(parts)
+}
+
 // ── extraction ──────────────────────────────────────────────────────────────
 
 describe('extract', () => {
@@ -76,6 +146,57 @@ describe('extract', () => {
     expect(ex.markdown).toContain('Acme & Sons | 12.4 | 2023-03-15 |  | Lost - price')
     expect(ex.markdown).toContain('free text \\| with pipe')
     expect(ex.markdown).toContain('2 non-empty row(s)')
+  })
+
+  describe('workbook date system (issue #137)', () => {
+    // Same serials, two date systems: 1900 (default) vs 1904 (workbookPr date1904).
+    it.each([
+      ['no workbookPr', ''],
+      ['workbookPr without date1904', '<workbookPr defaultThemeVersion="164011"/>'],
+      ['date1904="0"', '<workbookPr date1904="0"/>'],
+      ['date1904="false"', '<workbookPr date1904="false"/>'],
+    ])('1900 system: %s', (_label, pr) => {
+      const ex = extractDocument('dates.xlsx', datedXlsx(pr))
+      // serial 1 = 1900-01-01, but the 1900 system's offset (incl. the 1900 leap bug) lands it on 1899-12-31,
+      // exactly as before this change; 45000 = 2023-03-15; an unstyled 1 stays a number.
+      expect(ex.markdown).toContain('| 1899-12-31 | 2023-03-15 | 1 | 1899-12-30 |')
+    })
+
+    it.each([
+      ['date1904="1"', '<workbookPr date1904="1"/>'],
+      ['date1904="true"', '<workbookPr date1904="true" defaultThemeVersion="164011"/>'],
+      ['prefixed x:workbookPr', '<x:workbookPr date1904="true"/>'],
+    ])('1904 system: %s', (_label, pr) => {
+      const ex = extractDocument('dates.xlsx', datedXlsx(pr))
+      // 1904 system: serial 0 = 1904-01-01, serial 1 = 1904-01-02, 45000 = 1900-system 46462 = 2027-03-16.
+      expect(ex.markdown).toContain('| 1904-01-02 | 2027-03-16 | 1 | 1904-01-01 |')
+      expect(ex.markdown).not.toContain('1899-12-31')
+    })
+
+    it('converts serials with the matching epoch', () => {
+      expect(excelSerialToIso(45000)).toBe('2023-03-15')
+      expect(excelSerialToIso(1, true)).toBe('1904-01-02')
+      expect(excelSerialToIso(45000 - 1462, true)).toBe('2023-03-15')
+      expect(workbookUsesDate1904('<workbook><workbookPr date1904="1"/></workbook>')).toBe(true)
+      expect(workbookUsesDate1904('<workbook><workbookPr date1904="TRUE"/></workbook>')).toBe(true)
+      expect(workbookUsesDate1904('<workbook><workbookPr date1904="0"/></workbook>')).toBe(false)
+      expect(workbookUsesDate1904('<workbook><workbookProtection lockStructure="1"/></workbook>')).toBe(false)
+    })
+  })
+
+  it('leaves Excel phonetic guides (furigana) out of cell text', () => {
+    const rPh = '<rPh sb="0" eb="2"><t>ヤマダ</t></rPh><rPh sb="2" eb="4"><t>タロウ</t></rPh><phoneticPr fontId="1"/>'
+    const ex = extractDocument('顧客.xlsx', writeZip([
+      ['xl/workbook.xml', '<workbook><sheets><sheet name="顧客" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+      ['xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>'],
+      ['xl/sharedStrings.xml', `<sst><si><t>山田太郎</t>${rPh}</si><si><r><t>山田</t></r><r><t>太郎</t></r>${rPh}</si></sst>`],
+      ['xl/worksheets/sheet1.xml', '<worksheet><sheetData><row r="1">' +
+        '<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>' +
+        `<c r="C1" t="inlineStr"><is><t>山田太郎</t>${rPh}</is></c>` +
+        '</row></sheetData></worksheet>'],
+    ]))
+    expect(ex.markdown).toContain('| 山田太郎 | 山田太郎 | 山田太郎 |')
+    expect(ex.markdown).not.toContain('ヤマダ')
   })
 
   it('reads CSV with quoted commas and a BOM', () => {
@@ -135,6 +256,74 @@ describe('extract', () => {
     expect(ex.warnings).toEqual([])
   })
 
+  describe('PDF pages with no readable text (public issue #162)', () => {
+    describe('pdftotext path (mocked — pdftotext is not installed in this sandbox)', () => {
+      it('warns naming the empty page when one page has no text', () => {
+        mockPdftotext('Page one has words.\f\f')
+        const ex = extractDocument('mixed.pdf', Buffer.from('%PDF-1.4\n%%EOF\n'))
+        expect(ex.markdown).toContain('Page one has words.')
+        expect(ex.warnings).toEqual(['Page 2 has no readable text. It may be a scanned image.'])
+      })
+
+      it('lists multiple empty pages compactly', () => {
+        mockPdftotext('ok\fok words here\f\f\f\fok again text\f')
+        const ex = extractDocument('mixed.pdf', Buffer.from('%PDF-1.4\n%%EOF\n'))
+        expect(ex.warnings).toEqual(['Pages 1 and 3-5 have no readable text. They may be scanned images.'])
+      })
+
+      it('caps a long page list with "N more" instead of listing every page', () => {
+        const pageTexts = ['', 'ok words here', '', '', '', 'words two here', '', 'words three here', '', 'words four here']
+        mockPdftotext(pageTexts.join('\f') + '\f')
+        const ex = extractDocument('many.pdf', Buffer.from('%PDF-1.4\n%%EOF\n'))
+        expect(ex.warnings).toEqual(['Pages 1, 3-5, 7 and 1 more have no readable text. They may be scanned images.'])
+      })
+
+      it('an all-text PDF gives no warning', () => {
+        mockPdftotext('First page words.\fSecond page words too.\f')
+        const ex = extractDocument('text.pdf', Buffer.from('%PDF-1.4\n%%EOF\n'))
+        expect(ex.markdown).toContain('First page words.')
+        expect(ex.markdown).toContain('Second page words too.')
+        expect(ex.warnings).toEqual([])
+      })
+
+      it('an all-image PDF still gives only the existing whole-document warning', () => {
+        mockPdftotext('\f\f')
+        const ex = extractDocument('scanned.pdf', Buffer.from('%PDF-1.4\n%%EOF\n'))
+        expect(ex.markdown).toBe('')
+        expect(ex.warnings).toEqual(['No readable text found in this PDF. It may be a scanned image — ask for the original document or an OCR\'d copy.'])
+      })
+    })
+
+    describe('built-in path (no pdftotext)', () => {
+      it('warns generally (not by page number) when one of two pages has no text', () => {
+        const ex = extractDocument('mixed.pdf', pdfPages([['Page one has words.'], null]))
+        expect(ex.kind).toBe('pdf')
+        expect(ex.markdown).toContain('Page one has words.')
+        expect(ex.warnings).toEqual(['Some pages may be scanned images with no readable text.'])
+      })
+
+      it('an all-text PDF gives no warning', () => {
+        const ex = extractDocument('text.pdf', pdfPages([['Page one has words.'], ['Page two also has words.']]))
+        expect(ex.markdown).toContain('Page one has words.')
+        expect(ex.markdown).toContain('Page two also has words.')
+        expect(ex.warnings).toEqual([])
+      })
+
+      it('an all-image PDF still gives only the existing whole-document warning', () => {
+        const ex = extractDocument('scanned.pdf', pdfPages([null, null]))
+        expect(ex.markdown).toBe('')
+        expect(ex.warnings).toEqual(['No readable text found in this PDF. It may be a scanned image — ask for the original document or an OCR\'d copy.'])
+      })
+
+      it('extractPdfBuiltin reports readable vs total pages directly', () => {
+        const r = extractPdfBuiltin(pdfPages([['Page one has words.'], null]))
+        expect(r.pages).toBe(2)
+        expect(r.text).toContain('Page one has words.')
+        expect(r.warnings).toEqual(['Some pages may be scanned images with no readable text.'])
+      })
+    })
+  })
+
   it('cleans VTT transcripts down to speaker lines', () => {
     const ex = extractDocument('call.vtt', Buffer.from('WEBVTT\n\n1\n00:00:01.000 --> 00:00:04.000\n<v Dana>We need 24 hours notice to cancel.</v>\n'))
     expect(ex.markdown).toBe('Dana: We need 24 hours notice to cancel.')
@@ -184,6 +373,41 @@ describe('notes', () => {
     expect(again).toContain('Founder wants to retire')
     expect(again.match(/## From: Price List.xlsx/g)).toHaveLength(1)
     expect(again.match(/Dana Ruiz/g)).toHaveLength(1)
+  })
+})
+
+describe('frontmatter', () => {
+  // The vault is meant to open in Obsidian and other editors, which read frontmatter as real YAML.
+  it('writes titles and aliases that a YAML reader returns unchanged', () => {
+    const names = [
+      "'47 Brand", '& Partners', '2024', '2024-01-15', '1.5', '0x1F', '.5', 'true', 'No', 'null', '~', 'y',
+      'Acme & Sons', 'Acme, Inc. (2024)', 'Q3 plan', '3M Company', 'Dana Ruiz',
+    ]
+    for (const title of names) {
+      const text = `${renderFrontmatter({ title, type: 'organization', aliases: [title], tags: [title], sources: [], updated: '2026-11-18' })}\n`
+      const yaml = parseYaml(text.replace(/^---\n|---\n$/g, '')) as Record<string, unknown>
+      expect(yaml.title, title).toBe(title)
+      expect(yaml.aliases, title).toEqual([title])
+      expect(yaml.tags, title).toEqual([title])
+      // ...and this app still reads back what it wrote.
+      expect(parseNote(text).fm?.title, title).toBe(title)
+      expect(parseNote(text).fm?.aliases, title).toEqual([title])
+    }
+  })
+
+  it('leaves ordinary names unquoted', () => {
+    expect(renderFrontmatter({ title: 'Acme & Sons', type: 'organization', aliases: ['3M Company'], tags: [], sources: [], updated: '2026-11-18' }))
+      .toContain('title: Acme & Sons\ntype: organization\naliases: [3M Company]')
+  })
+
+  // obj-944 (#133) quotes a plain-looking date in frontmatter (`updated: "2026-11-18"`)
+  // because an unquoted `2026-11-18` is a YAML date, not a string. parseNote() must strip
+  // those quotes back off, the same way it already does for `title`, or every reader of
+  // `fm.updated` (the stale-page check, the curator) sees the literal quote marks and
+  // Date.parse() on them returns NaN — silently treating a dated page as undated.
+  it('reads a quoted updated: date back without the quote marks', () => {
+    const text = '---\ntitle: Quoted date\ntype: organization\nupdated: "2026-11-18"\n---\n# Quoted date\n'
+    expect(parseNote(text).fm?.updated).toBe('2026-11-18')
   })
 })
 

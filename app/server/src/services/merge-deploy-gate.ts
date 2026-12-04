@@ -92,8 +92,10 @@ function auditGrant(db: Database, repo: string, prNumber: number): { grantId: nu
       .get(grantMergeReasonPrefix(repo, prNumber).length, grantMergeReasonPrefix(repo, prNumber)) as AuditRow | undefined
     if (!row || row.grant_id == null) return null
     return { grantId: Number(row.grant_id), objectiveId: row.objective_id == null ? null : Number(row.objective_id) }
-  } catch {
-    return null
+  } catch (err) {
+    // Audit N11: an unreadable audit table is NOT "no grant merge". Throw so the
+    // deploy decision fails closed; read-only callers (deploy-waiting) catch it.
+    throw new Error(`delegation_audit unreadable: ${err instanceof Error ? err.message : String(err)}`)
   }
 }
 
@@ -121,18 +123,53 @@ export type MergeDeployDecision =
   | { deploy: true; reason: 'not_grant_merge' }
   | { deploy: true; reason: 'deploy_grant'; grantMerge: GrantMergeRecord; deployGrantId: number }
   | { deploy: false; reason: 'grant_merge_without_deploy_grant'; grantMerge: GrantMergeRecord }
+  | { deploy: false; reason: 'production_issue_fix'; objectiveId: number }
+  | { deploy: false; reason: 'lookup_error'; detail: string }
+
+/**
+ * obj 901771 — the card (origin 'production-issue') whose pull request this is,
+ * or null. A fix filed from a production signal never auto-deploys, whoever
+ * merged it: a person deploys it. Matches on the PR number AND the repo (from the
+ * card's pr_url), so a same-numbered PR in another repo is not a match.
+ */
+export function productionIssueCardForPr(db: Database, repo: string, prNumber: number): number | null {
+  const rows = db
+    .prepare(
+      `SELECT id, pr_url FROM objectives
+        WHERE origin = 'production-issue' AND deleted_at IS NULL AND (pr_number = ? OR pr_url LIKE ?)
+        ORDER BY id DESC`,
+    )
+    .all(prNumber, `%/pull/${prNumber}`) as Array<{ id: number; pr_url: string | null }>
+  const want = repo.toLowerCase()
+  for (const r of rows) {
+    const m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/i.exec(r.pr_url ?? '')
+    if (!m) return r.id // number matched and no URL to tell repos apart: fail closed (no auto-deploy)
+    if (m[1].toLowerCase() === want && Number(m[2]) === prNumber) return r.id
+  }
+  return null
+}
 
 /**
  * Whether a merged PR on the install's own `main` may auto-deploy (when
- * auto-deploy is on at all — the caller checks that). Never throws: a lookup
- * error is treated as "not a grant merge", which is exactly today's behaviour.
+ * auto-deploy is on at all — the caller checks that). Never throws.
+ *
+ * FAILS CLOSED (audit N11, 29 Nov 2026): if any lookup that could forbid the
+ * deploy (production-issue card, grant merge, deploy grant) cannot be read, the
+ * answer is "do not deploy" with reason `lookup_error`. A person deploys.
  */
 export function decideMergeAutoDeploy(db: Database, repo: string, prNumber: number, now = new Date()): MergeDeployDecision {
+  const why = (what: string, err: unknown) => `${what}: ${err instanceof Error ? err.message : String(err)}`
+  try {
+    const pi = productionIssueCardForPr(db, repo, prNumber)
+    if (pi != null) return { deploy: false, reason: 'production_issue_fix', objectiveId: pi }
+  } catch (err) {
+    return { deploy: false, reason: 'lookup_error', detail: why('production-issue lookup failed', err) }
+  }
   let gm: GrantMergeRecord | null = null
   try {
     gm = findGrantMerge(db, repo, prNumber, now.getTime())
-  } catch {
-    gm = null
+  } catch (err) {
+    return { deploy: false, reason: 'lookup_error', detail: why('grant-merge lookup failed', err) }
   }
   if (!gm) return { deploy: true, reason: 'not_grant_merge' }
   if (gm.grantorUserId > 0 && gm.workspace) {

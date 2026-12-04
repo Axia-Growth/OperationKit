@@ -1,4 +1,4 @@
-import { execSync } from 'child_process'
+import { execFileSync, execSync } from 'child_process'
 import fs from 'fs'
 import { TRANSCRIPT_DIR } from '../config.js'
 import { getDb } from '../db/index.js'
@@ -25,7 +25,8 @@ export {
   spawnSecurityPolicy,
   resolveSpawnTier,
   resolveActingUserId,
-  SAFE_FALLBACK_GIT_IDENTITY,
+  resolveFallbackGitIdentity,
+  GIT_IDENTITY_MISSING_MESSAGE,
   userGitIdentityEnv,
   userGoogleCredentialEnv,
   buildSpawnEnv,
@@ -91,6 +92,20 @@ export { getAccountRouterStatus, setQueueDrainCallback } from './session-account
 
 // Ensure non-root user exists for Claude Code (it blocks --dangerously-skip-permissions as root)
 let userSetup = false
+/**
+ * `mkdir -p <dir> && chmod -R a+rw <dir>` with NO shell: the directory comes
+ * from the environment (TRANSCRIPT_DIR), so it is passed as one argv entry and
+ * quotes, `;`, `$( )` or backticks in it stay part of the name (CodeQL
+ * js/shell-command-injection-from-environment). chmod's stderr is discarded as
+ * `2>/dev/null` did; a failing chmod still throws, as the `&&` chain did.
+ */
+export function prepareTranscriptDir(dir: string, run: (file: string, args: string[]) => void = (file, args) => {
+  execFileSync(file, args, { timeout: 5000, stdio: ['ignore', 'ignore', 'ignore'] })
+}): void {
+  fs.mkdirSync(dir, { recursive: true })
+  run('chmod', ['-R', 'a+rw', '--', dir])
+}
+
 export function ensureUser() {
   if (userSetup) return
   // The server process runs git as root, but the project repos under
@@ -104,7 +119,7 @@ export function ensureUser() {
   try {
     execSync('id ccuser 2>/dev/null || useradd -m -s /bin/bash ccuser', { timeout: 5000 })
     // Give ccuser access to project dirs and transcripts
-    execSync(`mkdir -p ${TRANSCRIPT_DIR} && chmod -R a+rw ${TRANSCRIPT_DIR} 2>/dev/null`, { timeout: 5000 })
+    prepareTranscriptDir(TRANSCRIPT_DIR)
     // Ensure account home dirs are accessible
     // (every seat's HOME, taken from the seat pool rather than a fixed list)
     const seatHomes = listSeatRecords().map(s => s.homeDir).filter(h => /^[A-Za-z0-9/_.-]+$/.test(h))

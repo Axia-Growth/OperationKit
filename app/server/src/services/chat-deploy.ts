@@ -47,7 +47,7 @@ import path from 'path'
 import type { Database } from 'better-sqlite3'
 import { CC_REPO_DIR } from '../config.js'
 import { migrationPaths } from '../lib/migration-paths.js'
-import { DEPLOY_DEBOUNCE_MS, deployLockAgeMs, SELF_DEPLOY_REPO_DIR, SELF_DEPLOY_SCRIPT, selfRepo, writeDeployLock } from './auto-deploy.js'
+import { DEPLOY_DEBOUNCE_MS, deployLockAgeMs, SELF_DEPLOY_REPO_DIR, SELF_DEPLOY_SCRIPT, selfDeployScriptProblem, selfRepo, writeDeployLock } from './auto-deploy.js'
 import { collectDeployStatus, type DeployStatus, type WaitingEntry } from './deploy-waiting.js'
 import { runDriftCheck, type DriftResult } from './drift-guard.js'
 import { redactForStorage } from './secret-redaction.js'
@@ -147,6 +147,11 @@ function defaultGit(args: string[]): string {
 }
 
 function defaultSpawn(job: SpawnJob): void {
+  // Audit N29: the script is stripped from the public/sync tree. Without this
+  // check `bash <missing>` starts fine, exits 127 later, and the owner is told
+  // "Deploying…". Throw so runChatDeploy records spawn_failed with the reason.
+  const missing = selfDeployScriptProblem(SELF_DEPLOY_SCRIPT)
+  if (missing) throw new Error(`self-deploy script unavailable: ${missing}`)
   // `bash -c` wrapper: run the script with its output in a log, then write the
   // exit code atomically. Detached + unref so it survives the server restart.
   const child = spawn(

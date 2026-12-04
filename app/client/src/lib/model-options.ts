@@ -14,6 +14,7 @@ export const MODEL_ENGINE_GROUPS: { engine: ModelEngine; label: string }[] = [
   { engine: 'claude', label: 'Anthropic Models' },
   { engine: 'codex', label: 'OpenAI Models' },
   { engine: 'grok', label: 'xAI Models' },
+  { engine: 'antigravity', label: 'Google Models (AI Ultra subscription)' },
 ]
 
 /** The one way a model reads in every picker. */
@@ -40,6 +41,10 @@ const ENGINE_PROVIDERS: Record<ModelEngine, ChatProvider[]> = {
   claude: ['claude', 'anthropic'],
   codex: ['openai'],
   grok: ['xai'],
+  // Gemini 4 Neon runs only as a CARD engine on a Google subscription seat
+  // (obj 901948). No chat provider runs it, so picking it never switches the
+  // bot's chat provider: it is the model the bot's cards run on.
+  antigravity: [],
 }
 
 /**
@@ -50,6 +55,7 @@ const ENGINE_PROVIDERS: Record<ModelEngine, ChatProvider[]> = {
  */
 export function providerForModel(engine: ModelEngine, current: ChatProvider): ChatProvider | null {
   if (current === 'openai-compatible') return null
-  const fits = ENGINE_PROVIDERS[engine]
+  const fits = ENGINE_PROVIDERS[engine] ?? []
+  if (fits.length === 0) return null
   return fits.includes(current) ? null : fits[0]
 }

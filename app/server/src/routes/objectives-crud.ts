@@ -55,6 +55,28 @@ import {
 /** Page size applied to an agent caller's board list when it sends no ?limit. */
 export const AGENT_DEFAULT_LIST_LIMIT = 50
 
+/**
+ * Neon audit N4: may this caller move a card from `currentWs` to `requested`?
+ * Returns an error string (403) or null. Mirrors the POST create check:
+ * admins pass; a non-admin must be a member of the destination workspace.
+ * `requested` null/undefined = workspace not being changed (the UPDATE uses
+ * COALESCE, so the card stays put). The check runs on the exact value the
+ * UPDATE will store, so a slug that differs only by spelling is still checked.
+ */
+export function checkWorkspaceMoveAllowed(
+  user: { id: number; role: string },
+  currentWs: string,
+  requested: unknown,
+): string | null {
+  if (user.role === 'admin') return null
+  if (requested === undefined || requested === null) return null
+  if (requested === currentWs) return null
+  const dest = typeof requested === 'string' ? requested : String(requested)
+  const userWs = getUserWorkspaces(user.id).map(w => w.workspace)
+  if (!userWs.includes(dest)) return `No access to workspace '${dest}'`
+  return null
+}
+
 export function registerObjectiveCrudRoutes(router: Router): void {
 // GET /api/objectives?workspace=example[&status=done&limit=50&offset=0]
 // GET /api/objectives?workspaces=example,example2  (multi-select; empty / omitted = all)
@@ -491,6 +513,18 @@ router.put('/:id', (req: AuthRequest, res) => {
   const ownershipError = requireOwnership(req, existing)
   if (ownershipError) {
     res.status(403).json({ error: ownershipError })
+    return
+  }
+
+  // Neon audit N4: moving a card is a write INTO the destination workspace, so
+  // a non-admin must be a member of it — the same rule POST applies on create.
+  // Ownership of the existing card (above) does not cover the destination.
+  // Checked against the value that will be stored, before any write. Admins
+  // keep their current behaviour. An unchanged workspace (the edit dialog
+  // re-sends it on every save) is not a move and is not re-checked.
+  const moveError = checkWorkspaceMoveAllowed(req.user!, existing.workspace, workspace)
+  if (moveError) {
+    res.status(403).json({ error: moveError })
     return
   }
 

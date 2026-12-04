@@ -65,36 +65,27 @@ RUN curl -fsSL https://x.ai/cli/install.sh | bash \
   && chmod 755 /usr/local/bin/grok.real \
   && ln -sfn /usr/local/bin/grok.real /usr/local/bin/grok
 
-# Playwright + Chromium for in-session browser verification.
-# Browsers cache to a shared path so all ccuser-* accounts use one install
-# (~600MB once vs per-user). The @playwright/mcp package is the MCP server
-# that Claude Code sessions speak to; installing it globally means
-# `npx @playwright/mcp@<pinned>` is a no-download invocation at runtime.
-# `--with-deps chromium` apt-installs the X11/font/audio libs Chromium needs.
-#
-# PINNED (obj 900024). These two ARGs are the ONLY place the versions are
-# written besides app/server/src/lib/browser-pins.ts, and
-# `browser-pins.test.ts` fails the gate if the two disagree — so an update is
-# one deliberate edit in two files, never a silent drift at `npm install` time.
-# To update: see "Updating the card browser" in docs/wiki/Card-Browser-Lockdown.md.
-ARG PLAYWRIGHT_VERSION=1.65.0
-ARG PLAYWRIGHT_MCP_VERSION=0.0.85
-ENV PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/playwright
-RUN npm install -g "playwright@${PLAYWRIGHT_VERSION}" "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" \
-  && npx "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium \
-  && chmod -R a+rX /usr/local/share/playwright \
-  # Chromium's setuid sandbox helper. The card browser runs as a non-root
-  # `ccuser-*` account, and WITH the sandbox on (obj 900024) — so chrome_sandbox
-  # has to be root-owned and setuid, which `playwright install` does not do.
-  # Without this, a sandboxed Chromium fails to launch rather than falling back,
-  # which is the correct direction to fail but a confusing one to debug.
-  # Belt and braces: where unprivileged user namespaces are available Chromium
-  # uses those instead and never touches this binary.
-  && for s in /usr/local/share/playwright/chromium-*/chrome-linux64/chrome_sandbox \
-              /usr/local/share/playwright/chromium-*/chrome-linux/chrome_sandbox; do \
-       [ -f "$s" ] && chown root:root "$s" && chmod 4755 "$s" || true; \
-     done \
-  && rm -rf /var/lib/apt/lists/*
+# Google Antigravity CLI (`agy`) — engine for objectives on Gemini 4 Neon
+# (obj 901948). Auth is NOT baked in and is NEVER an API key: each Google AI
+# Ultra / Pro seat signs in from Settings → Seats, and agy keeps its token in
+# that seat's own HOME (~/.gemini, file storage — there is no keyring here).
+# Self-update is off so a running card never swaps binaries mid-turn; a rebuild
+# picks up a newer agy.
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
+RUN curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/agy-install.sh \
+  && bash /tmp/agy-install.sh --dir /usr/local/bin \
+  && rm -f /tmp/agy-install.sh \
+  && chmod 755 /usr/local/bin/agy \
+  && agy --version
+
+# NO BROWSER IN THIS IMAGE (obj 901742, public issue #154). The card browser
+# (Playwright + Chromium) runs in its own secret-free container, built from
+# app/browser/Dockerfile (ok-card-browser:local) and started as the
+# `card-browser` compose service; the app reaches it over MCP on an internal
+# network (CARD_BROWSER_SERVICE_URL / CARD_BROWSER_CHAT_SERVICE_URL). Do not
+# add Playwright, Chromium or their system libraries back here: the
+# "Card Browser Container Proof" workflow fails if this image carries them.
+# The browser pins live in app/browser/Dockerfile + lib/browser-pins.ts.
 
 WORKDIR /app
 

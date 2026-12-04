@@ -29,7 +29,7 @@ import {
   setSecret,
   type SecretScope,
 } from './secrets-store.js'
-import { credentialHint, expiryStatus, seatHealth, seatKind, type SeatHealth, type SeatKind } from './seat-pool.js'
+import { credentialHint, expiryStatus, seatHealth, seatKind, SEAT_KINDS, type SeatHealth, type SeatKind } from './seat-pool.js'
 import type { SeatUsage } from './seat-usage.js'
 // Registers the operator's cool-down settings with the account router (obj 901395).
 import './seat-rotation-settings.js'
@@ -111,12 +111,14 @@ export interface SeatMount {
   target: string
 }
 
-/** The one extra bind a sandboxed Codex / Grok session gets: its seat's login dir. */
+/** The one extra bind a sandboxed Codex / Grok / Antigravity session gets: its seat's login dir. */
 export function seatJailMount(seat: Pick<AccountSlot, 'homeDir' | 'kind' | 'credentialKind'>): SeatMount | null {
   const kind = seatKind(seat)
   if (seat.credentialKind === 'setup_token') return null
   if (kind === 'codex') return { source: path.join(seat.homeDir, '.codex'), target: `${JAIL_HOME_PATH}/.codex` }
   if (kind === 'grok') return { source: path.join(seat.homeDir, '.grok'), target: `${JAIL_HOME_PATH}/.grok` }
+  // obj 901948: agy keeps its file-stored Google OAuth token + state under ~/.gemini.
+  if (kind === 'antigravity') return { source: path.join(seat.homeDir, '.gemini'), target: `${JAIL_HOME_PATH}/.gemini` }
   return null
 }
 
@@ -223,7 +225,7 @@ export interface SeatPoolView {
 /** Which seats can take work now and when the next one frees up. No credentials, no paths. */
 export function seatPoolView(rows: Array<AccountSlot & { available?: boolean }>, now = Date.now()): SeatPoolView {
   const seats = rows.map(r => maskSeat(r, now))
-  const engines = (['claude', 'codex', 'grok'] as SeatKind[]).map(kind => {
+  const engines = SEAT_KINDS.map(kind => {
     const mine = seats.filter(s => s.kind === kind)
     const cooling = mine.filter(s => s.health === 'cooling_down')
     const next = cooling.map(s => s.cooldownUntil!).sort()[0] ?? null

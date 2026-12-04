@@ -33,6 +33,7 @@ const LIST_COLUMNS_ARRAY = [
   'tasks_passed', 'create_pr', 'branch_name', 'pr_url', 'pr_number', 'completion_goal',
   'workflow_hint', 'effort', 'created_by', 'type', 'plan_approved_at', 'planning_session_id',
   'ai_review_verdict', 'ai_review_session_id', 'skip_ai_review', 'ai_review_iteration',
+  'ai_review_reviewer_model', 'ai_review_worker_model',
   'test_cred_slug', 'model', 'routine_id', 'delegate_mode', 'job_disposition',
   'job_review_note', 'source_job_id', 'scope_flags', 'reconcile_sig', 'is_strategy',
   'rejected_tree_sha', 'not_mergeable', 'trust_stage', 'origin', 'strategy_id',

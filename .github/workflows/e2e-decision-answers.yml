@@ -36,9 +36,12 @@ jobs:
       - name: Build client
         working-directory: app
         run: npm run build --workspace=client
-      - name: Install Playwright (same version as the app's playwright-core)
+      - name: Install Playwright (same version as the pinned card browser)
         run: |
-          PW_VER=$(node -p "require('./app/node_modules/playwright-core/package.json').version")
+          # obj 901742: the app no longer depends on playwright-core; the pin
+          # lives in lib/browser-pins.ts (PLAYWRIGHT_VERSION).
+          PW_VER=$(sed -n "s/^export const PLAYWRIGHT_VERSION = '\([^']*\)'.*/\1/p" app/server/src/lib/browser-pins.ts)
+          test -n "$PW_VER"
           npm i -g "@playwright/test@$PW_VER"
           playwright install --with-deps chromium
       - name: Run decision-answers.spec.ts

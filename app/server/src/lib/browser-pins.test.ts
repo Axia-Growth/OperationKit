@@ -1,7 +1,7 @@
 /**
  * The pin is only worth having if it cannot drift. The versions live in two
  * files that are built by two different toolchains — browser-pins.ts (what the
- * running server tells sessions to launch) and app/Dockerfile (what is actually
+ * running server tells sessions to launch) and app/browser/Dockerfile (what is actually
  * installed into the image). If they disagree, the image ships one Chromium and
  * the MCP config asks npx for another, which silently re-introduces the
  * unpinned download this change removed. So: assert they agree, in CI.
@@ -18,7 +18,10 @@ import {
 } from './browser-pins.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const dockerfile = fs.readFileSync(path.resolve(here, '../../../Dockerfile'), 'utf8')
+// obj 901742: the card browser's image is app/browser/Dockerfile (its own,
+// secret-free container). The app image (app/Dockerfile) carries NO browser.
+const dockerfile = fs.readFileSync(path.resolve(here, '../../../browser/Dockerfile'), 'utf8')
+const appDockerfile = fs.readFileSync(path.resolve(here, '../../../Dockerfile'), 'utf8')
 
 const SEMVER = /^\d+\.\d+\.\d+$/
 
@@ -37,7 +40,7 @@ describe('card browser version pins', () => {
     }
   })
 
-  it('agrees with the ARGs app/Dockerfile actually installs', () => {
+  it('agrees with the ARGs app/browser/Dockerfile actually installs', () => {
     expect(arg('PLAYWRIGHT_VERSION')).toBe(PLAYWRIGHT_VERSION)
     expect(arg('PLAYWRIGHT_MCP_VERSION')).toBe(PLAYWRIGHT_MCP_VERSION)
   })
@@ -47,9 +50,14 @@ describe('card browser version pins', () => {
     expect(dockerfile).not.toMatch(/@playwright\/mcp@latest/)
   })
 
-  it('makes the Chromium sandbox helper setuid root for the non-root session user', () => {
-    expect(dockerfile).toMatch(/chmod 4755 "\$s"/)
-    expect(dockerfile).toMatch(/chrome_sandbox/)
+  it('runs the browser as a non-root user, with no docker / gh / git in the image', () => {
+    expect(dockerfile).toMatch(/^USER 10042:10042$/m)
+    expect(dockerfile).toMatch(/for t in docker gh git sudo/)
+  })
+
+  it('the APP image installs no browser at all (obj 901742)', () => {
+    const code = appDockerfile.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')
+    expect(code).not.toMatch(/playwright|chromium|PLAYWRIGHT_BROWSERS_PATH/i)
   })
 
   it('is at or above the first release whose Chromium carries the Chrome 157 security fixes', () => {

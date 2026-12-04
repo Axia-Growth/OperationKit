@@ -182,6 +182,99 @@ function handleGrokCliEvent(event: Record<string, unknown>, messages: SessionMes
   return false
 }
 
+function agyText(v: unknown): string {
+  if (typeof v === 'string') return v
+  if (Array.isArray(v)) return v.map(agyText).filter(Boolean).join('')
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>
+    if (typeof o.text === 'string') return o.text
+    if (o.content !== undefined) return agyText(o.content)
+  }
+  return ''
+}
+
+/**
+ * Antigravity CLI (`agy --output-format stream-json`, obj 901948). Every agy line
+ * carries an `event` key (Claude and Grok use `type`). The terminal line is
+ * `{"event":"result","result":{status,response,error,usage,…}}` (verified on agy
+ * 1.5.20). The in-flight events are read tolerantly by field: text in
+ * `delta`/`text`/`content`/`message`, a tool call by `tool_name` (+ `input`/`args`),
+ * its output by `output` + `tool_call_id`, thinking skipped. Returns true when
+ * the line was an agy event (consumed even if nothing is rendered).
+ */
+function handleAntigravityEvent(event: Record<string, unknown>, messages: SessionMessage[], timestamp: string): boolean {
+  if (typeof event.event !== 'string' || event.type !== undefined) return false
+  const name = event.event.toLowerCase()
+  const closeStreaming = () => {
+    const openIdx = findOpenStreamingIdx(messages)
+    if (openIdx !== -1) messages[openIdx].streaming = false
+  }
+  if (name === 'result') {
+    closeStreaming()
+    const r = (event.result && typeof event.result === 'object' ? event.result : {}) as Record<string, unknown>
+    const usage = (r.usage && typeof r.usage === 'object' ? r.usage : {}) as Record<string, unknown>
+    const status = typeof r.status === 'string' ? r.status : ''
+    const ok = status === 'SUCCESS'
+    const lastAssist = [...messages].reverse().find(m => m.type === 'assistant' && m.text)
+    const response = typeof r.response === 'string' ? r.response : ''
+    const error = typeof r.error === 'string' ? r.error : ''
+    messages.push({
+      type: ok ? 'result' : 'error',
+      text: ok ? (response || lastAssist?.text || 'Session completed') : (error || `Antigravity run ended (${status || 'unknown status'})`),
+      duration: typeof r.duration_seconds === 'number' ? Math.round(r.duration_seconds * 1000) : undefined,
+      input_tokens: (usage.input_tokens as number) || undefined,
+      timestamp,
+    })
+    return true
+  }
+  if (/think|reason/.test(name)) return true
+  const toolName = typeof event.tool_name === 'string' ? event.tool_name : ''
+  const toolId = typeof event.tool_call_id === 'string' ? event.tool_call_id : ''
+  if (toolName && (event.output === undefined || /call|start|use|request/.test(name))) {
+    closeStreaming()
+    const input = (event.input ?? event.args) as unknown
+    messages.push({
+      type: 'tool',
+      toolName,
+      toolInput: input && typeof input === 'object' ? summarizeToolInput(toolName, input as Record<string, unknown>) : String(input ?? '').slice(0, 200),
+      toolUseId: toolId,
+      timestamp,
+    })
+    return true
+  }
+  if (event.output !== undefined && toolId) {
+    const result = agyText(event.output) || (typeof event.output === 'object' ? JSON.stringify(event.output) : String(event.output))
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].type === 'tool' && messages[i].toolUseId === toolId) {
+        messages[i].toolResult = result.slice(0, 20000)
+        break
+      }
+    }
+    return true
+  }
+  const text = agyText(event.delta ?? event.text ?? event.content ?? event.message)
+  if (text) {
+    if (/delta|chunk|partial|stream/.test(name)) {
+      let idx = findOpenStreamingIdx(messages)
+      if (idx === -1) {
+        messages.push({ type: 'assistant', text: '', streaming: true, timestamp })
+        idx = messages.length - 1
+      }
+      messages[idx].text = (messages[idx].text || '') + text
+    } else {
+      // A whole message: replace an open streaming copy of it instead of doubling it.
+      const openIdx = findOpenStreamingIdx(messages)
+      if (openIdx !== -1) {
+        messages[openIdx].text = text
+        messages[openIdx].streaming = false
+      } else {
+        messages.push({ type: 'assistant', text, timestamp })
+      }
+    }
+  }
+  return true
+}
+
 /** Parse a single stream-json line into SessionMessage(s) */
 export function parseStreamJsonLine(line: string, timestamp: string): SessionMessage[] {
   try {
@@ -322,6 +415,7 @@ function parseNewLines(lines: string[], messages: SessionMessage[], startToolIdx
         continue
       }
       if (handleGrokCliEvent(rawEvent, messages, now)) continue
+      if (handleAntigravityEvent(rawEvent, messages, now)) continue
     } catch {}
 
     const parsed = parseStreamJsonLine(trimmed, now)

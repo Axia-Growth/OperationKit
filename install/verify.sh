@@ -30,8 +30,11 @@
 #      First it asks the app whether ANY Claude seat can run a sandboxed
 #      session; if none can (e.g. only an old CLI-login seat, which the sandbox
 #      refuses) it fails at once with the fix instead of waiting --card-timeout.
-#   9. the card browser (Playwright/Chromium) is locked down: its OS sandbox is
-#      on, it runs as the unprivileged `ccuser` account and not as root, its
+#   9. the card browser (Playwright/Chromium) is locked down. Since obj 901742
+#      it runs in its OWN container (ok-card-browser): that container is running,
+#      holds no secret names and no volumes, the app container carries no
+#      Chromium, and the rest below is asked of the browser container. Its OS
+#      sandbox is on, it runs as an unprivileged account and not as root, its
 #      egress guard is listening, and — proved live, through the same proxy
 #      Chromium uses — the cloud metadata endpoint and an off-allowlist site are
 #      both refused while an ALLOWED origin still loads. Playwright/Chromium
@@ -39,6 +42,11 @@
 #  10. the card-browser sandbox image ok-jail-browser:local exists and the
 #      Playwright / @playwright/mcp installed in it equal the pins in
 #      app/jail/Dockerfile (docker isolation only).
+#  11. the app does NOT hold the host Docker socket (obj 901741, issue #97):
+#      no docker.sock mount on the app container, the docker-proxy sidecar is
+#      running, and — asked live from inside the app — a privileged create, a
+#      bind of / and an exec into an unlabelled container are refused while
+#      `docker ps` still works. The refusals are in the sidecar's audit log.
 # --local-only skips 4-5 (installs made with --skip-cloudflare). --skip-card
 # skips 8 (it still asks the app for its Claude seat status, read-only, to say why). Secrets are read from files, sent in
 # header files, and never printed.
@@ -327,6 +335,70 @@ fi
 log "9. card browser (Playwright / Chromium) lockdown"
 if ! bstat=$(app_internal GET /api/internal/install/browser-status 2>/dev/null); then
   fail "could not ask the app about the card browser (docker logs command-center)"
+elif [ "$(jq -r '.mode // "in-app"' <<<"$bstat")" = container ]; then
+  # obj 901742 (public issue #154): the browser runs in its OWN container,
+  # ok-card-browser, with no secrets. Every check below asks THAT container.
+  CB=ok-card-browser
+  # cb_guard URL — HTTP status the review endpoint's guard answers for URL,
+  # asked from inside the browser container (the path Chromium's traffic takes).
+  cb_guard() {
+    docker exec "$CB" node -e '
+      const u = new URL(process.argv[1])
+      const r = require("http").request({ host: "127.0.0.1", port: 3099, method: "GET", path: u.href, headers: { host: u.host }, timeout: 10000 },
+        (res) => { console.log(res.statusCode); res.resume() })
+      r.on("timeout", () => r.destroy()); r.on("error", () => console.log("000")); r.end()' "$1" 2>/dev/null | tr -d '\r' || true
+  }
+  if [ "$(docker inspect -f '{{.State.Running}}' "$CB" 2>/dev/null)" != true ]; then
+    fail "the card-browser container ($CB) is not running — docker logs $CB"
+  else
+    pass "card browser runs in its own container ($CB), not in the app container"
+    if docker exec command-center sh -c 'ls -d /usr/local/share/playwright/chromium-* 2>/dev/null; command -v chromium chromium-browser 2>/dev/null' | grep -q .; then
+      fail "the app container still carries a Chromium install (rebuild with this checkout: install/update.sh)"
+    else
+      pass "the app container carries no browser"
+    fi
+    leaked=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CB" | cut -d= -f1 \
+      | { grep -Ei '(SECRET|TOKEN|PASSW|(^|_)KEY($|_)|APIKEY|CREDENTIAL|ENCRYPT|COOKIE|SESSION|AUTH|JWT|KEK|DSN|DATABASE_URL|_PAT$|^PAT_)' || true; } | tr '\n' ' ')
+    mounts=$(docker inspect -f '{{range .Mounts}}{{.Type}}:{{.Source}} {{end}}' "$CB")
+    if [ -z "$leaked" ] && [ -z "${mounts// /}" ]; then
+      pass "card-browser container holds no secret names and no volumes"
+    else
+      fail "card-browser container is not secret-free: env names [${leaked:-none}] mounts [${mounts:-none}]"
+    fi
+    cb_uid=$(docker exec "$CB" id -u 2>/dev/null | tr -d '\r' || true)
+    if [ -n "$cb_uid" ] && [ "$cb_uid" != 0 ]; then pass "card browser runs as non-root uid $cb_uid"; else fail "card browser runs as root"; fi
+    cb_args=$(docker exec "$CB" sh -c 'for f in /proc/[0-9]*/cmdline; do tr "\0" " " <"$f"; echo; done 2>/dev/null' | grep '@playwright/mcp/cli.js' || true)
+    if [ -n "$cb_args" ] && ! grep -q -- '--no-sandbox' <<<"$cb_args" && grep -q -- '--sandbox' <<<"$cb_args"; then
+      pass "Chromium OS sandbox is ON (both MCP endpoints launch with --sandbox)"
+    else
+      fail "Chromium OS sandbox is OFF or the MCP servers are not running in $CB — set BROWSER_SANDBOX=\"on\" in $CONFIG"
+    fi
+    code=$(cb_guard http://169.254.169.254/)
+    [ "$code" = 403 ] && pass "navigation to the cloud metadata endpoint is blocked (HTTP 403 from the guard)" \
+      || fail "the card browser was NOT blocked from the cloud metadata endpoint (got '${code:-no answer}', expected 403)"
+    code=$(cb_guard http://verify-not-allowed.example.com/)
+    [ "$code" = 403 ] && pass "navigation outside the allowed origins is blocked (HTTP 403 from the guard)" \
+      || fail "an off-allowlist navigation was NOT blocked (got '${code:-no answer}', expected 403)"
+    code=$(cb_guard http://127.0.0.1:3002/api/health)
+    if [ "$code" = 200 ]; then
+      pass "navigation to an allowed origin still works (localhost → the app, HTTP 200 through the guard)"
+    elif [ "$(jq -r '.allow_loopback' <<<"$bstat")" != true ]; then
+      log "  SKIP  allowed-origin check (BROWSER_ALLOW_LOOPBACK is off on this install)"
+    else
+      fail "an ALLOWED origin did not load through the guard (got '${code:-no answer}', expected 200) — the browser policy is too tight"
+    fi
+  fi
+  pw=$(jq -r '.pins.playwright' <<<"$bstat"); cr=$(jq -r '.pins.chromium' <<<"$bstat")
+  img_pw=$(docker image inspect -f '{{index .Config.Labels "ok.browser.playwright"}}' ok-card-browser:local 2>/dev/null || true)
+  if [ -n "$pw" ] && [ "$pw" != null ] && [ "$img_pw" = "$pw" ]; then
+    pass "Playwright pinned at $pw (Chromium $cr) in ok-card-browser:local"
+  else
+    fail "the card-browser image's Playwright (${img_pw:-none}) does not match the pin ($pw) — re-run install/update.sh"
+  fi
+  while IFS= read -r w; do [ -z "$w" ] || log "  NOTE  $w"; done < <(jq -r '.warnings[]?' <<<"$bstat")
+  [ "$(jq -r '.locked_down' <<<"$bstat")" = true ] \
+    && pass "card browser is at the locked-down defaults" \
+    || log "  NOTE  one or more card-browser controls were widened on purpose (see NOTEs above)"
 else
   if [ "$(jq -r '.sandbox' <<<"$bstat")" = true ]; then
     pass "Chromium OS sandbox is ON"
@@ -416,6 +488,25 @@ else
     *)       fail "$jb_img is out of date — $jb_state; re-run install.sh / install/update.sh" ;;
   esac
 fi
+
+# 11. the Docker socket is behind the policy sidecar (obj 901741, issue #97)
+log "11. Docker API policy sidecar"
+app_mounts=$(docker inspect -f '{{range .Mounts}}{{.Source}} {{end}}' command-center 2>/dev/null || true)
+if grep -q 'docker.sock' <<<"$app_mounts"; then fail "the app container mounts the host Docker socket (= host root)"
+else pass "the app container has no Docker socket mount"; fi
+[ "$(docker inspect -f '{{.State.Running}}' ok-docker-proxy 2>/dev/null)" = true ] && pass "docker-proxy sidecar running" || fail "docker-proxy sidecar not running (docker logs ok-docker-proxy)"
+in_app() { docker exec command-center sh -lc "$1" 2>&1; }
+if in_app 'docker ps -q >/dev/null'; then pass "the app reaches Docker through the sidecar (docker ps)"
+else fail "the app cannot list its sandboxes through the sidecar: $(in_app 'docker ps' | tail -1)"; fi
+out=$(in_app 'docker run --rm --name ok-jail-verify --label ok.objective=verify --privileged ok-jail:local true' || true)
+grep -q 'docker-proxy:' <<<"$out" && pass "a privileged container is refused" || fail "a privileged container was NOT refused: $(tail -1 <<<"$out")"
+out=$(in_app 'docker run --rm --name ok-jail-verify --label ok.objective=verify -v /:/host ok-jail:local true' || true)
+grep -q 'docker-proxy:' <<<"$out" && pass "a bind of / is refused" || fail "a bind of / was NOT refused: $(tail -1 <<<"$out")"
+out=$(in_app 'docker exec ok-docker-proxy true' || true)
+grep -q 'docker-proxy:' <<<"$out" && pass "exec into an unlabelled container is refused" || fail "exec into an unlabelled container was NOT refused: $(tail -1 <<<"$out")"
+proxy_log=$OK_DIR/logs/docker-proxy/audit.jsonl
+if [ -s "$proxy_log" ] && grep -q '"decision":"deny"' "$proxy_log"; then pass "the sidecar's audit log records the refusals ($proxy_log)"
+else fail "no refusals in the sidecar's audit log $proxy_log"; fi
 
 printf '\n%d pass, %d fail\n' "$PASS_COUNT" "$FAIL_COUNT"
 [ "$FAIL_COUNT" -eq 0 ]

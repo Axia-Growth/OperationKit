@@ -26,7 +26,7 @@ export interface ProvisioningHint {
   limited_seats: number
   idle_seats: number
   thresholds: { limited_pct_24h: number; idle_sessions_24h: number }
-  by_kind: Array<{ kind: 'claude' | 'codex' | 'grok'; seats: number; limited_seats: number; idle_seats: number; verdict: Exclude<ProvisioningVerdict, 'no_seats'> }>
+  by_kind: Array<{ kind: 'claude' | 'codex' | 'grok' | 'antigravity'; seats: number; limited_seats: number; idle_seats: number; verdict: Exclude<ProvisioningVerdict, 'no_seats'> }>
   message: string
 }
 

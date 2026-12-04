@@ -22,6 +22,7 @@ import { invalidateAgentsCache, listAgents } from '../services/agent-registry.js
 import { hasAvailableSeat, seatCount } from '../services/account-router.js'
 import { resolveBrowserPolicy } from '../lib/browser-policy.js'
 import { sharedBrowserEgressProxy } from '../services/browser-egress-proxy.js'
+import { cardBrowserServiceUrl } from '../lib/card-browser-service.js'
 import { PLAYWRIGHT_VERSION, PLAYWRIGHT_MCP_VERSION, CHROMIUM_VERSION } from '../lib/browser-pins.js'
 
 const router = Router()
@@ -63,7 +64,14 @@ router.get('/seat-status', (_req, res) => {
 router.get('/browser-status', (_req, res) => {
   const policy = resolveBrowserPolicy()
   const guard = sharedBrowserEgressProxy()
+  // obj 901742: in container mode the browser AND its guard live in the
+  // separate card-browser container; install/verify.sh then checks the guard
+  // there (docker exec), not in this process.
+  const reviewService = cardBrowserServiceUrl('review')
+  const container = !!reviewService
   res.json({
+    mode: container ? 'container' : 'in-app',
+    service: { review_url: reviewService, chat_url: cardBrowserServiceUrl('chat') },
     sandbox: policy.sandbox,
     egress_guard: {
       configured: policy.egressGuard,
@@ -85,7 +93,7 @@ router.get('/browser-status', (_req, res) => {
     locked_down:
       policy.sandbox &&
       policy.egressGuard &&
-      !!guard &&
+      (container || !!guard) &&
       !policy.allowPrivateNetwork &&
       !policy.allowMetadata &&
       !policy.allowedOrigins.includes('*'),

@@ -119,6 +119,17 @@ describe('Settings → Seats', () => {
     expect(container.textContent).toContain("Connect only subscriptions you own and follow each provider's terms.")
   })
 
+  it('shows the plain-language help and a visible Priority hint on each seat (obj 902148)', async () => {
+    await render()
+    const help = container.querySelector('[data-testid="models-help"]') as HTMLElement
+    expect(help.textContent).toContain('How a model is picked for a card')
+    expect(help.textContent).toContain('What seat Priority means')
+    const hint = container.querySelector('#seat-priority-hint-seat-1') as HTMLElement
+    expect(hint.textContent).toBe('Lower numbers are tried first. Not a model rating.')
+    expect(hint.className).not.toContain('sr-only')
+    expect(container.querySelector('input[aria-describedby="seat-priority-hint-seat-1"]')).not.toBeNull()
+  })
+
   it('shows health in plain words', async () => {
     await render()
     expect(section('claude').textContent).toContain('Healthy')

@@ -42,6 +42,7 @@ const SetupPage = lazy(() => import('./components/setup/SetupPage').then(m => ({
 const SettingsBranding = lazy(() => import('./components/settings/SettingsBranding').then(m => ({ default: m.SettingsBranding })))
 const SettingsEmail = lazy(() => import('./components/settings/SettingsEmail').then(m => ({ default: m.SettingsEmail })))
 const SettingsKnowledgeSearch = lazy(() => import('./components/settings/SettingsKnowledgeSearch').then(m => ({ default: m.SettingsKnowledgeSearch })))
+const SettingsFullAuto = lazy(() => import('./components/settings/SettingsFullAuto').then(m => ({ default: m.SettingsFullAuto })))
 const AccountSettings = lazy(() => import('./components/AccountSettings').then(m => ({ default: m.AccountSettings })))
 const NeedsYouPage = lazy(() => import('./components/decisions/NeedsYouPage').then(m => ({ default: m.NeedsYouPage })))
 const JobsBoard = lazy(() => import('./components/JobsBoard').then(m => ({ default: m.JobsBoard })))
@@ -218,8 +219,8 @@ function AppContent() {
           <Route path="/assistant" element={<Navigate to={HAS_CHAT_PAGE ? '/chat' : '/'} replace />} />
           <Route path="/mentor" element={<Navigate to={HAS_CHAT_PAGE ? '/chat' : '/'} replace />} />
           <Route path="/assistant" element={<Navigate to={HAS_CHAT_PAGE ? '/chat' : '/'} replace />} />
-          <Route path="/chat" element={<AgentChatPage />} />
-          <Route path="/chat/:slug" element={<AgentChatPage />} />
+          <Route path="/chat" element={<AgentChatPage workspace={workspace} />} />
+          <Route path="/chat/:slug" element={<AgentChatPage workspace={workspace} />} />
           {/* obj 900867: a Context-shaped skeleton while the page's code loads, not the generic card grid. */}
           <Route path="/knowledge" element={<Suspense fallback={<ContextSkeleton />}><DocsPage workspace={workspace} /></Suspense>} />
           <Route path="/knowledge/setup" element={<KbSetupPage workspace={workspace} />} />
@@ -243,6 +244,7 @@ function AppContent() {
             <Route path="branding" element={<SettingsBranding />} />
             <Route path="email" element={<SettingsEmail />} />
             <Route path="knowledge-search" element={<SettingsKnowledgeSearch />} />
+            <Route path="full-auto" element={<SettingsFullAuto />} />
             {/* Old bookmarks (pre sprint-4b-reorg, obj 900496), plus older ones before that.
                 SettingsPage itself does the real redirect; these just need to match so the
                 router mounts SettingsPage at all for these URLs. */}

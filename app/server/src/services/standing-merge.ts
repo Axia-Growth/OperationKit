@@ -48,6 +48,12 @@
  * per grant in that chat and once per card on the card, with the date it
  * ended and where to renew it.
  *
+ * Full Auto (obj 901865): when an admin switched Full Auto on for a bot in a
+ * workspace, that bot's ACTIVE merge grant there counts as if "Merge without
+ * asking me each time" were ticked (`listStandingGrants` + `findActiveGrant`).
+ * Per bot: another bot's Full Auto never counts. Same sweep, same
+ * `mergeUnderGrant`, same refusals. No grant = nothing merges, Full Auto or not.
+ *
  * Never read or written here: `settings.auto_merge_enabled`. Never done here:
  * deploy, migration, any change to the grant.
  */
@@ -242,7 +248,7 @@ function denyAudit(db: Database.Database, card: CardRow, g: StandingGrantRow, sl
 export async function runStandingMergeSweep(deps: StandingMergeDeps = {}): Promise<StandingMergeResult[]> {
   const db = deps.db ?? getDb()
   const now = deps.now?.() ?? new Date()
-  const grants = listStandingGrants(db)
+  const grants = listStandingGrants(db, now)
   if (grants.length === 0) return [] // no switch ever ticked: nothing to do, nothing read
 
   const bits = await loadChatBits()
@@ -317,7 +323,8 @@ async function attemptCard(
   slug: string,
   botLabel: string,
 ): Promise<StandingMergeResult> {
-  const message = `Standing merge: ${botLabel} merges its own passed card under grant #${g.id} ("Merge without asking me each time"), without being asked.`
+  const why = Number(g.via_full_auto) === 1 ? `Full Auto is on for ${slug} in workspace "${g.workspace}"` : '"Merge without asking me each time"'
+  const message = `Standing merge: ${botLabel} merges its own passed card under grant #${g.id} (${why}), without being asked.`
   const refuse = (code: string, error: string, grantId = g.id): StandingMergeResult => {
     noteRefusal(db, bits, card, key, { code, error, grantId, bot: g.bot_name, slug })
     ciWaitSince.delete(key)
@@ -379,8 +386,8 @@ async function attemptCard(
     const tail = r.status === 200 ? 'Card done.' : `The card could not be marked done (${body.error ?? `status ${r.status}`}); it stays in review.`
     postChat(
       db, bits, deps, grantor.id, slug,
-      `Merged PR #${prNumber} for card #${card.id} on my own, under your standing merge grant #${d.grantId}: AI review passed and CI was green. ${tail} Merged, not live until you deploy.`,
-      { kind: 'standing_merge', objective_id: card.id, pr_number: prNumber, pr_url: body.pr_url ?? card.pr_url, grant_id: d.grantId },
+      `Merged PR #${prNumber} for card #${card.id} on my own, under your ${Number(g.via_full_auto) === 1 ? 'merge grant' : 'standing merge grant'} #${d.grantId}${Number(g.via_full_auto) === 1 ? ' with Full Auto on' : ''}: AI review passed and CI was green. ${tail} Merged, not live until you deploy.`,
+      { kind: 'standing_merge', objective_id: card.id, pr_number: prNumber, pr_url: body.pr_url ?? card.pr_url, grant_id: d.grantId, ...(Number(g.via_full_auto) === 1 ? { full_auto: true } : {}) },
     )
     if (r.status !== 200) {
       // Merged but not done: never try this review again (the PR is no longer open).

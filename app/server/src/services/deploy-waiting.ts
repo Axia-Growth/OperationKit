@@ -184,7 +184,12 @@ export function buildWaitingEntries(db: Database, repo: string, commits: readonl
     const card = pr != null && repo ? findCard(db, repo, pr) : null
     const cl = pr != null && repo ? changelogRow(db, repo, pr) : null
     let mergedBy: MergedBy = { kind: 'unknown' }
-    const gm = pr != null && repo ? findGrantMerge(db, repo, pr) : null
+    let gm: ReturnType<typeof findGrantMerge> = null
+    try {
+      gm = pr != null && repo ? findGrantMerge(db, repo, pr) : null
+    } catch {
+      gm = null // display only: an unreadable audit table shows "unknown", it decides nothing
+    }
     if (gm) mergedBy = { kind: 'bot_grant', bot: gm.bot, grant_id: gm.grantId }
     else if (card && autoMerged(db, card.id)) mergedBy = { kind: 'auto_merge' }
     else if (cl?.merged_by) mergedBy = { kind: 'person', login: cl.merged_by }

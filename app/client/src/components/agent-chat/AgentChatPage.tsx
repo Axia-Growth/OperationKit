@@ -1533,7 +1533,11 @@ export function FoldedActivity({ messages, agent, onOpenActivity }: { messages: 
 
 // ── page ──
 
-export function AgentChatPage() {
+/**
+ * `workspace` (obj 901867) is the top bar's selection (one slug, or 'all'); it
+ * scopes the sidebar's Running work section. Omitted = no such section.
+ */
+export function AgentChatPage({ workspace }: { workspace?: string } = {}) {
   const { slug } = useParams<{ slug?: string }>()
   const navigate = useNavigate()
   // ?prompt= pre-fills the message box (obj 900672) — e.g. the Agents page's
@@ -1669,7 +1673,7 @@ export function AgentChatPage() {
           title="No bots yet"
           description={
             isAdmin
-              ? 'A bot is one file in the agents folder on the server. New bot walks you through making one, or try the demo: a personal assistant bot with a made-up inbox and calendar.'
+              ? 'A bot is an assistant you talk to here. Tell it the outcome you want and it hands bigger jobs to the board. Try the demo, a personal assistant with a made-up inbox and calendar, or press New bot.'
               : 'Your administrator has not added any bots yet.'
           }
           action={
@@ -1700,6 +1704,7 @@ export function AgentChatPage() {
           sidebar={sidebar}
           liveStatus={liveStatus}
           onNeedsYou={s => navigate(`/chat/${s}?view=work`)}
+          workspace={workspace}
           onAgentChanged={mergeAgent}
           onAgentDeleted={gone => {
             if (gone === active?.slug) navigate('/chat')

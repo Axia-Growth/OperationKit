@@ -18,6 +18,8 @@ const WS_JSON = path.join(DIR, 'ai-workspace', 'workspaces.json')
 process.env.DB_PATH = TMP_DB
 process.env.JWT_SECRET = 'test-secret-repo-reg'
 process.env.WORKSPACES_JSON_PATH = WS_JSON
+// The credential helper is only set on a checkout inside the projects folder (CodeQL js/path-injection).
+process.env.PROJECTS_DIR = path.join(DIR, 'projects')
 
 const { initDb, getDb } = await import('../db/index.js')
 // obj 900803: a fresh DB no longer seeds the author's workspaces — this suite uses them.
@@ -106,6 +108,16 @@ describe('POST /api/admin/workspaces/:slug/repos — registration side effects',
     const repo = gitRepo('delta')
     await post('/api/admin/workspaces/example/repos', { name: 'delta', repo_path: repo })
     expect(localHelper(repo)).toBe('!gh auth git-credential')
+  })
+
+  it('a repo registered OUTSIDE the projects folder is still registered, but gets no credential helper', async () => {
+    const repo = path.join(DIR, 'elsewhere', 'omega')
+    fs.mkdirSync(repo, { recursive: true })
+    execFileSync('git', ['init', '-q', repo])
+    const r = await post('/api/admin/workspaces/example/repos', { name: 'omega', repo_path: repo })
+    expect(r.status).toBe(201)
+    expect(localHelper(repo)).toBe('')
+    expect(resolveWorkdir(obj({ project: 'omega' }))).toBe(repo)
   })
 
   it('keeps an existing repo-local credential helper', async () => {

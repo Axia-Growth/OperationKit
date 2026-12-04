@@ -4,6 +4,7 @@
 import type Database from 'better-sqlite3'
 import { notify } from '../../services/notifier.js'
 import { CLAUDE_MODEL_CATALOG, type ClaudeCatalogEntry } from '../../lib/claude-model-catalog.js'
+import { ANTIGRAVITY_SEED_MODELS } from '../../services/antigravity-engine.js'
 
 /**
  * Make every `seed: true` entry of the curated Claude catalog selectable, ONCE
@@ -81,7 +82,7 @@ export function initModelsSchema(db: Database.Database): void {
     CREATE TABLE IF NOT EXISTS models (
       id TEXT PRIMARY KEY,
       label TEXT NOT NULL,
-      engine TEXT NOT NULL DEFAULT 'claude' CHECK(engine IN ('claude', 'codex', 'grok')),
+      engine TEXT NOT NULL DEFAULT 'claude' CHECK(engine IN ('claude', 'codex', 'grok', 'antigravity')),
       enabled INTEGER NOT NULL DEFAULT 1,
       is_default INTEGER NOT NULL DEFAULT 0,
       is_planner INTEGER NOT NULL DEFAULT 0,
@@ -112,7 +113,7 @@ export function initModelsSchema(db: Database.Database): void {
       CREATE TABLE models_grok_mig (
         id TEXT PRIMARY KEY,
         label TEXT NOT NULL,
-        engine TEXT NOT NULL DEFAULT 'claude' CHECK(engine IN ('claude', 'codex', 'grok')),
+        engine TEXT NOT NULL DEFAULT 'claude' CHECK(engine IN ('claude', 'codex', 'grok', 'antigravity')),
         enabled INTEGER NOT NULL DEFAULT 1,
         is_default INTEGER NOT NULL DEFAULT 0,
         is_planner INTEGER NOT NULL DEFAULT 0,
@@ -257,6 +258,11 @@ export function initModelsSchema(db: Database.Database): void {
   // later catalog entry — selectable without another hand-written block above.
   seedCatalogModels(db)
 
+  // Antigravity engine (obj 901948): allow engine='antigravity' on an existing
+  // table, then file the Gemini 4 Neon rows once.
+  ensureAntigravityEngine(db)
+  seedAntigravityModels(db)
+
   // Disabled-model rescue (2026-06-19, bug #836). Defense-in-depth safety net.
   // The 2026-06-13 registry cutover repointed existing objective row VALUES off
   // the dead 'claude-fable-5' but left the objectives.model column DEFAULT as
@@ -316,4 +322,82 @@ export function initModelsSchema(db: Database.Database): void {
     console.error('[db] disabled-model rescue failed (non-fatal):', err)
   }
 
+}
+
+/**
+ * Older DBs carry CHECK(engine IN ('claude','codex','grok')). SQLite cannot
+ * alter a CHECK, so the table is rebuilt with the same columns (read from
+ * PRAGMA, so later columns such as source/discovered_at/last_seen_at survive)
+ * and the wider CHECK. No-op when the probe insert already succeeds.
+ */
+export function ensureAntigravityEngine(db: Database.Database): void {
+  const allowed = (() => {
+    try {
+      db.prepare("INSERT INTO models (id,label,engine,enabled,is_default,is_planner,sort_order) VALUES ('__agy_probe__','x','antigravity',0,0,0,999)").run()
+      db.prepare("DELETE FROM models WHERE id = '__agy_probe__'").run()
+      return true
+    } catch {
+      return false
+    }
+  })()
+  if (allowed) return
+  const cols = db.prepare('PRAGMA table_info(models)').all() as { name: string; type: string; notnull: number; dflt_value: string | null; pk: number }[]
+  const defs = cols.map(c => {
+    if (c.name === 'engine') return "engine TEXT NOT NULL DEFAULT 'claude' CHECK(engine IN ('claude', 'codex', 'grok', 'antigravity'))"
+    const parts = [c.name, c.type || 'TEXT']
+    if (c.pk) parts.push('PRIMARY KEY')
+    if (c.notnull && !c.pk) parts.push('NOT NULL')
+    if (c.dflt_value !== null) parts.push(`DEFAULT ${/^[A-Za-z_]+\(/.test(c.dflt_value) ? `(${c.dflt_value})` : c.dflt_value}`)
+    return parts.join(' ')
+  })
+  const names = cols.map(c => c.name).join(', ')
+  db.pragma('foreign_keys = OFF')
+  try {
+    db.transaction(() => {
+      db.exec(`
+        DROP INDEX IF EXISTS idx_models_one_default;
+        DROP INDEX IF EXISTS idx_models_one_planner;
+        CREATE TABLE models_agy_mig (${defs.join(', ')});
+        INSERT INTO models_agy_mig (${names}) SELECT ${names} FROM models;
+        DROP TABLE models;
+        ALTER TABLE models_agy_mig RENAME TO models;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_models_one_default ON models(is_default) WHERE is_default = 1;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_models_one_planner ON models(is_planner) WHERE is_planner = 1;
+      `)
+    })()
+  } finally {
+    db.pragma('foreign_keys = ON')
+  }
+  console.log("[db] models: engine CHECK widened for 'antigravity'")
+}
+
+/**
+ * File the Gemini 4 Neon rows ONCE per install (marker in model_catalog_seeds,
+ * created by seedCatalogModels), enabled. They are invisible in every picker
+ * until a Google subscription seat is signed in (model-registry
+ * listEnabledModels), so seeding them changes nothing for an install that never
+ * connects one. An admin who switches a row off later is never overridden.
+ */
+export function seedAntigravityModels(db: Database.Database): string[] {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS model_catalog_seeds (
+      model_id TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `)
+  const done = db.prepare('SELECT 1 FROM model_catalog_seeds WHERE model_id = ?')
+  const mark = db.prepare('INSERT OR IGNORE INTO model_catalog_seeds (model_id) VALUES (?)')
+  const ins = db.prepare(
+    "INSERT OR IGNORE INTO models (id, label, engine, enabled, is_default, is_planner, sort_order) VALUES (?, ?, 'antigravity', 1, 0, 0, ?)",
+  )
+  const applied: string[] = []
+  db.transaction(() => {
+    for (const m of ANTIGRAVITY_SEED_MODELS) {
+      if (done.get(m.id)) continue
+      if (ins.run(m.id, m.label, m.sort_order).changes > 0) applied.push(m.id)
+      mark.run(m.id)
+    }
+  })()
+  if (applied.length) console.log(`[db] models: filed ${applied.join(', ')} (hidden until a Google AI subscription seat is connected)`)
+  return applied
 }

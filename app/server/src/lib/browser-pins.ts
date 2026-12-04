@@ -13,7 +13,8 @@
  *     like the Chrome 157 security release makes urgent.
  *
  * Pinning also makes the UPDATE an explicit, reviewable act: bump the three
- * constants here, bump the matching ARG lines in `app/Dockerfile`, rebuild.
+ * constants here, bump the matching ARG lines in `app/browser/Dockerfile` (the card-browser
+ * container, obj 901742) and `app/jail/Dockerfile`, rebuild.
  * `browser-pins.test.ts` fails the gate if those two drift apart, so there is
  * no way to update one and forget the other.
  *
@@ -24,7 +25,7 @@
  *        … then read `package/browsers.json` → browsers[name=chromium].browserVersion
  *   3. Pick the @playwright/mcp release whose own playwright-core dependency
  *      expects the same Chromium revision (see PLAYWRIGHT_MCP_VERSION).
- *   4. Update the constants below AND the ARGs in app/Dockerfile.
+ *   4. Update the constants below AND the ARGs in app/browser/Dockerfile + app/jail/Dockerfile.
  *   5. `bash install/update.sh --config client.conf` (rebuilds the image), then
  *      `bash install/verify.sh --config client.conf` (proves sandbox + policy).
  */

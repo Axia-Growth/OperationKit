@@ -13,10 +13,13 @@ import { getEffectiveGateMode, buildVisionRubricBlock, isBackendOnlyChange, type
 import { maskWorkerScratch, buildReviewerArtifactBlock } from './prompt-builder.js'
 import { buildReviewerKbAccessBlock } from './kb-access-prompt.js'
 import { hasLockedCriteria } from './review-rubric.js'
+import { standingRulesPromptLines } from './outcome-intake.js'
 import { resolveBrowserPolicy, type BrowserPolicy } from '../lib/browser-policy.js'
 import { buildPlaywrightMcpArgs, resolveChromiumBinary, writePlaywrightMcpConfig } from '../lib/card-browser.js'
 import { sharedBrowserEgressProxy } from './browser-egress-proxy.js'
+import { cardBrowserServiceUrl, writeRemotePlaywrightMcpConfig } from '../lib/card-browser-service.js'
 import { resolveBrandName } from './branding-config.js'
+import { buildReviewerTouchedAreaBlock } from '../lib/touched-area-health.js'
 
 const TMUX_SCRIPT_DIR = process.env.CC_SCRIPT_DIR || '/tmp/cc-scripts'
 
@@ -420,6 +423,8 @@ export function buildReviewerPrompt(
     // "the reviewer prompt never carries the scratch path" is asserted in
     // reviewer-prompt-mask.test.ts.
     buildReviewerArtifactBlock(objective),
+    // obj 901764: the workspace's standing outcome rules not already in the criteria. None = no element.
+    ...standingRulesPromptLines(() => getDb() as never, objective, 'reviewer').map(l => maskWorkerScratch(l)),
     '',
     buildReviewerKbAccessBlock(objective).join('\n'),
     '',
@@ -433,6 +438,9 @@ export function buildReviewerPrompt(
     '## Files touched by the worker session',
     filesTouched.length > 0 ? filesTouched.map(f => `- ${f}`).join('\n') : '(none captured)',
     '',
+    // obj 901769 — only cards with a linked repo get the worker's bounded
+    // cleanup rule, so only they get the sprawl/regression check.
+    objective.project ? buildReviewerTouchedAreaBlock(filesTouched) : '',
     '## Where the worker\'s deliverable lives (READ BEFORE GRADING)',
     'Your shell may start in a GENERIC agent dir, NOT the deliverable repo — especially when'
       + ' this objective has no linked project. The worker almost never edits `main`; it works on'
@@ -557,12 +565,34 @@ export function isDelegatorWorkerObjective(objective: Objective): boolean {
 // Re-exported here so existing importers keep working.
 export { buildPlaywrightMcpArgs }
 
-export function writeReviewerPlaywrightMcpConfig(sessionId: string, homeDir: string): string | null {
+export function writeReviewerPlaywrightMcpConfig(
+  sessionId: string,
+  homeDir: string,
+  opts: { env?: NodeJS.ProcessEnv; chromiumPresent?: (bin: string) => boolean } = {},
+): string | null {
   try {
+    const outPath = path.join(TMUX_SCRIPT_DIR, `${sessionId}.mcp.json`)
+    // obj 901742 (public issue #154): the browser runs in its OWN secret-free
+    // container. The session gets the same `playwright` MCP server, over HTTP
+    // on the internal network; Chromium, its guard and its policy live there.
+    const remote = cardBrowserServiceUrl('review', opts.env)
+    if (remote) return writeRemotePlaywrightMcpConfig(outPath, remote, 0o666)
+
+    // Legacy in-app browser: only an app image built before obj 901742 carries
+    // Chromium. Without one, register NO browser rather than a server that
+    // cannot launch (the reviewer falls back to mechanism checks, as it does
+    // for a backend-only change).
     const profileDir = path.join(homeDir, '.cache', 'playwright-mcp')
     // Resolve the shared Chromium install (PLAYWRIGHT_BROWSERS_PATH); newest
     // chromium-* dir rather than a hardcoded version (lib/card-browser.ts).
     const chromiumBin = resolveChromiumBinary()
+    if (!(opts.chromiumPresent ?? fs.existsSync)(chromiumBin)) {
+      console.error(
+        `[card-browser] no browser for ${sessionId}: CARD_BROWSER_SERVICE_URL is not set and this app ` +
+        'image has no Chromium (since obj 901742 the card browser runs in its own container).',
+      )
+      return null
+    }
 
     const policy = resolveBrowserPolicy()
     let proxyPort: number | null = null
@@ -582,7 +612,7 @@ export function writeReviewerPlaywrightMcpConfig(sessionId: string, homeDir: str
     }
 
     return writePlaywrightMcpConfig({
-      outPath: path.join(TMUX_SCRIPT_DIR, `${sessionId}.mcp.json`),
+      outPath,
       profileDir,
       chromiumBin,
       policy,

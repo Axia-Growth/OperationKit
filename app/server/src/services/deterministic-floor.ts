@@ -25,12 +25,15 @@ export {
 } from './deterministic-floor-run.js'
 
 export {
+  buildGateHoldNote,
   evaluateFloorGate,
   logFloorMilestoneRow,
+  recordGateHold,
   recordFloorRunRow,
   type FloorGateDecision,
   type FloorGateDeps,
   type FloorObjectiveRef,
+  type GateHoldReason,
 } from './deterministic-floor-gate.js'
 
 export {

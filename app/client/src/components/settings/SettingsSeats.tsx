@@ -21,13 +21,15 @@ import { SeatClaudeSignIn } from './SeatClaudeSignIn'
 import { ProvisioningBanner, SeatUsageStats, type ProvisioningHint, type SeatUsage } from './SeatUsage'
 import { ProviderKeysSection } from './ProviderKeysSection'
 import { SeatRotationPanel } from './SeatRotationPanel'
+import { ReviewerModelPanel } from './ReviewerModelPanel'
 import { ModelsModule } from '../ModelsModule'
+import { ModelsHelp, PRIORITY_FIELD_HINT } from './ModelsHelp'
 import { Select } from '../ui/Select'
 
 export type { ProvisioningHint, SeatUsage } from './SeatUsage'
 
 // ── Types (mirror server/src/services/seat-credentials.ts SeatSummary) ──────
-export type SeatKind = 'claude' | 'codex' | 'grok'
+export type SeatKind = 'claude' | 'codex' | 'grok' | 'antigravity'
 export type SeatHealth = 'healthy' | 'cooling_down' | 'needs_reconnect' | 'needs_admin' | 'credits_exhausted' | 'disabled'
 
 export interface SeatSummary {
@@ -68,8 +70,11 @@ const ENGINES: { kind: SeatKind; name: string; empty: string }[] = [
   { kind: 'claude', name: 'Claude', empty: 'No Claude seats yet — sessions use the server token if one is set' },
   { kind: 'codex', name: 'Codex', empty: 'No Codex seats' },
   { kind: 'grok', name: 'Grok', empty: 'No Grok seats' },
+  // obj 901948: a Google AI Ultra / Pro subscription signed in to Google's agy CLI.
+  // Runs Gemini 4 Neon cards; the model only appears in pickers once one is signed in.
+  { kind: 'antigravity', name: 'Google AI', empty: 'No Google AI seats — Gemini 4 Neon stays hidden until one is signed in' },
 ]
-const ENGINE_NAME: Record<SeatKind, string> = { claude: 'Claude', codex: 'Codex', grok: 'Grok' }
+const ENGINE_NAME: Record<SeatKind, string> = { claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Google AI' }
 
 const TEST_COPY: Record<TestOutcome, { ok: boolean; text: string }> = {
   healthy: { ok: true, text: 'works.' },
@@ -95,6 +100,16 @@ export function newIdempotencyKey(): string {
 /** A Claude seat not on the in-app sign-in yet (pasted token, older flows) is offered it by name. */
 export function offersClaudeSignIn(seat: Pick<SeatSummary, 'kind' | 'credential'>): boolean {
   return seat.kind === 'claude' && seat.credential.source !== 'oauth'
+}
+
+/** After a Google AI seat signs in: which Gemini models its subscription offers (obj 901948). */
+export function modelsNote(models?: { listed: string[]; error?: string }): string {
+  if (!models) return ''
+  if (models.error || models.listed.length === 0) return ' Could not read its model list yet; use Test to try again.'
+  const neon = models.listed.filter(m => /neon/i.test(m))
+  return neon.length > 0
+    ? ` Gemini 4 Neon is now in the model picker (${neon.join(', ')}).`
+    : ` This subscription lists ${models.listed.length} Gemini model${models.listed.length === 1 ? '' : 's'} but no Gemini 4 Neon.`
 }
 
 function errText(err: unknown, fallback: string): string {
@@ -523,7 +538,7 @@ function SeatCard({ seat, onChange, onRemoved, onNotice, confirm }: {
             disabled={busy === 'priority'}
             aria-describedby={`seat-priority-hint-${seat.id}`}
           />
-          <span id={`seat-priority-hint-${seat.id}`} className="sr-only">Lower numbers are used first.</span>
+          <span id={`seat-priority-hint-${seat.id}`} className="text-xs text-fg-3">{PRIORITY_FIELD_HINT}</span>
         </Field>
         {!renaming && <Button variant="ghost" onClick={() => { setLabelDraft(seat.label); setRenaming(true) }} disabled={!!busy}>Rename</Button>}
         <Button variant="secondary" onClick={() => void test()} loading={busy === 'test'} disabled={!!busy && busy !== 'test'}>
@@ -582,10 +597,10 @@ function SeatCard({ seat, onChange, onRemoved, onNotice, confirm }: {
         <SeatDeviceLogin<SeatSummary>
           seatId={seat.id}
           engine={ENGINE_NAME[seat.kind]}
-          onSuccess={s => {
+          onSuccess={(s, models) => {
             if (s) onChange(s)
             setRotating(false)
-            onNotice({ ok: true, text: `${name} is signed in.` })
+            onNotice({ ok: true, text: `${name} is signed in.${modelsNote(models)}` })
           }}
           onCancel={() => setRotating(false)}
         />
@@ -659,10 +674,10 @@ function EngineSection({ kind, name, empty, seats, onSeat, onRemoved, onNotice, 
         <SeatDeviceLogin<SeatSummary>
           seatId={loginSeat}
           engine={name}
-          onSuccess={s => {
+          onSuccess={(s, models) => {
             if (s) onSeat(s)
             setLoginSeat(null)
-            onNotice({ ok: true, text: `${s?.label || `${name} seat`} is signed in.` })
+            onNotice({ ok: true, text: `${s?.label || `${name} seat`} is signed in.${modelsNote(models)}` })
           }}
           onCancel={() => setLoginSeat(null)}
         />
@@ -867,7 +882,7 @@ export function SeatPool({ refreshMs }: { refreshMs?: number } = {}) {
   }, [])
 
   const byKind = useMemo(() => {
-    const groups: Record<SeatKind, SeatSummary[]> = { claude: [], codex: [], grok: [] }
+    const groups: Record<SeatKind, SeatSummary[]> = { claude: [], codex: [], grok: [], antigravity: [] }
     for (const s of seats ?? []) (groups[s.kind] ?? groups.claude).push(s)
     for (const k of Object.keys(groups) as SeatKind[]) groups[k].sort((a, b) => a.priority - b.priority)
     return groups
@@ -919,6 +934,8 @@ export function SettingsSeats() {
   const [notice, setNotice] = useState<Notice>(null)
   return (
     <div className="space-y-6">
+      <ModelsHelp />
+
       <SettingsSection
         title="Subscription seats"
         description="Subscriptions sessions run on. Each card uses the healthy seat with the lowest priority number for its engine; a seat that hits a limit cools down and the next one takes over."
@@ -943,6 +960,8 @@ export function SettingsSeats() {
       <FailoverPanel onNotice={setNotice} />
 
       <ModelsModule />
+
+      <ReviewerModelPanel />
     </div>
   )
 }

@@ -5,38 +5,29 @@
 // driver, but chat bots (any model — Grok, OpenAI, Claude — through
 // agent-chat/engine.ts's ChatProvider tool-calling loop) have no browser tool
 // at all today, because MCP's stdio-subprocess model only maps onto a Claude
-// Code CLI spawn. This is the Node-side tool wrapper that gap calls for: it
-// drives the SAME pinned Chromium (lib/browser-pins.ts) and the SAME egress
-// guard / sandbox policy (lib/browser-policy.ts, services/browser-egress-
-// proxy.ts) the reviewer's Playwright MCP config uses — just in-process via
-// `playwright-core`, one disposable browser per call, never a persistent
-// profile (that is phase 2 of the recommendation, not built here).
+// Code CLI spawn. This is the Node-side tool wrapper that gap calls for: the
+// SAME pinned Chromium (lib/browser-pins.ts) under the SAME egress guard /
+// sandbox policy (lib/browser-policy.ts, services/browser-egress-proxy.ts)
+// the reviewer's Playwright MCP uses, one disposable page per call, never a
+// persistent profile (phase 2 of the recommendation, not built here).
 //
-// Isolation (obj 901027 security review, round 2 — this is the still-current
-// design after that pass; it still runs as a child of the main app process,
-// in the same container as the secrets store and the AI logins, same as the
-// reviewer's own Playwright MCP browser does today. Moving it into a jail or a
-// separate container is the real fix for that and is tracked as a fast-follow,
-// not done here):
+// Isolation. Since obj 901742 (public issue #154) the browser runs ONLY in the
+// separate, secret-free card-browser container: this tool speaks MCP to the
+// container's chat endpoint (CARD_BROWSER_CHAT_SERVICE_URL); the app image has
+// no Chromium and no playwright-core, so with no URL set the tool is refused.
 //   - OS sandbox: ALWAYS on. `CARD_BROWSER_SANDBOX=off` used to just add
-//     `--no-sandbox` and keep going; it now REFUSES to launch instead (fail
-//     closed) — see `hostCardBrowser` below. A renderer that can escape its own
-//     process sandbox in a container with no further isolation is a much worse
-//     outcome than a chat tool being briefly unavailable.
-//   - Egress: this tool gets its OWN egress-proxy instance
-//     (`chatBrowserEgressProxy`, NOT `sharedBrowserEgressProxy`), forced to
-//     `allowLoopback: false, allowPrivateNetwork: false, allowMetadata: false`
-//     no matter what this install's reviewer-browser policy says — the
-//     reviewer's own proxy is shared across every reviewer run and may
-//     legitimately need `allowLoopback=true` to preview the install's own
-//     site; the chat browser never does, so it never inherits that. On top
-//     of that, `assertPublicDestination` below independently resolves and
-//     refuses loopback/private/metadata destinations before Chromium ever
-//     opens the page, for the FIRST request only (see its own doc comment for
-//     why a redirect still needs the proxy's per-hop check, not just this).
-//     Fails CLOSED: refuses to launch at all if the egress guard is not
-//     running (`CARD_BROWSER_EGRESS_GUARD=off`), rather than falling back to
-//     unrestricted egress.
+//     `--no-sandbox` and keep going; it now REFUSES (fail closed) — see
+//     `hostCardBrowser` below.
+//   - Egress: the chat endpoint has its OWN guard in the container, forced to
+//     `strictChatBrowserPolicy` (`allowLoopback: false, allowPrivateNetwork:
+//     false, allowMetadata: false`) no matter what this install's reviewer
+//     policy says — the reviewer's guard may legitimately allow loopback to
+//     preview the install's own site; the chat browser never does. On top of
+//     that, `assertPublicDestination` below independently resolves and
+//     refuses loopback/private/metadata destinations before the browser ever
+//     opens the page, for the FIRST request only (a redirect still needs the
+//     guard's per-hop check). Fails CLOSED: refused if the egress guard is
+//     switched off (`CARD_BROWSER_EGRESS_GUARD=off`).
 //
 // Reach: `id` is optional. Named, it must be a card this bot owns or has Full
 // access to (sandboxCardAccess, card-sandbox-tools.ts — which itself now also
@@ -63,54 +54,28 @@
 // shape card-sandbox-tools.ts writes.
 import { getDb } from '../../db/index.js'
 import type { Objective } from '@operationkit/shared'
-import { isLoopbackAddress, isMetadataAddress, isPrivateAddress, resolveBrowserPolicy, type BrowserPolicy } from '../../lib/browser-policy.js'
-import { resolveChromiumBinary } from '../../lib/browser-pins.js'
-import { resolveTarget, startBrowserEgressProxy, type EgressProxyHandle } from '../browser-egress-proxy.js'
+import { isLoopbackAddress, isMetadataAddress, isPrivateAddress, resolveBrowserPolicy, strictChatBrowserPolicy } from '../../lib/browser-policy.js'
+import { resolveTarget } from '../browser-egress-proxy.js'
+import { CardBrowserRefusedError, cardBrowserServiceUrl, remoteCardBrowserScreenshot } from '../../lib/card-browser-service.js'
 import { saveSandboxScreenshot } from './sandbox-screenshots.js'
 import { sandboxCardAccess, writeSandboxAudit } from './card-sandbox-tools.js'
 import { agentHasTool, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tools.js'
 
 // ── the chat browser's OWN egress guard (obj 901027 security review, point B.2) ──
 //
-// The reviewer's shared guard (services/browser-egress-proxy.ts's
-// `sharedBrowserEgressProxy`) is started once at boot with THIS install's
-// configured policy, which may well have `allowLoopback: true` (the default).
-// The chat browser used to force loopback destinations through that SAME
-// shared instance via Chromium's proxy-bypass-list — which meant a redirect
-// (or any subresource fetch) to `http://127.0.0.1:3002/api/internal/...` was
-// evaluated against the REVIEWER's loopback policy, not a chat-browser-
-// specific one, and with `CARD_BROWSER_ALLOWED_ORIGINS='*'` any public page
-// could 302 there and get screenshotted. This tool now starts and owns a
-// SEPARATE proxy instance, always strict, independent of whatever the
-// reviewer's env says.
-let chatGuard: EgressProxyHandle | null = null
-let chatGuardStarting: Promise<EgressProxyHandle> | null = null
+// The chat browser never shares the reviewer's guard (which may allow
+// loopback to preview this install's own site). Since obj 901742 its guard
+// lives in the card-browser container, in front of the chat endpoint, always
+// under the strict policy below.
 
 /**
  * The chat browser's policy is the install's own (for which public origins it
  * may reach) with loopback/private/metadata ALWAYS stripped back to refused —
  * exported so a test can prove this independent of starting a real proxy.
  */
-export function strictChatBrowserPolicy(policy: BrowserPolicy): BrowserPolicy {
-  return { ...policy, allowLoopback: false, allowPrivateNetwork: false, allowMetadata: false }
-}
-
-/** Lazily start (once) this tool's own strict egress guard. Never shared with the reviewer's. */
-async function chatBrowserEgressProxy(policy: BrowserPolicy): Promise<EgressProxyHandle> {
-  if (chatGuard) return chatGuard
-  if (!chatGuardStarting) {
-    chatGuardStarting = startBrowserEgressProxy(strictChatBrowserPolicy(policy), { port: 0 })
-      .then(h => { chatGuard = h; return h })
-      .catch(err => { chatGuardStarting = null; throw err })
-  }
-  return chatGuardStarting
-}
-
-/** Test-only: drop the cached guard so each test gets a fresh instance/port. */
-export function resetChatBrowserEgressProxyForTests(): void {
-  chatGuard = null
-  chatGuardStarting = null
-}
+// Lives in lib/browser-policy.ts since obj 901742: the separate card-browser
+// container serves the chat endpoint under the SAME strict policy.
+export { strictChatBrowserPolicy }
 
 function obj(props: Record<string, unknown>, required: string[] = []): Record<string, unknown> {
   return { type: 'object', properties: props, required, additionalProperties: false }
@@ -184,53 +149,35 @@ export async function assertPublicDestination(url: URL): Promise<void> {
   }
 }
 
-/** The real host: a one-shot headless Chromium launch through playwright-core, reusing the pinned binary. Fails closed if the OS sandbox or the egress guard is off/unavailable. */
+/** The real host: one screenshot through the card-browser container's strict chat endpoint. Fails closed if the OS sandbox or the egress guard is off, or no container is configured. */
 export const hostCardBrowser: CardBrowserHost = async (url, opts) => {
   const policy = resolveBrowserPolicy()
   if (!policy.sandbox) {
     // obj 901027 security review, point B.1: this used to add --no-sandbox
-    // and launch anyway. The chat browser runs in the SAME container as the
-    // secrets store and AI logins with no further isolation, so a renderer
-    // escape with no OS sandbox on top is the worst case this tool can cause
-    // — refuse rather than take that risk.
-    throw new ToolUseError('CARD_BROWSER_SANDBOX=off on this install disables the Chromium OS sandbox. The chat browser tool refuses to launch rather than run an unsandboxed renderer in the app container.')
+    // and launch anyway. A renderer escape with no OS sandbox on top is the
+    // worst case this tool can cause — refuse rather than take that risk
+    // (the card-browser container forces the sandbox on for this endpoint too).
+    throw new ToolUseError('CARD_BROWSER_SANDBOX=off on this install disables the Chromium OS sandbox. The chat browser tool refuses rather than run an unsandboxed renderer.')
   }
   if (!policy.egressGuard) {
     throw new ToolUseError('The browser egress guard is disabled on this install (CARD_BROWSER_EGRESS_GUARD=off), so the chat browser tool is refused rather than launching with unrestricted network access.')
   }
-  let guard: EgressProxyHandle
-  try {
-    guard = await chatBrowserEgressProxy(policy)
-  } catch (err) {
-    throw new ToolUseError(`The chat browser's own egress guard could not start, so the tool is refused rather than launching with unrestricted network access: ${(err as Error).message}`)
-  }
-  const proxyPort = guard.port
-  const { chromium } = await import('playwright-core')
-  const launchArgs = ['--block-service-workers']
-  const browser = await chromium.launch({
-    headless: true,
-    executablePath: resolveChromiumBinary(),
-    args: launchArgs,
-    // Always force loopback destinations THROUGH the guard for this tool —
-    // never let Chromium's own "loopback bypasses any configured proxy"
-    // default apply, whatever policy.allowLoopback says for the reviewer's
-    // browser. '<-loopback>' is the Chromium proxy-bypass-list syntax that
-    // cancels that default.
-    proxy: { server: `http://127.0.0.1:${proxyPort}`, bypass: '<-loopback>' },
-  })
-  try {
-    const page = await browser.newPage({ viewport: { width: opts.widthPx, height: opts.heightPx } })
+  // obj 901742 (public issue #154): the browser runs in its own secret-free
+  // container, which serves this tool on a separate MCP endpoint under the
+  // SAME strict chat policy, behind its own guard. Nothing launches here.
+  const remote = cardBrowserServiceUrl('chat')
+  if (remote) {
     try {
-      await page.goto(url, { timeout: opts.timeoutMs, waitUntil: 'load' })
-      if (opts.waitMs > 0) await page.waitForTimeout(opts.waitMs)
-      const buf = await page.screenshot({ type: 'png' })
-      return { finalUrl: page.url(), pngBase64: buf.toString('base64'), widthPx: opts.widthPx, heightPx: opts.heightPx, bytes: buf.length }
-    } finally {
-      await page.close()
+      return await remoteCardBrowserScreenshot(remote, url, opts)
+    } catch (err) {
+      if (err instanceof CardBrowserRefusedError) throw new ToolUseError(err.message)
+      throw new ToolUseError(`The card browser container could not take the screenshot: ${(err as Error).message}`)
     }
-  } finally {
-    await browser.close()
   }
+  // Since obj 901742 the app image carries no browser at all (no Chromium,
+  // no playwright-core): without the card-browser container there is nothing
+  // to launch, so the tool is refused.
+  throw new ToolUseError('No browser is available: CARD_BROWSER_CHAT_SERVICE_URL is not set, and the app container carries no browser (the card browser runs in its own container).')
 }
 
 const MAX_SCREENSHOT_BYTES = 3 * 1024 * 1024
