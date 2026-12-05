@@ -50,6 +50,16 @@ export function defaultAiReviewDeps(): RequestReviewDeps {
       const out = await realGhExec(['pr', 'view', String(n), '--repo', repo, '--json', 'state', '-q', '.state'])
       return out.trim() || null
     },
+    // obj 902256: the PR's current head, so a verdict stored for an older commit
+    // can be re-reviewed (and a re-request of the same commit refused).
+    prHead: async (o: Objective) => {
+      const repo = repoForObjective(getDb(), o)
+      const n = o.pr_number ?? parsePrNumberFromUrl(o.pr_url)
+      if (!repo || !n) return null
+      const { fetchPrHeadSha } = await import('../services/review-head.js')
+      const { defaultExec } = await import('../services/ci-green-gate-github.js')
+      return fetchPrHeadSha(repo, Number(n), defaultExec)
+    },
   }
 }
 

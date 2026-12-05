@@ -81,6 +81,7 @@ import { diskAction, diskBlockReason, readHostDisk } from '../lib/host-disk.js'
 import { resolveFollowUpSessionId } from '../services/objective-sessions.js'
 import { noteStartReason } from '../services/session-start-reasons.js'
 import { findRunningTwinForStart, recordDedupe, duplicateStartConflictBody, duplicateGuardWindowHours } from '../lib/objective-dedupe.js'
+import { checkStatusClaims } from '../services/status-claims-check.js'
 
 /** The live card behind this request's session token, or null (obj 901280). */
 function sessionCallerOf(req: { headers: unknown }): ReturnType<typeof resolveCardSessionCaller> {
@@ -575,7 +576,9 @@ router.patch('/objectives/:id/status', withSandboxCardGuard(async (req, res) => 
         if (gate.blocked) {
           const landed = applyGateHandback(db, existing, gate, { sendFollowUp, broadcast })
           res.status(409).json({
-            error: gate.decision.action === 'escalate'
+            error: gate.decision.action === 'escalate' && gate.decision.requiredSource === 'none'
+              ? 'CI-green gate could not read the PR on GitHub — completion held for a person'
+              : gate.decision.action === 'escalate'
               ? 'PR required checks still failing after the hold cap — escalated to Operator'
               : 'PR required checks not green — completion blocked',
             ciGate: {
@@ -1012,6 +1015,10 @@ router.post('/objectives/:id/job-disposition', withSandboxCardGuard((req, res) =
 
   const updated = db.prepare('SELECT * FROM objectives WHERE id = ?').get(req.params.id) as Objective
   broadcast({ type: 'objective_updated', payload: updated })
+  // obj 901976: a wake report may say "green" / "mergeable" only from a check made now,
+  // and must show ai: fail and BLOCKED. The note is re-checked after the reply (one
+  // `gh pr view` per PR it names) so the worker's curl never waits on GitHub.
+  if (reviewNote) guardJobReviewNote(db, objective.id, reviewNote)
   if (raised?.ok) {
     res.json({
       ...updated,
@@ -1025,4 +1032,18 @@ router.post('/objectives/:id/job-disposition', withSandboxCardGuard((req, res) =
   res.json(updated)
 }))
 
+}
+
+/** Re-check a stored job report note against the PRs it names (obj 901976). Never throws. */
+function guardJobReviewNote(db: ReturnType<typeof getDb>, objectiveId: number, note: string): void {
+  void checkStatusClaims(db, note, { objectiveId })
+    .then(r => {
+      if (!r.changed) return
+      // Only replace the note we checked: a newer disposition wins.
+      const res = db.prepare('UPDATE objectives SET job_review_note = ? WHERE id = ? AND job_review_note = ?').run(r.text.slice(0, 2000), objectiveId, note)
+      if (res.changes) {
+        broadcast({ type: 'objective_updated', payload: db.prepare('SELECT * FROM objectives WHERE id = ?').get(objectiveId) as Objective })
+      }
+    })
+    .catch(err => console.warn(`[status-claims] job note #${objectiveId} not re-checked: ${err instanceof Error ? err.message : String(err)}`))
 }

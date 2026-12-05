@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en" class="h-full">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Calm tokens harness (obj 902309)</title>
+    <script>
+      // Apply ?theme= before first paint (same data-theme attribute main.tsx uses).
+      var t = new URLSearchParams(location.search).get('theme');
+      document.documentElement.setAttribute('data-theme', t === 'dark' || t === 'light' ? t : 'light');
+    </script>
+  </head>
+  <body class="h-full" style="background:var(--bg-canvas);color:var(--text-primary)"><div id="root"></div><script type="module" src="./calm-tokens.tsx"></script></body>
+</html>

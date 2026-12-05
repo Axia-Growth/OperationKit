@@ -591,7 +591,8 @@ describe('New bot button (obj 900866)', () => {
     newBot()!.click()
     await settle(4)
     ;(document.body.querySelector('[role="dialog"] a[data-new-bot="dev"]') as HTMLAnchorElement).click()
-    await settle()
+    // Opening the Dev bot is a router navigation: wait for it, not a fixed tick count (see until()).
+    await until(() => !document.body.querySelector('[role="dialog"]') && !!host.querySelector('textarea')?.value)
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     const { CREATE_PROMPTS } = await import('../agents/CreateAgentGuide')
     const box = host.querySelector('textarea') as HTMLTextAreaElement

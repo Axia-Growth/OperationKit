@@ -33,10 +33,12 @@ import {
   GITHUB_BROKER_ENV,
   GOOGLE_BROKER_ENV,
   connectorBrokerBaseUrl,
+  isConnectorCredentialEnvKey,
   stripConnectorCredentials,
 } from '../lib/connector-credential-env.js'
+import { stripReviewerServiceSecrets } from '../lib/reviewer-session-env.js'
 import { WORKSPACE_MCP_ENV, type WorkspaceMcpSpawnServer } from './workspace-mcp-servers.js'
-import { resolveSecrets } from './secrets-store.js'
+import { resolveSecrets, secretStoreKeyNames } from './secrets-store.js'
 import { allowlistedKeys, getSessionEnvMode, sessionKeyFilter, sessionSubjects } from './secret-env-policy.js'
 import {
   SESSION_SECRET_ACCESS_FLAG,
@@ -394,6 +396,9 @@ export function buildSpawnEnv(opts: {
 
   // NOTE: key order below is load-bearing for the no-regression byte test — it
   // matches the old inline block exactly (the wrapper serializes via Object.entries).
+  // obj 901974: the AI reviewer holds no service secret or store connection
+  // string (lib/reviewer-session-env.ts). It never needs the org Supabase token.
+  const isReviewer = opts.sessionKind === 'reviewer'
   const env: Record<string, string> = {
     HOME: homeDir,
     USER: 'ccuser',
@@ -401,7 +406,7 @@ export function buildSpawnEnv(opts: {
     PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
     GIT_SSH_COMMAND,
     GH_CONFIG_DIR: '/etc/gh',
-    SUPABASE_ACCESS_TOKEN: resolveSupabaseToken(policy),
+    SUPABASE_ACCESS_TOKEN: isReviewer ? '' : resolveSupabaseToken(policy),
   }
 
   const actingUserId = resolveActingUserId(objective)
@@ -488,7 +493,12 @@ export function buildSpawnEnv(opts: {
           userId: actingUserId,
           audit: true,
           actorUserId: null,
-          keyFilter: sessionSecretKeyFilter(objective, actingUserId),
+          // obj 901974: a reviewer gets ONLY the connector names from the store,
+          // so a store GH_TOKEN still switches its GitHub broker on below (and is
+          // then stripped like every connector credential). No other store key.
+          keyFilter: isReviewer
+            ? reviewerStoreKeyFilter(sessionSecretKeyFilter(objective, actingUserId))
+            : sessionSecretKeyFilter(objective, actingUserId),
         }),
       )
     } catch (err) {
@@ -530,6 +540,10 @@ export function buildSpawnEnv(opts: {
   if (botScope) Object.assign(env, botScopeEnv(botScope))
 
   applySessionTrustEnv(env, objective, actingUserId, opts.sessionKind)
+  // obj 901974: last word for a reviewer — whatever put a service secret or a
+  // connection string into the bag (an inherited server copy, a future block
+  // above), it does not leave here. Its own CC_SESSION_TOKEN is kept.
+  if (isReviewer) stripReviewerServiceSecrets(env, secretStoreKeyNames())
   // The brokers authenticate with CC_SESSION_TOKEN; without one they cannot
   // work, so say so instead of leaving a dangling marker.
   if (!env.CC_SESSION_TOKEN) {
@@ -543,6 +557,12 @@ export function buildSpawnEnv(opts: {
   noteGithubUnavailableAtStart(objective, env, opts.sessionKind)
 
   return env
+}
+
+/** obj 901974: the reviewer's store filter — connector names only, and still
+ *  inside whatever the session's own filter (enforce mode / bot pack) allows. */
+function reviewerStoreKeyFilter(base: ((key: string) => boolean) | undefined): (key: string) => boolean {
+  return (key: string) => isConnectorCredentialEnvKey(key) && (base ? base(key) : true)
 }
 
 /**

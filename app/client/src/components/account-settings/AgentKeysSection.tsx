@@ -31,6 +31,8 @@ import { fmtDate } from './helpers'
 import {
   AGENT_SCOPES,
   AGENT_SCOPE_DESCRIPTIONS,
+  AGENT_SCOPE_WARNINGS,
+  BOT_CONTROL_SCOPES,
   DEFAULT_AGENT_SCOPES,
   INHERIT_OWNER_CONNECTORS,
   LEGACY_ALL_CONNECTORS,
@@ -69,7 +71,8 @@ function ModeButtons({ mode, setMode }: { mode: ConnectorMode; setMode: (m: Conn
   )
 }
 
-const HUMAN_SIGNATURE: AgentScope[] = ['board:done', 'board:delete']
+// obj 902336: board:decide answers the person's decisions as them — a human signature too.
+const HUMAN_SIGNATURE: AgentScope[] = ['board:done', 'board:delete', 'board:decide']
 
 /** A key predating the allow-list: it kept its old reach, and should be narrowed. */
 function isLegacyAll(connectors: string[] | null): boolean {
@@ -412,6 +415,7 @@ export function AgentKeysSection() {
                       <span className="flex items-center gap-1.5 font-mono text-xs text-fg-0">
                         {s}
                         {HUMAN_SIGNATURE.includes(s) && <Badge tone="amber">human</Badge>}
+                        {BOT_CONTROL_SCOPES.includes(s) && <Badge tone="amber">bot control</Badge>}
                       </span>
                     }
                     description={AGENT_SCOPE_DESCRIPTIONS[s]}
@@ -419,6 +423,18 @@ export function AgentKeysSection() {
                 )
               })}
             </div>
+            {scopes.filter(s => AGENT_SCOPE_WARNINGS[s]).map(s => (
+              <p key={s} role="note" data-testid={`scope-warning-${s}`} className="mt-2 rounded-md border border-line-strong bg-surface-2 px-2.5 py-2 text-xs text-fg-0">
+                <Badge tone="amber">{s}</Badge> {AGENT_SCOPE_WARNINGS[s]}
+              </p>
+            ))}
+            {scopes.some(s => BOT_CONTROL_SCOPES.includes(s)) && (
+              <p role="note" className="mt-2 text-xs text-fg-1">
+                Warning: agents:admin lets this key turn bots' self-directed wakes on, off and change their level. It works only
+                when your own account is an admin. It cannot change a bot's workspace, permissions, secrets or Full access, and it
+                cannot wake a bot now.
+              </p>
+            )}
           </fieldset>
 
           <fieldset>

@@ -483,13 +483,15 @@ async function handleStatusPatch(req: StatusRequest, res: Response): Promise<voi
       // is how objectives closed on red PRs and left them ownerless. A FAILING
       // required check blocks (409) and hands the worker the specific check names; an
       // ABSENT/queued one only holds for a bounded window and then completes with a
-      // durable record; advisory red never blocks. Fails open on any error.
+      // durable record; advisory red never blocks. A PR it cannot read is held in review (obj 902308).
       {
         const gate = await runCompletionGate(db, existing, { pathway: 'human-patch-done', alert: insertAlert })
         if (gate.blocked) {
           const landed = applyGateHandback(db, existing, gate, { sendFollowUp, broadcast })
           res.status(409).json({
-            error: gate.decision.action === 'escalate'
+            error: gate.decision.action === 'escalate' && gate.decision.requiredSource === 'none'
+              ? 'CI-green gate could not read the PR on GitHub — completion held for a person'
+              : gate.decision.action === 'escalate'
               ? 'PR required checks still failing after the hold cap — escalated to Operator'
               : 'PR required checks not green — completion blocked',
             ciGate: {

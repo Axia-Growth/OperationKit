@@ -1,0 +1,300 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { act } from 'react'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { render, cleanup, click } from '../../test/render'
+import { paintTheme } from '../../lib/theme'
+import { resetBotAvatars } from '../../lib/botAvatars'
+import { resetCardLoopsForTest } from './cardLoops'
+import type { LoopDetail } from './loopView'
+
+/* obj 902223 — the loop page (design §9.3) and its review view (§9.4):
+   header, asked by, goal (with the change history), needs you, grouped cards,
+   timeline; the review panel with the goal next to what was done, warnings and
+   Close loop / Send back for a person who may close; "Link cards" for a person;
+   404 / loops-off messages. The socket is stubbed (live refetch is a refetch). */
+
+vi.mock('../../hooks/useWebSocket', () => ({ useWebSocket: () => ({ send: () => {}, connected: false, state: 'disconnected' }) }))
+
+const { LoopPage } = await import('./LoopPage')
+
+function detail(over: Partial<LoopDetail> = {}): LoopDetail {
+  return {
+    id: 12, ref: 'L-12', workspace: 'operationkit', title: 'Knowledge base update', goal: 'Memory search answers from the event log',
+    context: 'Operator asked for this after the calls work.', state: 'open', display_status: 'working', status_label: 'Working', health: 'ok',
+    stuck_reason: null, stuck_since: null, owner_bot: 'operation-kit-dev', helpers: ['legal'], requested_by: { id: 1, username: 'operator' },
+    origin_kind: 'chat', origin_ref: 'chat:501', origin_excerpt: 'Can we make memory search use the event log?', origin_why: 'Operator wants one memory source.',
+    card_counts: { needs_you: 0, working: 1, queued: 0, review: 0, done: 1, cancelled: 0, total: 2 }, open_decisions: 0,
+    completion_summary: null, completion_outcomes: null, completed_at: null, closed_at: null, closed_by: null, close_note: null, sent_back_count: 0,
+    created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-04T10:00:00Z',
+    cards: [
+      { id: 902177, title: 'Memory redesign', status: 'done', group: 'done', needs_you: [], parent_id: null, pr_url: null, pr_number: null, prs: [{ pr_number: 980, pr_url: 'https://github.com/acme/cc/pull/980', repo: 'acme/cc', state: 'merged' }], final_summary: 'Shipped the event log.', inherited_from: null, linked_by: 'bot:operation-kit-dev', linked_at: '2026-12-01T10:00:00Z', updated_at: null },
+      { id: 902180, title: 'Event-log store', status: 'working', group: 'working', needs_you: [], parent_id: 902177, pr_url: null, pr_number: null, prs: [], final_summary: null, inherited_from: 902177, linked_by: 'system:inherit', linked_at: '2026-12-01T10:00:00Z', updated_at: null },
+    ],
+    hidden_cards: 0, decisions: [], hidden_decisions: 0, goal_changes: [],
+    timeline: { events: [
+      { id: 3, loop_id: 12, at: '2026-12-04T09:00:00Z', actor_type: 'bot', actor: 'operation-kit-dev', kind: 'update', body: 'Store merged; ingest next.' },
+      { id: 2, loop_id: 12, at: '2026-12-01T10:00:00Z', actor_type: 'bot', actor: 'operation-kit-dev', kind: 'card_linked', objective_id: 902177, meta: { children: [902180] } },
+      { id: 1, loop_id: 12, at: '2026-12-01T10:00:00Z', actor_type: 'bot', actor: 'operation-kit-dev', kind: 'created', body: null },
+    ], next_before: null },
+    viewer: { can_close: true, can_edit: true },
+    ...over,
+  }
+}
+
+type Req = { url: string; method: string; body: Record<string, unknown> | null }
+let requests: Req[] = []
+let reply: (r: Req) => Response | null
+
+function json(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+}
+
+beforeEach(() => {
+  requests = []
+  resetBotAvatars()
+  resetCardLoopsForTest()
+  reply = () => null
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const r: Req = { url: String(url), method: init?.method ?? 'GET', body: init?.body ? JSON.parse(String(init.body)) : null }
+    requests.push(r)
+    const custom = reply(r)
+    if (custom) return custom
+    if (r.url.endsWith('/agent-chat/agents')) return json(200, { agents: [
+      { slug: 'operation-kit-dev', name: 'Operation Kit Dev', avatar: 'OK', colour: 'blue' },
+      { slug: 'legal', name: 'Legal', avatar: 'LG', colour: 'green' },
+    ] })
+    return json(404, { error: 'not mocked' })
+  }))
+})
+
+afterEach(async () => {
+  await cleanup()
+  vi.unstubAllGlobals()
+  document.documentElement.removeAttribute('data-theme')
+})
+
+const text = (el: ParentNode | null) => (el as HTMLElement | null)?.textContent ?? ''
+const wait = (ms = 0) => act(async () => { await new Promise(r => setTimeout(r, ms)) })
+const q = (root: ParentNode, id: string) => root.querySelector(`[data-testid="${id}"]`)
+const RAW_COLOUR = /\b(?:bg|text|border|ring)-(?:white|black|gray|slate|zinc|neutral|stone|red|green|blue|yellow|amber|emerald|orange|sky|indigo|violet|purple|pink|rose|lime|teal|cyan)(?:-\d{2,3})?\b/
+
+async function mount(path = '/loops/12') {
+  const r = await render(<MemoryRouter initialEntries={[path]}><Routes><Route path="/loops/:id" element={<LoopPage />} /></Routes></MemoryRouter>)
+  await wait(0)
+  await wait(0)
+  return r
+}
+
+function serve(d: LoopDetail, extra?: (r: Req) => Response | null) {
+  reply = r => {
+    const e = extra?.(r)
+    if (e) return e
+    if (r.method === 'GET' && /\/loops\/12$/.test(r.url)) return json(200, d)
+    return null
+  }
+}
+
+describe('the loop page (§9.3)', () => {
+  for (const theme of ['light', 'dark'] as const) {
+    it(`shows header, asked by, goal, grouped cards and the timeline (${theme})`, async () => {
+      paintTheme(theme)
+      serve(detail())
+      const { container } = await mount()
+      const header = q(container, 'loop-header')!
+      expect(text(header)).toContain('L-12')
+      expect(text(header)).toContain('Knowledge base update')
+      expect(text(q(container, 'loop-status-pill'))).toBe('Working')
+      expect(text(q(container, 'loop-owner'))).toContain('Operation Kit Dev')
+      expect(text(q(container, 'loop-helpers'))).toContain('Legal')
+      const asked = q(container, 'loop-asked-by')!
+      expect(text(asked)).toContain('Asked by operator')
+      expect(text(asked)).toContain('Can we make memory search use the event log?')
+      expect(text(asked)).toContain('Operator wants one memory source.')
+      expect(q(container, 'loop-origin-link')?.getAttribute('href')).toBe('/chat/operation-kit-dev')
+      expect(text(q(container, 'loop-goal'))).toContain('Memory search answers from the event log')
+      expect(q(container, 'loop-needs-you')).toBeNull()
+      const groups = [...container.querySelectorAll('[data-testid="loop-card-group"]')].map(g => g.getAttribute('data-group'))
+      expect(groups).toEqual(['working', 'done'])
+      expect(q(container, 'loop-review')).toBeNull()
+      const items = [...container.querySelectorAll('[data-testid="loop-timeline-item"]')].map(i => i.getAttribute('data-kind'))
+      expect(items).toEqual(['update', 'card_linked', 'created'])
+      expect(text(q(container, 'loop-timeline'))).toContain('Store merged; ingest next.')
+      const classes = [container, ...container.querySelectorAll('*')].flatMap(el => [...el.classList])
+      expect(classes.filter(c => RAW_COLOUR.test(c))).toEqual([])
+    })
+  }
+
+  it('shows the goal change with the old text', async () => {
+    serve(detail({ goal_changes: [{ id: 9, at: '2026-12-02T10:00:00Z', actor_type: 'bot', actor: 'operation-kit-dev', old_goal: 'Fix memory', new_goal: 'Memory search answers from the event log' }] }))
+    const { container } = await mount()
+    const changed = q(container, 'loop-goal-changed')!
+    expect(text(changed)).toContain('Goal changed by Operation Kit Dev')
+    expect(text(changed)).toContain('Fix memory')
+  })
+
+  it('lists open decisions and cards that need a person under Needs you', async () => {
+    const dec = { id: 77, objective_id: null, loop_id: 12, workspace: 'operationkit', agent_slug: 'operation-kit-dev', source: 'bot', state: 'open', incomplete: false, flags: [],
+      briefing: { context: 'Old notes exist.', question: 'Also migrate the old notes?', options: [
+        { key: 'A', label: 'Yes', pros: ['One place'], cons: ['Slower'], next: 'I file a card.' },
+        { key: 'B', label: 'No', pros: ['Faster'], cons: ['Two places'], next: 'I close it out.' },
+      ], recommended: 'A', recommended_why: 'One memory.' },
+      raw_note: null, chosen: null, decided_by: null, decided_at: null, decision_note: null, outcome: null, outcome_text: null, thread: [], created_at: '2026-12-04 10:00:00', updated_at: '2026-12-04 10:00:00' }
+    const d = detail({ display_status: 'needs_you', status_label: 'Needs you', open_decisions: 1, decisions: [{ id: 77, objective_id: null, loop_id: 12, created_at: null }],
+      cards: [...detail().cards, { ...detail().cards[1], id: 902185, title: 'Privacy', status: 'review', group: 'needs_you', needs_you: ['sign_off'], inherited_from: null, parent_id: null }] })
+    serve(d, r => (r.url.includes('/decisions?loop_id=12') ? json(200, { loop_id: 12, decisions: [dec, { ...dec, id: 70, state: 'decided' }] }) : null))
+    const { container } = await mount()
+    const needs = q(container, 'loop-needs-you')!
+    expect([...needs.querySelectorAll('[data-testid="loop-decision"]')].map(x => x.getAttribute('data-decision-id'))).toEqual(['77'])
+    expect(text(needs)).toContain('Also migrate the old notes?')
+    expect(text(needs)).toContain('#902185')
+    expect(text(needs)).toContain('sign off')
+  })
+
+  it('a loop the viewer cannot see says so (404), and loops switched off says so (403)', async () => {
+    reply = r => (/\/loops\/12$/.test(r.url) ? json(404, { error: 'Loop 12 not found', code: 'not_found' }) : null)
+    const a = await mount()
+    expect(text(q(a.container, 'loop-page-error'))).toContain('L-12 was not found, or you cannot see it')
+    await cleanup()
+    reply = r => (/\/loops\/12$/.test(r.url) ? json(403, { error: 'Loops are switched off on this install (settings.loops_enabled)', code: 'loops_disabled' }) : null)
+    const b = await mount()
+    expect(text(q(b.container, 'loop-page-error'))).toContain('Loops are switched off')
+  })
+})
+
+describe('the review view (§9.4)', () => {
+  const review = () => detail({
+    state: 'review', display_status: 'review', status_label: 'Complete, waiting for review', completed_at: '2026-12-04T11:00:00Z',
+    completion_summary: 'The event log is live and memory search reads it.',
+    completion_outcomes: [
+      { criterion: 'Event log stores every card event', evidence: 'Card #902177 done, PR 980 merged', card_ids: [902177], pr_urls: ['https://github.com/acme/cc/pull/980'] },
+      { criterion: 'Docs updated', evidence: '' },
+    ],
+    goal_changes: [{ id: 9, at: '2026-12-02T10:00:00Z', actor_type: 'bot', actor: 'operation-kit-dev', old_goal: 'Fix memory', new_goal: 'Memory search answers from the event log' }],
+    cards: [detail().cards[0], { ...detail().cards[1], status: 'cancelled', group: 'cancelled' }],
+  })
+
+  it('opens on the goal next to what was done, with warnings, above everything else', async () => {
+    serve(review())
+    const { container } = await mount()
+    const panel = q(container, 'loop-review')!
+    // Above the asked-by section.
+    expect(panel.compareDocumentPosition(q(container, 'loop-asked-by')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(text(q(panel, 'loop-review-goal'))).toContain('Memory search answers from the event log')
+    expect(text(q(panel, 'loop-review-original-goal'))).toContain('Fix memory')
+    expect(text(q(panel, 'loop-review-goal'))).toContain('Can we make memory search use the event log?')
+    const done = q(panel, 'loop-review-done')!
+    expect(text(done)).toContain('The event log is live and memory search reads it.')
+    expect(panel.querySelectorAll('[data-testid="loop-review-outcome"]')).toHaveLength(2)
+    expect(text(q(panel, 'loop-review-card-counts'))).toBe('1 done · 1 cancelled')
+    expect([...panel.querySelectorAll('[data-testid="loop-review-pr"]')].map(p => p.getAttribute('data-pr-state'))).toEqual(['merged'])
+    const warnings = [...panel.querySelectorAll('[data-warning]')].map(w => w.getAttribute('data-warning'))
+    expect(warnings).toEqual(['cancelled_card', 'goal_changed', 'no_evidence'])
+    // A finished card's final summary is one tap away.
+    await click(panel.querySelector('[data-testid="loop-review-card"]'))
+    expect(text(panel)).toContain('Shipped the event log.')
+  })
+
+  it('Close loop posts to /close with the note and reloads', async () => {
+    let closed = false
+    serve(review(), r => {
+      if (r.method === 'POST' && r.url.endsWith('/loops/12/close')) { closed = true; return json(200, { ok: true, loop: { ...review(), state: 'closed' } }) }
+      if (closed && r.method === 'GET' && /\/loops\/12$/.test(r.url)) return json(200, { ...review(), state: 'closed', display_status: 'closed', status_label: 'Closed', closed_by: { id: 1, username: 'operator' }, closed_at: '2026-12-04T12:00:00Z' })
+      return null
+    })
+    const { container } = await mount()
+    await click(q(container, 'loop-review-close'))
+    const modal = document.querySelector('[data-testid="loop-action-modal"]') as HTMLFormElement
+    expect(modal.getAttribute('data-action')).toBe('close')
+    const note = document.querySelector('[data-testid="loop-action-note"]') as HTMLTextAreaElement
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      set.call(note, 'Looks right.')
+      note.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { modal.requestSubmit() })
+    await wait(0)
+    await wait(0)
+    const post = requests.find(r => r.method === 'POST' && r.url.endsWith('/loops/12/close'))
+    expect(post?.body).toEqual({ note: 'Looks right.' })
+    expect(q(container, 'loop-review')).toBeNull()
+    expect(text(q(container, 'loop-ended'))).toContain('Closed by operator')
+  })
+
+  it('Send back needs a note before anything is sent', async () => {
+    serve(review())
+    const { container } = await mount()
+    await click(q(container, 'loop-review-send-back'))
+    const modal = document.querySelector('[data-testid="loop-action-modal"]') as HTMLFormElement
+    expect(modal.getAttribute('data-action')).toBe('send-back')
+    await act(async () => { modal.requestSubmit() })
+    expect(text(modal)).toContain('A note is required')
+    expect(requests.some(r => r.url.endsWith('/send-back'))).toBe(false)
+  })
+
+  it('a person who may not close sees no Close / Send back buttons', async () => {
+    serve({ ...review(), viewer: { can_close: false, can_edit: true } })
+    const { container } = await mount()
+    expect(q(container, 'loop-review-close')).toBeNull()
+    expect(q(container, 'loop-review-send-back')).toBeNull()
+    expect(text(q(container, 'loop-review-no-close'))).toContain('Only an admin of this workspace or the person who asked')
+  })
+})
+
+describe('Link cards for a person (§6)', () => {
+  async function typeCards(container: HTMLElement, value: string) {
+    await click(q(container, 'loop-link-cards-open'))
+    const input = q(container, 'loop-link-cards-input') as HTMLTextAreaElement
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      set.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { (q(container, 'loop-link-cards-form') as HTMLFormElement).requestSubmit() })
+    await wait(0)
+  }
+
+  it('posts the card numbers with children and reports what happened', async () => {
+    serve(detail(), r => (r.method === 'POST' && r.url.endsWith('/loops/12/cards')
+      ? json(200, { ok: true, loop_id: 12, linked: [902190], already: [], inherited: [902191], skipped_children: [] })
+      : null))
+    const { container } = await mount()
+    await typeCards(container, '#902190, https://ai.example.com/o/902177')
+    const post = requests.find(r => r.method === 'POST' && r.url.endsWith('/loops/12/cards'))
+    expect(post?.body).toEqual({ card_ids: [902190, 902177], include_children: true })
+    expect(text(q(container, 'loop-link-cards-form'))).toContain('Linked 1 card; 1 child card came along.')
+  })
+
+  it('a card in another loop can be moved here on purpose', async () => {
+    serve(detail(), r => {
+      if (r.method === 'POST' && r.url.endsWith('/loops/12/cards')) {
+        return r.body?.move
+          ? json(200, { ok: true, loop_id: 12, linked: [5], already: [], inherited: [], skipped_children: [] })
+          : json(409, { error: 'Card #5 is already in loop L-3', code: 'card_in_other_loop', card_id: 5, loop_id: 3 })
+      }
+      return null
+    })
+    const { container } = await mount()
+    await typeCards(container, '5')
+    expect(text(q(container, 'loop-link-cards-form'))).toContain('Card #5 is already in loop L-3')
+    await click(q(container, 'loop-link-cards-move'))
+    await wait(0)
+    const posts = requests.filter(r => r.method === 'POST' && r.url.endsWith('/loops/12/cards'))
+    expect(posts.at(-1)?.body).toEqual({ card_ids: [5], include_children: true, move: true })
+  })
+
+  it('refuses text that is not a card number without calling the server', async () => {
+    serve(detail())
+    const { container } = await mount()
+    await typeCards(container, 'banana')
+    expect(text(q(container, 'loop-link-cards-form'))).toContain('Not a card number: banana')
+    expect(requests.some(r => r.method === 'POST')).toBe(false)
+  })
+
+  it('a viewer without write rights gets no Link cards or Hand off', async () => {
+    serve(detail({ viewer: { can_close: false, can_edit: false } }))
+    const { container } = await mount()
+    expect(q(container, 'loop-link-cards-open')).toBeNull()
+    expect(q(container, 'loop-handoff-open')).toBeNull()
+    expect(q(container, 'loop-drop-open')).toBeNull()
+  })
+})

@@ -61,7 +61,9 @@ the rule above) as flagged decisions, once per card, so they reach the queue wit
 ## The queue
 
 `GET /api/decisions/queue` → `{items, count, cleared}`; `GET /api/decisions/queue/count` → `{count}`.
-A person's queue only: an agent key or a worker token gets 403. Visibility is the
+A person's queue only: a worker token gets 401, and the count / history routes refuse an
+agent key. Since obj 902336 a named agent key with `board:read` may READ the queue itself
+(MCP `list_decisions`) as its person, narrowed to the key's workspace list. Visibility is the
 decide route's rule: an admin sees every open decision, a member sees cards they
 created, are assigned to, or are an assignee on. `?workspace=` narrows it.
 

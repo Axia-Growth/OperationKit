@@ -219,7 +219,16 @@ if [ "$LOCAL_ONLY" -eq 0 ]; then
     if [ "${r%%|*}" = 000 ]; then fail "could not reach https://$DOMAIN/api/internal/objectives at all (network/tunnel problem)"
     elif at_cloudflare "$r"; then pass "the operator API is still behind Cloudflare (/api/internal with no key -> ${r%%|*})"
     else fail "/api/internal is NOT behind the Cloudflare sign-in (got ${r%%|*}, ${r##*|}) — the bypass list is too wide. Check install/api-bypass-paths.conf, then re-run cloudflare.sh api-bypass"; fi
-    for d in /api/admin/seats /api/secrets /api/auth/token; do
+    # 4c. Home Screen app (obj 902333): iPhone reads the manifest with no
+    # cookies, so a stranger must get the app's JSON with display standalone,
+    # never Cloudflare's sign-in (which makes iPhone save a Safari bookmark).
+    r=$(nokey /api/branding/manifest.webmanifest)
+    if [ "${r%%|*}" = 200 ] && jq -e '.display == "standalone" and (.start_url | startswith("/")) and (.scope | startswith("/"))' "$TMPD/nokey" >/dev/null 2>&1; then
+      pass "the Home Screen manifest is readable without signing in (display standalone, same-origin start_url and scope)"
+    elif at_cloudflare "$r"; then
+      fail "/api/branding/manifest.webmanifest is behind the Cloudflare sign-in (got ${r%%|*}) — iPhone saves a Safari bookmark instead of an app. Run: bash $OK_LIB_DIR/cloudflare.sh api-bypass --config $CONFIG"
+    else fail "/api/branding/manifest.webmanifest with no sign-in returned ${r%%|*} (${r##*|}) — expected the app's manifest JSON"; fi
+    for d in /api/admin/seats /api/secrets /api/auth/token /api/home-screen-app/passes; do
       r=$(nokey "$d")
       if [ "${r%%|*}" = 000 ]; then fail "could not reach https://$DOMAIN$d at all (network/tunnel problem)"
       elif at_cloudflare "$r"; then pass "$d is still behind Cloudflare (${r%%|*})"

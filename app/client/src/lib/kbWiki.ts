@@ -409,6 +409,9 @@ export function shortTitle(s: string, max = 18): string {
 export interface WorkspaceGraphNode extends GraphNodeRef { degree: number }
 /** Every connection between the same two pages folded into one line (a < b). */
 export interface WorkspaceGraphLink { a: string; b: string; kinds: EdgeKind[]; label: string | null; weight: number }
+/** The server's cap on pages per graph request (MAX_WORKSPACE_GRAPH_NODES in services/kb-wiki/graph.ts). */
+export const MAX_GRAPH_PAGES = 2000
+
 export interface WorkspaceGraphResponse {
   /** Absolute folder the page paths are relative to (to open a page in the Knowledge base editor). */
   root?: string
@@ -421,13 +424,18 @@ export interface WorkspaceGraphResponse {
   layout?: { sig: string; pos: number[] }
 }
 
-/** The part of the graph to draw: pages of a hidden kind (and, optionally, unconnected pages) left out. */
+/**
+ * The part of the graph to draw: pages of a hidden kind (and, optionally, unconnected pages) left out.
+ * `hiddenRels` (obj 902314) leaves out single pages too — the notes a "Viewing as" role cannot
+ * open — and every link to them, so no line points at a note that role cannot see.
+ */
 export function visibleGraph(
   g: WorkspaceGraphResponse,
-  opts: { hiddenKinds?: ReadonlySet<string>; showIsolated?: boolean } = {},
+  opts: { hiddenKinds?: ReadonlySet<string>; showIsolated?: boolean; hiddenRels?: ReadonlySet<string> | null } = {},
 ): { nodes: WorkspaceGraphNode[]; links: WorkspaceGraphLink[] } {
   const hidden = opts.hiddenKinds ?? new Set<string>()
-  const kept = g.nodes.filter(n => !hidden.has(n.kind))
+  const gone = opts.hiddenRels
+  const kept = g.nodes.filter(n => !hidden.has(n.kind) && !gone?.has(n.rel))
   const keptRels = new Set(kept.map(n => n.rel))
   const links = g.links.filter(l => keptRels.has(l.a) && keptRels.has(l.b))
   // Degree within what is drawn, so hiding sources can leave a page unconnected.

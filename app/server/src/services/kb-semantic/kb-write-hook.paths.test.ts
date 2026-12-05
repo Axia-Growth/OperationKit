@@ -42,7 +42,6 @@ process.env.JWT_SECRET = 'test-secret-kb-hook-paths-xxxx'
 const { initDb, getDb } = await import('../../db/index.js')
 const { noteKbChanged, setProviderOverride } = await import('./service.js')
 const contacts = await import('../contacts.js')
-const loops = await import('../loops.js')
 const granola = await import('../granola-content.js')
 const { runTool } = await import('../agent-chat/tools.js')
 const { seedExistingBotsOnce } = await import('../agent-chat/bot-workspaces.js')
@@ -163,65 +162,6 @@ describe('contacts (services/contacts.ts)', () => {
     contacts.patchContact(getDb(), KB, CONTACT_REL, { company: 'Initech' })
     expect(fs.readFileSync(CONTACT_ABS, 'utf8')).toContain('Initech')
     await expectBothHooks(CONTACT_ABS)
-  })
-})
-
-describe('loops (services/loops.ts)', () => {
-  const loopsDir = () => path.join(KB, 'workspaces', loops.LOOPS_WORKSPACE, 'loops')
-  const loopAbs = (slug: string) => path.join(loopsDir(), `${slug}.md`)
-
-  async function newLoop(title: string): Promise<string> {
-    const r = loops.createLoop({ party: 'Dana', title })
-    expect(r.ok).toBe(true)
-    const slug = r.loop!.slug
-    await settle()
-    spies.semantic.mockClear()
-    spies.graph.mockClear()
-    return slug
-  }
-
-  it('createLoop', async () => {
-    const r = loops.createLoop({ party: 'Dana', title: 'Send the proposal' })
-    expect(r.ok).toBe(true)
-    await expectBothHooks(loopAbs(r.loop!.slug))
-  })
-
-  it('patchLoopBody', async () => {
-    const slug = await newLoop('Body loop')
-    expect(loops.patchLoopBody(slug, 'New body text').ok).toBe(true)
-    await expectBothHooks(loopAbs(slug))
-  })
-
-  it('patchLoopStatus', async () => {
-    const slug = await newLoop('Status loop')
-    expect(loops.patchLoopStatus(slug, 'done').ok).toBe(true)
-    await expectBothHooks(loopAbs(slug))
-  })
-
-  it('patchLoopMeta', async () => {
-    const slug = await newLoop('Meta loop')
-    expect(loops.patchLoopMeta(slug, { party: 'Erin', due: '2026-12-01' }).ok).toBe(true)
-    await expectBothHooks(loopAbs(slug))
-  })
-
-  it('migrateLoopFiles (a rewrite of an old-format file)', async () => {
-    fs.mkdirSync(loopsDir(), { recursive: true })
-    const abs = loopAbs('old-format-loop')
-    fs.writeFileSync(abs, '---\ntitle: Old format\nstatus: open\n---\nbody\n')
-    const r = loops.migrateLoopFiles()
-    expect(r.rewritten).toBeGreaterThan(0)
-    await expectBothHooks(abs)
-  })
-
-  it('archiveLoop (a move): both the old and the new path', async () => {
-    const slug = await newLoop('Archive loop')
-    expect(loops.archiveLoop(slug).ok).toBe(true)
-    const from = loopAbs(slug)
-    const to = path.join(KB, 'workspaces', loops.LOOPS_WORKSPACE, 'loops-archive', `${slug}.md`)
-    expect(fs.existsSync(from)).toBe(false)
-    expect(fs.existsSync(to)).toBe(true)
-    await expectBothHooks(from)
-    await expectBothHooks(to)
   })
 })
 

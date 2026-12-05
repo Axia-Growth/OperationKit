@@ -80,7 +80,7 @@ describe('GET /api/internal/reviews/:id/criteria — no locked rubric', () => {
   })
 
   it('an already-locked rubric is returned as-is (rubric_source=locked)', async () => {
-    insert(8, 'Some card title here', 'Change: x', '[{"id":"mine","criterion":"bar","type":"functional","method":"api"}]')
+    insert(8, 'Some card title here', 'Change: x', '[{"id":"mine","criterion":"The delegator bar for this card title is met","type":"functional","method":"api"}]')
     const body = await (await fetch(`${baseUrl}/api/internal/reviews/8/criteria`)).json() as { criteria: Array<{ id: string }>; rubric_source: string }
     expect(body.rubric_source).toBe('locked')
     expect(body.criteria.map((c) => c.id)).toEqual(['mine'])
@@ -92,7 +92,7 @@ describe('GET /api/internal/reviews/:id/criteria — no locked rubric', () => {
 })
 
 describe('POST /api/internal/reviews/:id/criteria — empty is not a lock', () => {
-  const crit = [{ id: 'a', criterion: 'it works', type: 'functional', method: 'api' }]
+  const crit = [{ id: 'a', criterion: 'The card title change is delivered and covered by a test', type: 'functional', method: 'api' }]
   const post = (id: number, criteria: unknown) => fetch(`${baseUrl}/api/internal/reviews/${id}/criteria`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ criteria }),
   })

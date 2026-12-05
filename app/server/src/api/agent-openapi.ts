@@ -13,7 +13,7 @@ export const AGENT_OPENAPI = {
       'Remote API for listing, creating, updating, and talking to board cards (objectives).',
       // Auth (obj 714090)
       'Auth: one NAMED, SCOPED agent key per bot — Settings → You → Agent keys — sent as `Authorization: Bearer cc_live_…`.',
-      'Scopes: board:read, board:write, board:start, board:cancel, board:done, board:delete, vault:read, vault:write, board:secrets_request, secrets:use;',
+      'Scopes: board:read, board:write, board:start, board:cancel, board:done, board:delete, vault:read, vault:write, board:secrets_request, secrets:use, agents:admin, board:decide;',
       'new keys default to everything except board:done and board:delete (done is Operator\'s signature). A key may also be pinned to a workspace allowlist.',
       'A call the key is not scoped for returns 403 { error, missing_scope }; a workspace outside the allowlist returns 403 { error, workspace }.',
       'Cards created with an agent key (REST or MCP) carry origin=agent_api and agent_key_label. GET /api/auth/me returns api_key { kind, id, label, scopes, workspaces }.',
@@ -32,6 +32,14 @@ export const AGENT_OPENAPI = {
       // Workflows (obj 900642, card B6)
       'Workflows (okflow/1, tag workflows): POST /api/flows {workspace, goal} files a builder card; draft with POST /api/flows/{id}/versions, check with POST /api/flows/validate (free), self-test with POST /api/flows/{id}/test.',
       'Publishing a workflow (and approving its send/spend nodes) is the owner\'s click in the web app: POST /api/flows/{id}/publish is not on the agent surface.',
+      // Loops (obj 902218)
+      'Loops (tag loops, off until the install switches them on): GET /api/loops is the feed, POST /api/loops starts one. A key writes AS A BOT only with as_bot (checked: installed, allowed in the workspace); without it the key acts as its person. A loop outside your view is a 404.',
+      'Closing, sending back, dropping and reopening a loop is a person\'s click in the browser: those routes are not on the agent surface.',
+      // Decisions (obj 902336)
+      'Decisions (tag decisions) belong to the person: GET /api/decisions/queue lists the person\'s pending asks and GET /api/decisions/{id} reads one (board:read).',
+      'POST /api/decisions/{id}/decide from a key needs a named key with board:decide (never in the default set) plus note_for_audit quoting the person; it is recorded as "<person> via key <label>". dry_run: true checks without changing anything.',
+      // High Agency (obj 902337)
+      'High Agency (tag high-agency): GET /api/agent-chat/high-agency lists bots that wake on their own; GET /api/agent-chat/agents/{slug}/high-agency reads one (board:read, narrowed to your workspaces). PUT changes only enabled, level and allow_cards and needs the opt-in agents:admin scope on a key whose person is an install admin. Wake now is browser-only.',
     ].join(' '),
   },
   servers: [
@@ -49,6 +57,10 @@ export const AGENT_OPENAPI = {
     { name: 'secrets-broker', description: 'Use secrets without seeing them: list names, proxy an HTTPS call with server-side {{secret:NAME}} injection to an allowlisted host' },
     { name: 'control', description: 'Orchestrator polling: changes feed + attention brief' },
     { name: 'workflows', description: 'Automated workflows (okflow/1): build from a goal, draft, validate, self-test, run. Publish is owner-only in the web app.' },
+
+    { name: 'high-agency', description: 'High Agency: a bot\'s self-directed wake on a schedule (level 1 = once a night … 10 = hourly). Read with board:read; change on/off, level and filing with agents:admin. Wake now is a person\'s click in the browser and is not on this surface.' },
+    { name: 'loops', description: 'Loops: one goal a bot owns, holding the cards that do the work. Feed, detail, owner-bot writes (as_bot). Close / send back / drop / reopen are a person\'s click in the browser and are not on this surface.' },
+    { name: 'decisions', description: 'Decisions belong to the person. Read their pending asks (board:read). Answering from a key needs board:decide (never a default) and a quoted note_for_audit, and is recorded as the key.' },
   ],
   security: [{ bearerAuth: [] }],
   components: {
@@ -271,7 +283,7 @@ export const AGENT_OPENAPI = {
       // obj 714090 — named, scoped agent API keys.
       AgentScope: {
         type: 'string',
-        enum: ['board:read', 'board:write', 'board:start', 'board:cancel', 'board:done', 'board:delete', 'vault:read', 'vault:write', 'board:secrets_request', 'secrets:use'],
+        enum: ['board:read', 'board:write', 'board:start', 'board:cancel', 'board:done', 'board:delete', 'vault:read', 'vault:write', 'board:secrets_request', 'secrets:use', 'agents:admin', 'board:decide'],
       },
       ScopeError: {
         type: 'object',
@@ -430,6 +442,8 @@ export const AGENT_OPENAPI = {
           effort: { type: 'string', enum: ['normal', 'high', 'ultracode'] },
           model: { type: 'string' },
           skip_ai_review: { type: 'boolean', description: 'Admin only' },
+          queue_hold: { type: ['string', 'null'], description: 'Hold reason: the queue auto-starter never starts a held card (an explicit start still works). null or "" clears.' },
+          blocked_by: { type: ['integer', 'null'], description: 'Card id in the same workspace this card waits on: queue auto-start skips it until that card is done. null clears.' },
           owner_bot: {
             type: ['string', 'null'],
             maxLength: 64,
@@ -761,11 +775,13 @@ export const AGENT_OPENAPI = {
         parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
         description:
           'Only the fields you send change (same field rules as create). owner_bot: set to your own exact Grok bot name to claim the card; ' +
-          'null or "" clears it (unowned → the General handles its needs).',
+          'null or "" clears it (unowned → the General handles its needs). ' +
+          'create_pr (true/false) may change only until a worker session has started the card; after that a different value is 409 code create_pr_locked (the same value is accepted).',
         requestBody: { content: { 'application/json': { schema: { $ref: '#/components/schemas/CreateObjectiveRequest' } } } },
         responses: {
           '200': { description: 'Updated card', content: { 'application/json': { schema: { $ref: '#/components/schemas/Objective' } } } },
-          '400': { description: 'Validation (e.g. an invalid owner_bot) — nothing is written' },
+          '400': { description: 'Validation (e.g. an invalid owner_bot, a non-boolean create_pr) — nothing is written' },
+          '409': { description: 'create_pr_locked: create_pr cannot change once a session has started the card' },
         },
       },
       delete: {
@@ -928,11 +944,299 @@ export const AGENT_OPENAPI = {
         responses: { '200': { description: 'Parked' } },
       },
     },
+    // obj 902256: the Shared connector's request_ai_review wraps this route.
+    '/api/objectives/{id}/request-review': {
+      post: {
+        tags: ['thread'],
+        summary: 'Ask for a fresh AI review of a card in review with a pull request (the work is not re-run)',
+        description: 'Allowed when the card has no review verdict, or its verdict was for an older commit (the PR head moved since that review). Refused 409 with code same_head (verdict already for the current head), head_unreadable, has_verdict (no record of the reviewed commit), not_in_review, no_pr, pr_not_open, iteration_cap (agent keys only, at the review cap), session_cap. Needs board:start.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { dry_run: { type: 'boolean' } } } } } },
+        responses: {
+          '200': { description: '{ ok, id, dry_run, status, review_round, review_cap?, replaced_stale_verdict? }' },
+          '409': { description: '{ ok:false, code, error, detail? }' },
+        },
+      },
+    },
     '/api/briefing/briefing': {
       get: {
         tags: ['briefing'],
         summary: 'Working / blocked / needs-you snapshot',
         responses: { '200': { description: '{ asOf, board: { inProgress, blocked, needsReview }, openLoops }' } },
+      },
+    },
+    // Event-log memory (obj 902183): read-only, off until settings.memory_tools_enabled='1'.
+    '/api/memory/search': {
+      get: {
+        tags: ['memory'],
+        summary: 'Keyword search over one workspace\'s event log (events + call segments), best first',
+        description: 'Plain words by default (each word quoted); syntax=fts passes FTS5 syntax through. Each hit carries id/ref, occurred_at, kind, card/session/call refs, a snippet and a cite string. A member limited to their own cards sees only those cards (plus calls). Rate limited per caller.',
+        parameters: [
+          { name: 'q', in: 'query', required: true, schema: { type: 'string' } },
+          { name: 'workspace', in: 'query', schema: { type: 'string' }, description: 'Workspace slug; required unless the key is limited to one workspace. A key with no workspace list is refused.' },
+          { name: 'kinds', in: 'query', schema: { type: 'string' }, description: 'Comma list of kinds or groups (card, session, decision, approval, call) or call.segment' },
+          { name: 'card', in: 'query', schema: { type: 'integer' } },
+          { name: 'call', in: 'query', schema: { type: 'integer' } },
+          { name: 'company', in: 'query', schema: { type: 'string' } },
+          { name: 'actor', in: 'query', schema: { type: 'string' } },
+          { name: 'since', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'until', in: 'query', schema: { type: 'string', format: 'date-time' } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', default: 10, maximum: 50 } },
+          { name: 'cursor', in: 'query', schema: { type: 'string' } },
+          { name: 'syntax', in: 'query', schema: { type: 'string', enum: ['plain', 'fts'] } },
+        ],
+        responses: { '200': { description: '{ workspace, query, hits[], next_cursor, scan_capped }' }, '403': { description: 'Not a member, key not allowed in the workspace, or memory search switched off' } },
+      },
+    },
+    '/api/memory/events/{id}': {
+      get: {
+        tags: ['memory'],
+        summary: 'One event (id like 123, or r123 for a restricted call) plus up to `context` rows around it',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'workspace', in: 'query', schema: { type: 'string' }, description: 'Workspace slug; required unless the key is limited to one workspace. A key with no workspace list is refused.' }, { name: 'context', in: 'query', schema: { type: 'integer', maximum: 20 } }],
+        responses: { '200': { description: '{ workspace, event, before[], after[] }' }, '404': { description: 'No such event the caller may see' } },
+      },
+    },
+    '/api/memory/calls/{id}': {
+      get: {
+        tags: ['memory'],
+        summary: 'A call: metadata, links and transcript segments in a time range',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'workspace', in: 'query', schema: { type: 'string' }, description: 'Workspace slug; required unless the key is limited to one workspace. A key with no workspace list is refused.' }, { name: 'from', in: 'query', schema: { type: 'string' } }, { name: 'to', in: 'query', schema: { type: 'string' } }],
+        responses: { '200': { description: '{ workspace, call }' } },
+      },
+    },
+    '/api/memory/cards/{id}/timeline': {
+      get: {
+        tags: ['memory'],
+        summary: 'Every event of one card, oldest first, paged',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }, { name: 'workspace', in: 'query', schema: { type: 'string' }, description: 'Workspace slug; required unless the key is limited to one workspace. A key with no workspace list is refused.' }, { name: 'since', in: 'query', schema: { type: 'string' } }, { name: 'limit', in: 'query', schema: { type: 'integer', maximum: 200 } }, { name: 'cursor', in: 'query', schema: { type: 'string' } }],
+        responses: { '200': { description: '{ workspace, card_id, events[], next_cursor, also_read[] }. A card that moved workspace: the first page also has its earlier events from the old workspace\'s file, only when the caller may read that workspace too (each event carries `workspace`; obj 902185).' } },
+      },
+    },
+    '/api/memory/schema': {
+      get: {
+        tags: ['memory'],
+        summary: 'Readable tables, columns, kinds, limits and example queries for /api/memory/sql',
+        parameters: [{ name: 'workspace', in: 'query', schema: { type: 'string' }, description: 'Workspace slug; required unless the key is limited to one workspace. A key with no workspace list is refused.' }],
+        responses: { '200': { description: 'Schema description' } },
+      },
+    },
+    '/api/memory/sql': {
+      post: {
+        tags: ['memory'],
+        summary: 'One read-only SQL query on one workspace\'s event log',
+        description: 'One SELECT/WITH statement. Refused (400): ATTACH/DETACH, PRAGMA, writes, several statements, load_extension/randomblob/zeroblob, pragma_* and tables outside the log. Runs in a child process: 3 s (408 on timeout), 500 rows, 256 KB. 403 for a caller who may not see every card in the workspace. 30 queries a minute.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['sql'], properties: { sql: { type: 'string' }, workspace: { type: 'string' }, params: { type: 'array' }, limit: { type: 'integer', maximum: 500 } } } } } },
+        responses: { '200': { description: '{ workspace, columns[], rows[][], row_count, truncated, truncated_by, ms }' }, '400': { description: 'Refused query, with code' }, '408': { description: 'Timed out' }, '429': { description: 'Rate limited' } },
+      },
+    },
+    // Loops (obj 902218, docs/design/LOOPS.md §5.1, §10). Off until settings.loops_enabled='1' (403 loops_disabled).
+    '/api/loops': {
+      get: {
+        tags: ['loops'],
+        summary: 'Loops feed: newest activity first, one row per loop with its display status, card counts and latest update',
+        description: 'A loop is one goal a bot owns, holding the cards that do the work; a person signs it off. Default status filter is active (open + review). A member limited to their own cards sees loops they asked for or that link a card they can open. A key needs a workspace list; as_bot narrows the view to that bot\'s workspaces. Unknown query params are a 400.',
+        parameters: [
+          { name: 'workspace', in: 'query', schema: { type: 'string' } },
+          { name: 'owner_bot', in: 'query', schema: { type: 'string' }, description: 'Chat slug; also orders by the bot\'s own last activity' },
+          { name: 'helper_bot', in: 'query', schema: { type: 'string' } },
+          { name: 'status', in: 'query', schema: { type: 'string' }, description: 'Comma list of needs_you, stuck, working, review, closed, dropped, active, open, needs_person, all' },
+          { name: 'requested_by', in: 'query', schema: { type: 'string' }, description: 'User id or "me"' },
+          { name: 'q', in: 'query', schema: { type: 'string', maxLength: 200 } },
+          { name: 'before', in: 'query', schema: { type: 'string' }, description: 'next_before from the previous page' },
+          { name: 'limit', in: 'query', schema: { type: 'integer', default: 20, maximum: 50 } },
+          { name: 'as_bot', in: 'query', schema: { type: 'string' }, description: 'Agent keys only: the bot you act for (checked, never inferred)' },
+        ],
+        responses: { '200': { description: '{ loops[], next_before }' }, '400': { description: 'Unknown or malformed param (unknown_params + supported_params)' }, '403': { description: 'Key with no workspace list, unknown as_bot, or loops switched off' } },
+      },
+      post: {
+        tags: ['loops'],
+        summary: 'Start a loop (with the duplicate guard)',
+        description: 'Acting as a bot (as_bot), you own it; acting as a person, name owner_bot (installed and allowed in the workspace). Same idempotency_key = the same loop back (200 reused); the key reused for another title is 409 idempotency_key_reused. A near-identical open loop is 409 possible_duplicate until file_anyway: true. card_ids must be cards you can open in the workspace.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['title', 'goal'], properties: {
+          workspace: { type: 'string' }, title: { type: 'string', maxLength: 200 }, goal: { type: 'string', maxLength: 2000 }, context: { type: 'string', maxLength: 4000 },
+          origin_why: { type: 'string', maxLength: 500 }, owner_bot: { type: 'string' }, card_ids: { type: 'array', items: { type: 'integer' }, maxItems: 100 },
+          include_children: { type: 'boolean', default: true }, idempotency_key: { type: 'string' }, file_anyway: { type: 'boolean' }, as_bot: { type: 'string' },
+        } } } } },
+        responses: { '201': { description: '{ created: true, ref, url, cards, loop }' }, '200': { description: '{ created: false, reused: true, loop }' }, '409': { description: 'possible_duplicate or idempotency_key_reused' } },
+      },
+    },
+    '/api/loops/status': {
+      get: {
+        tags: ['loops'],
+        summary: 'Whether loops are switched on here (always 200, even while they are off)',
+        responses: { '200': { description: '{ enabled: boolean }' } },
+      },
+    },
+    '/api/loops/summary': {
+      get: {
+        tags: ['loops'],
+        summary: 'Counts per display status (the nav badge and status strip)',
+        parameters: [{ name: 'workspace', in: 'query', schema: { type: 'string' } }, { name: 'owner_bot', in: 'query', schema: { type: 'string' }, description: 'Chat slug: count only that bot\'s own loops (its Loops tab strip)' }, { name: 'as_bot', in: 'query', schema: { type: 'string' } }],
+        responses: { '200': { description: '{ workspace, counts: {needs_you, stuck, working, review, closed, dropped}, needs_person, active, truncated, by_owner: {<bot slug>: {active, needs_you, review, closed}} }' } },
+      },
+    },
+    '/api/loops/{id}': {
+      get: {
+        tags: ['loops'],
+        summary: 'One loop: goal, request, owner and helpers, linked cards you can open (others as a count), open decisions, first timeline page',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: '12 or L-12' }, { name: 'as_bot', in: 'query', schema: { type: 'string' } }],
+        responses: { '200': { description: 'Loop detail' }, '404': { description: 'No such loop, or outside your view (never a 403)' } },
+      },
+      patch: {
+        tags: ['loops'],
+        summary: 'Edit title / goal / context (owner bot or a person). A goal change is recorded with the old and new goal.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', properties: { title: { type: 'string' }, goal: { type: 'string' }, context: { type: 'string' }, as_bot: { type: 'string' } } } } } },
+        responses: { '200': { description: '{ ok, loop }' }, '403': { description: 'Not the owner bot (not_owner), or a bot / person not allowed in the workspace' }, '404': { description: 'Not found' } },
+      },
+    },
+    '/api/loops/{id}/timeline': {
+      get: {
+        tags: ['loops'],
+        summary: 'Older timeline items, newest first (an item about a card you cannot open has no card id or text)',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'before', in: 'query', schema: { type: 'integer' } }, { name: 'as_bot', in: 'query', schema: { type: 'string' } }],
+        responses: { '200': { description: '{ loop_id, events[], next_before }' } },
+      },
+    },
+    '/api/loops/{id}/updates': {
+      post: {
+        tags: ['loops'],
+        summary: 'Post a progress note (owner bot or person = update; helper bot = helper_reply). 1-2,000 characters.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['body'], properties: { body: { type: 'string', maxLength: 2000 }, as_bot: { type: 'string' } } } } } },
+        responses: { '201': { description: '{ ok, loop_id, event_id, kind }' }, '409': { description: 'Loop is closed or dropped (not_active)' } },
+      },
+    },
+    '/api/loops/{id}/cards': {
+      post: {
+        tags: ['loops'],
+        summary: 'Link cards (owner bot or person); children come along unless include_children is false',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['card_ids'], properties: { card_ids: { type: 'array', items: { type: 'integer' }, maxItems: 100 }, include_children: { type: 'boolean', default: true }, move: { type: 'boolean' }, as_bot: { type: 'string' } } } } } },
+        responses: { '200': { description: '{ ok, linked[], already[], inherited[], skipped_children[] }' }, '404': { description: 'A card you cannot open, or in another workspace' }, '409': { description: 'card_in_other_loop (loop_id names it)' } },
+      },
+    },
+    '/api/loops/{id}/cards/{cardId}': {
+      delete: {
+        tags: ['loops'],
+        summary: 'Unlink a card (owner bot or person); its children stay unless include_children=true',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'cardId', in: 'path', required: true, schema: { type: 'integer' } }, { name: 'include_children', in: 'query', schema: { type: 'boolean' } }, { name: 'as_bot', in: 'query', schema: { type: 'string' } }],
+        responses: { '200': { description: '{ ok, loop_id, unlinked[] }' } },
+      },
+    },
+    '/api/loops/{id}/helpers': {
+      post: {
+        tags: ['loops'],
+        summary: 'Add a helper bot (owner bot or person); it must be allowed in the loop\'s workspace',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['bot'], properties: { bot: { type: 'string' }, as_bot: { type: 'string' } } } } } },
+        responses: { '200': { description: '{ ok, loop_id, added }' } },
+      },
+    },
+    '/api/loops/{id}/helpers/{slug}': {
+      delete: {
+        tags: ['loops'],
+        summary: 'Remove a helper bot (owner bot or person; a helper may remove itself)',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'slug', in: 'path', required: true, schema: { type: 'string' } }, { name: 'as_bot', in: 'query', schema: { type: 'string' } }],
+        responses: { '200': { description: '{ ok, loop_id, removed }' } },
+      },
+    },
+    '/api/loops/{id}/handoff': {
+      post: {
+        tags: ['loops'],
+        summary: 'Give the loop to another bot (owner bot or person); the old owner stays a helper unless keep_old_owner_as_helper is false',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['to_bot'], properties: { to_bot: { type: 'string' }, note: { type: 'string', maxLength: 2000 }, keep_old_owner_as_helper: { type: 'boolean' }, as_bot: { type: 'string' } } } } } },
+        responses: { '200': { description: '{ ok, loop }' }, '403': { description: 'New owner not installed / not allowed in the workspace' } },
+      },
+    },
+    '/api/loops/{id}/complete': {
+      post: {
+        tags: ['loops'],
+        summary: 'Owner bot only: mark complete (open → review). Refused while a linked card is queued/running or a decision is open.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['summary', 'outcomes', 'as_bot'], properties: {
+          summary: { type: 'string', maxLength: 4000 },
+          outcomes: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['criterion', 'evidence'], properties: { criterion: { type: 'string' }, evidence: { type: 'string' }, card_ids: { type: 'array', items: { type: 'integer' } }, pr_urls: { type: 'array', items: { type: 'string' } } } } },
+          as_bot: { type: 'string' },
+        } } } } },
+        responses: { '200': { description: '{ ok, loop }' }, '403': { description: 'not_owner' }, '409': { description: 'cards_running or open_decisions' } },
+      },
+    },
+    '/api/decisions/queue': {
+      get: {
+        tags: ['decisions'],
+        summary: 'The person\'s pending decisions ("Needs you"), most urgent first',
+        description: 'Every open decision the person behind the key may answer (card owner or install admin; for a decision on a loop as a whole, the person who asked or a workspace admin). A key with a workspace list sees only those workspaces. Each item: { decision: {id, briefing: {context, question, options[{key,label,pros,cons,next}], recommended, recommended_why}, workspace, created_at, …}, card | null, loop | null, urgency }. MCP tool: list_decisions.',
+        parameters: [{ name: 'workspace', in: 'query', schema: { type: 'string' } }],
+        responses: { '200': { description: '{ items, count, cleared }' }, '403': { description: 'missing_scope board:read, or a workspace outside the key\'s list' } },
+      },
+    },
+    '/api/decisions/{id}': {
+      get: {
+        tags: ['decisions'],
+        summary: 'One decision: briefing, state, who answered, outcome, Q&A thread',
+        description: 'MCP tool: get_decision. A decision outside the key\'s workspace list, or on a card or loop the person cannot see, is a 404 or 403.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        responses: { '200': { description: '{ decision }' }, '404': { description: 'Decision not found' } },
+      },
+    },
+    '/api/decisions/{id}/decide': {
+      post: {
+        tags: ['decisions'],
+        summary: 'Answer a decision. From an agent key: needs board:decide and a quoted note_for_audit',
+        description:
+          'The browser answers with the person\'s cookie (unchanged). An agent key takes a separate, narrower branch: a NAMED key only (the legacy key and card session tokens are refused), the board:decide scope (never in the default set), the key\'s person must be able to answer it in the browser, the decision must be open and not stale, choice must be an option key, "deny", or "own" with answer, and note_for_audit (1-500 chars) must quote what the person said. ' +
+          'The answer is recorded as "<username> via key <label>", with a timeline line on the card or loop ("Answered by an assistant key, <label>") and an audit row naming the key. reopen: true is refused for a key. dry_run: true runs every check and changes nothing. MCP tool: answer_decision.',
+        parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['choice', 'note_for_audit'], properties: {
+          choice: { type: 'string', description: 'Option key (A-D), "deny", or "own"' },
+          answer: { type: 'string', description: 'The person\'s own words (required with "own")' },
+          note_for_audit: { type: 'string', minLength: 1, maxLength: 500, description: 'Quote of what the person said that authorises this answer' },
+          dry_run: { type: 'boolean' },
+        } } } } },
+        responses: {
+          '200': { description: '{ decision, outcome, outcome_text, answered_by, can_reopen: false, objective } — or with dry_run { dry_run: true, allowed: true, would_record }' },
+          '400': { description: 'note_for_audit_required, note_for_audit_too_long, invalid_choice (valid_choices), answer_required' },
+          '403': { description: 'missing_scope board:decide, legacy_key, session_token, key_workspace, person_cannot_answer, reopen_not_allowed' },
+          '409': { description: 'decision_stale, decision_already_answered, decision_withdrawn' },
+        },
+      },
+    },
+    // High Agency (obj 902337): routes/agent-chat-high-agency-keys.ts. Wake now (POST …/high-agency/wake) is browser-only.
+    '/api/agent-chat/high-agency': {
+      get: {
+        tags: ['high-agency'],
+        summary: 'Bots that wake on their own: one row per installed bot with High Agency configured, in a workspace you can see',
+        description: 'Rows: slug, name, enabled, level, level_meaning, workspace, filing, paused, next_wake {at, local, timezone}, last_wake {at, card, status, disposition}. A key sees bots whose wake workspace is in its workspace list (and its person\'s view). Needs board:read.',
+        responses: { '200': { description: '{ bots[], enabled_count, timezone, loops_enabled }' } },
+      },
+    },
+    '/api/agent-chat/agents/{slug}/high-agency': {
+      get: {
+        tags: ['high-agency'],
+        summary: 'One bot\'s High Agency: on/off, level (1-10) and what it means, workspace, filing, permissions, last and next wake',
+        description: 'Level sets wakes a day: 1, 4, 6, 9, 11, 14, 16, 19, 21, 24 (1 = once at night, 10 = hourly). A bot outside the key\'s workspace list or its person\'s view is a 404. Needs board:read.',
+        parameters: [{ name: 'slug', in: 'path', required: true, schema: { type: 'string' } }],
+        responses: { '200': { description: '{ high_agency, summary, levels, max_new_projects_per_wake }' }, '404': { description: 'No such bot, or not visible to this key' } },
+      },
+      put: {
+        tags: ['high-agency'],
+        summary: 'Turn a bot\'s High Agency on/off, change its level or filing (agents:admin)',
+        description: 'Needs a NAMED key with agents:admin (never default, never migrated onto a key) whose person is an install admin, on a bot whose wake workspace is in the key\'s list. Changes only enabled, level and allow_cards; any other field is a 400 field_not_allowed (workspace, allow_workflows, resume …). The wake workspace must already be chosen in the browser (409 no_wake_workspace). Audited as "<person> via <key label>". dry_run:true checks and writes nothing. The browser panel uses the same route with a cookie session.',
+        parameters: [{ name: 'slug', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', additionalProperties: false, properties: {
+          enabled: { type: 'boolean' },
+          level: { type: 'integer', minimum: 1, maximum: 10 },
+          allow_cards: { type: 'boolean', description: 'Filing: may a wake file and run its one next project' },
+          dry_run: { type: 'boolean' },
+        } } } } },
+        responses: {
+          '200': { description: '{ written, changed | would_change, would_be?, high_agency, summary } — summary includes next_wake' },
+          '400': { description: 'bad_level, bad_field, field_not_allowed, nothing_to_change' },
+          '403': { description: 'missing_scope agents:admin, named_key_required (legacy key / card token), admin_required, workspace_not_in_key, workspace_not_granted' },
+          '409': { description: 'no_wake_workspace' },
+        },
       },
     },
     '/api/files/search': {
@@ -1522,7 +1826,7 @@ export const AGENT_DISCOVERY = {
     expires_in: null,
     // obj 714090
     agent_keys: 'Settings → You → Agent keys: one named, scoped key per bot. 403 { missing_scope } when a call is out of scope.',
-    scopes: ['board:read', 'board:write', 'board:start', 'board:cancel', 'board:done', 'board:delete', 'vault:read', 'vault:write', 'board:secrets_request', 'secrets:use'],
+    scopes: ['board:read', 'board:write', 'board:start', 'board:cancel', 'board:done', 'board:delete', 'vault:read', 'vault:write', 'board:secrets_request', 'secrets:use', 'agents:admin', 'board:decide'],
     default_scopes: ['board:read', 'board:write', 'board:start', 'board:cancel', 'vault:read', 'vault:write'],
   },
   surface: 'board',
@@ -1534,6 +1838,9 @@ export const AGENT_DISCOVERY = {
     idempotency: 'Idempotency-Key header on POST /api/objectives and /api/objectives/{id}/message — 24h, per key',
     create_and_start: 'POST /api/objectives {"start": true} (board:write + board:start)',
     workflows: 'POST /api/flows {workspace, goal} → builder card; POST /api/flows/{id}/versions → POST /api/flows/{id}/test. Publish is owner-only (web app).',
+    high_agency: 'GET /api/agent-chat/high-agency (bots that wake on their own) · GET|PUT /api/agent-chat/agents/{slug}/high-agency (PUT: agents:admin + admin person; enabled, level, allow_cards, dry_run). No wake-now route.',
+    loops: 'GET /api/loops (feed) · POST /api/loops (start, idempotency_key) · POST /api/loops/{id}/updates|cards|helpers|handoff|complete with as_bot. Close is a person in the browser.',
+    decisions: 'GET /api/decisions/queue · GET /api/decisions/{id} (board:read) · POST /api/decisions/{id}/decide {choice, note_for_audit, dry_run?} (board:decide, never a default). Decisions belong to the person: never guess an answer.',
     default_list_limit: 50,
   },
   note: 'This is the remote PM API. /api/internal/* is localhost-only (sessions on the VPS). Admin/secrets/shell are not part of this surface.',
@@ -1550,11 +1857,22 @@ export const AGENT_DISCOVERY = {
       'write_doc', 'file_answer', 'flag_knowledge', 'list_knowledge_flags', 'kb_related', 'kb_who_knows', 'whoami', 'get_attention', 'get_seat_pool', 'get_changes', 'board_briefing', 'list_objectives', 'search_objectives',
       'get_objective', 'get_progress', 'get_output', 'get_artifacts', 'list_workspaces', 'list_agents', 'list_chat_agents',
       'get_chat_agent', 'create_objective',
-      'update_objective', 'update_status', 'start_objective', 'send_message', 'list_secret_requests',
+      'update_objective', 'update_status', 'start_objective', 'request_ai_review', 'send_message', 'list_secret_requests',
       'fulfill_secret_request', 'list_usable_secrets', 'call_with_secret', 'stop_objective',
       // obj 900642 (card B6): workflows. No publish tool — publish is owner-only in the web app.
       'list_workflows', 'get_workflow', 'create_workflow', 'draft_workflow_version', 'validate_workflow',
       'test_workflow', 'run_workflow', 'get_workflow_run',
+      // obj 902183: read-only event-log memory search (off until memory_tools_enabled='1').
+      'memory_search', 'memory_read', 'memory_sql',
+      // obj 902218: loops (off until loops_enabled='1'). No close / send-back / drop / reopen tool.
+      'list_loops', 'get_loop', 'start_loop', 'post_loop_update', 'link_loop_cards', 'unlink_loop_card',
+      'add_loop_helper', 'remove_loop_helper', 'handoff_loop', 'complete_loop',
+      // obj 902336: decisions. Answering needs board:decide (never a default) and a quoted note_for_audit.
+      'list_decisions', 'get_decision', 'answer_decision',
+      // obj 902335: edit a loop, counts, older timeline pages, and whether loops are on.
+      'update_loop', 'loop_summary', 'get_loop_timeline', 'loops_status',
+      // obj 902337: High Agency. set needs agents:admin (opt-in) and an admin person. No wake-now tool.
+      'get_high_agency', 'list_high_agency', 'set_high_agency',
     ],
     aliases: { get_card: 'get_objective', search_cards: 'search_objectives' },
   },

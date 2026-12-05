@@ -15,6 +15,11 @@ describe('cn (polish F1: last class in a group wins)', () => {
     expect(cn('text-xs text-fg-3')).toBe('text-xs text-fg-3')
     expect(cn('text-[13px]', 'text-base')).toBe('text-base')
   })
+  it('keeps a Calm type role and a Calm text colour apart', () => {
+    expect(cn('text-body text-primary', 'text-secondary')).toBe('text-body text-secondary')
+    expect(cn('text-label text-sig-needs-text', 'text-caption')).toBe('text-sig-needs-text text-caption')
+  })
+
   it('a later shorthand removes earlier sides; a later side keeps the shorthand', () => {
     expect(cn('px-2 py-1', 'p-4')).toBe('p-4')
     expect(cn('p-4', 'px-2')).toBe('p-4 px-2')

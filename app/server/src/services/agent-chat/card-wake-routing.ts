@@ -25,8 +25,9 @@
 //     one to the end of the window. It is not dropped: before obj 901394 it was, which
 //     lost e.g. "PR merged" five minutes after "entered review";
 //   - per bot, at most N wake TURNS an hour across all its cards (bot_hourly_cap).
-//     When the cap is hit the event is kept as a `skipped` row and ONE plain line is
-//     posted in the person's chat with the bot, so it never goes silent;
+//     When the cap is hit the event is kept as a `skipped` row, ONE plain line is
+//     posted in the person's chat with the bot, and the same need is queued again for
+//     when the hour is up (obj 902258), so it is neither silent nor lost;
 //   - an event the bot caused ITSELF (it closed, moved, messaged, restarted or merged
 //     the card in a turn of its own) never wakes it: `bot_card_wake_self_actions`
 //     records the objective_events id range of each such action, and an event inside a
@@ -104,11 +105,12 @@ export function cardWakeTurnsLastHour(db: Database.Database, slug: string, now: 
 }
 
 /**
- * The one plain line a person sees when the hourly cap stops a wake. Posted at
+ * The one plain line a person sees when the hourly cap holds a wake back (it runs
+ * when the hour is up, see carryCappedCardWake). Posted at
  * most once an hour per bot + person (the marker is the message itself), so a
  * burst over the cap is one line, not one per card.
  */
-export function postCardWakeCapLine(db: Database.Database, p: { slug: string; userId: number; objectiveId: number; cap: number }, now: Date = new Date()): boolean {
+export function postCardWakeCapLine(db: Database.Database, p: { slug: string; userId: number; objectiveId: number; loopId?: number | null; cap: number }, now: Date = new Date()): boolean {
   try {
     const since = sqlTime(new Date(now.getTime() - 3600_000))
     const seen = db
@@ -118,7 +120,7 @@ export function postCardWakeCapLine(db: Database.Database, p: { slug: string; us
     db.prepare("INSERT INTO agent_chat_messages (user_id, agent_slug, role, content, meta, created_at) VALUES (?, ?, 'assistant', ?, ?, ?)").run(
       p.userId,
       p.slug,
-      `I reached my limit of ${p.cap} card wakes an hour, so I did not look at card #${p.objectiveId} (or any card that changes before the hour is up). Ask me to "check my cards" and I will go through them now.`,
+      `I reached my limit of ${p.cap} card wakes an hour, so I have not looked at ${p.objectiveId > 0 ? `card #${p.objectiveId}` : `loop L-${p.loopId ?? '?'}`} (or any card that changes before the hour is up) yet. I will look when the hour is up. Ask me to "check my cards" and I will go through them now.`,
       JSON.stringify({ kind: 'card_wake_cap', objective_id: p.objectiveId, cap: p.cap }),
       sqlTime(now),
     )
@@ -129,11 +131,50 @@ export function postCardWakeCapLine(db: Database.Database, p: { slug: string; us
   }
 }
 
+/** When a bot at its hourly cap may take one more wake turn: the moment its cap-th newest turn of the last hour is an hour old. Null = under the cap now. */
+export function cardWakeCapFreesAt(db: Database.Database, slug: string, now: Date, cap: number): Date | null {
+  if (cap <= 0) return null
+  const r = db
+    .prepare("SELECT started_at FROM bot_card_wakes WHERE lower(slug) = lower(?) AND started_at IS NOT NULL AND started_at > ? AND status IN ('running', 'done', 'failed') ORDER BY started_at DESC LIMIT 1 OFFSET ?")
+    .get(slug, sqlTime(new Date(now.getTime() - 3600_000)), cap - 1) as { started_at: string } | undefined
+  return r ? new Date(Date.parse(`${r.started_at.replace(' ', 'T')}Z`) + 3600_000) : null
+}
+
+export interface CappedWake {
+  event_id: string; slug: string; objective_id: number; workspace: string; user_id: number
+  source_event_id: number | null; need_kind: string; need_why: string; loop_id?: number | null
+}
+
+/**
+ * obj 902258: a wake the hourly cap stopped is not lost. Its row stays `skipped`
+ * (the record of the cap hit) and the same need is queued again as a new pending
+ * row, due when the cap frees up. One carried wake per bot + card: a later need
+ * for the card coalesces into it, and it is re-checked (and may be carried again)
+ * when it comes due. Returns the new wake id, or null when one is already queued.
+ */
+export function carryCappedCardWake(db: Database.Database, w: CappedWake, cap: number, now: Date): number | null {
+  const pair = w.objective_id > 0 ? 'objective_id = ?' : 'objective_id = 0 AND loop_id = ?'
+  const pairArg = w.objective_id > 0 ? w.objective_id : (w.loop_id ?? -1)
+  if (db.prepare(`SELECT 1 FROM bot_card_wakes WHERE lower(slug) = lower(?) AND ${pair} AND status = 'pending' LIMIT 1`).get(w.slug, pairArg)) return null
+  const runAt = cardWakeCapFreesAt(db, w.slug, now, cap) ?? now
+  const info = db
+    .prepare(
+      `INSERT OR IGNORE INTO bot_card_wakes (event_id, slug, objective_id, workspace, user_id, source_event_id, need_kind, need_why, status, next_attempt_at, created_at, loop_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+    )
+    .run(`${w.event_id.replace(/_cap\d+$/, '')}_cap${Math.floor(runAt.getTime() / 1000)}`, w.slug, w.objective_id, w.workspace, w.user_id, w.source_event_id, w.need_kind, w.need_why.slice(0, 1000), sqlTime(runAt), sqlTime(now), w.loop_id ?? null)
+  return info.changes === 1 ? Number(info.lastInsertRowid) : null
+}
+
 // ── the bot's own actions (no wake for an event the bot caused itself) ──
 
 /** Tools through which a bot changes a card. Each call is bracketed as a self action. */
 export const SELF_ACTION_TOOLS: ReadonlySet<string> = new Set([
   'my_card_set_status', 'my_card_message', 'card_take_over', 'card_reown', 'card_comment', 'card_restart', 'card_request_review', 'merge_approved_pr', 'raise_decision',
+  // obj 902197: Dev's own-card merge (chat and card wake) closes the card; its echo must not wake Dev again.
+  'dev_merge_pr',
+  // obj 902221: loop tools that change which cards a loop holds, or mark it complete.
+  'link_loop_cards', 'unlink_loop_card', 'complete_loop',
 ])
 /** A merge the bot made itself is confirmed later by GitHub; that echo is the bot's own doing too. */
 export const SELF_ECHO_MINUTES = 15
@@ -257,8 +298,17 @@ const lower = (v: unknown): string => String(v ?? '').trim().toLowerCase()
  * every chat tool and bot-to-bot wake uses). null when nobody qualifies.
  */
 function personFor(db: Database.Database, card: CardWakeCard, slug: string, workspace: string): number | null {
+  return firstPersonFor(db, [card.assigned_user_id, card.created_by], slug, workspace)
+}
+
+/**
+ * The first of `first` (then the bot's High Agency admin, then every admin in id
+ * order) who shares `workspace` with the bot. Shared by card wakes and loop wakes
+ * (obj 902221). null when nobody qualifies.
+ */
+export function firstPersonFor(db: Database.Database, first: Array<number | null | undefined>, slug: string, workspace: string): number | null {
   const tried = new Set<number>()
-  const candidates: Array<number | null | undefined> = [card.assigned_user_id, card.created_by]
+  const candidates: Array<number | null | undefined> = [...first]
   try {
     const ha = db.prepare('SELECT run_as_user_id FROM agent_chat_high_agency WHERE lower(slug) = ?').get(lower(slug)) as { run_as_user_id: number | null } | undefined
     candidates.push(ha?.run_as_user_id)
@@ -321,6 +371,13 @@ export interface CardWakeInput {
   self_caused?: boolean
   need_kind: string
   need_why: string
+  /**
+   * obj 902221 (docs/design/LOOPS.md §8.3): the loop this wake is about. A card
+   * wake leaves it out and gets the card's loop filled in when the card is in an
+   * active loop the woken bot owns. A wake about a loop as a whole has
+   * `objective_id = 0` and this set.
+   */
+  loop_id?: number | null
 }
 
 export interface EnqueuedCardWake {
@@ -348,6 +405,10 @@ export function onCardWakeQueued(fn: Listener | null): void {
 export function enqueueCardWake(db: Database.Database, w: CardWakeInput, now: Date = new Date()): EnqueuedCardWake | null {
   const existing = db.prepare('SELECT id FROM bot_card_wakes WHERE event_id = ?').get(w.event_id)
   if (existing) return null
+  const loopId = w.loop_id ?? (w.objective_id > 0 ? ownedLoopOfCard(db, w.objective_id, w.slug) : null)
+  // A card wake is keyed on its card; a wake about a loop as a whole on its loop.
+  const pair = w.objective_id > 0 ? 'objective_id = ?' : 'objective_id = 0 AND loop_id = ?'
+  const pairArg = w.objective_id > 0 ? w.objective_id : (loopId ?? -1)
 
   let skip: string | null = null
   let capHit = 0
@@ -359,8 +420,8 @@ export function enqueueCardWake(db: Database.Database, w: CardWakeInput, now: Da
   const live = skip
     ? undefined
     : (db
-        .prepare("SELECT id FROM bot_card_wakes WHERE lower(slug) = lower(?) AND objective_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1")
-        .get(w.slug, w.objective_id) as { id: number } | undefined)
+        .prepare(`SELECT id FROM bot_card_wakes WHERE lower(slug) = lower(?) AND ${pair} AND status = 'pending' ORDER BY id DESC LIMIT 1`)
+        .get(w.slug, pairArg) as { id: number } | undefined)
   if (live) {
     skip = `coalesced: wake #${live.id} for this bot and card is still queued`
     // The live wake carries the newest need, so it acts on what the card needs now.
@@ -381,10 +442,10 @@ export function enqueueCardWake(db: Database.Database, w: CardWakeInput, now: Da
     // to end, then run. One turn per card per window, and nothing is lost.
     const recent = db
       .prepare(
-        `SELECT id, COALESCE(started_at, finished_at) AS started_at FROM bot_card_wakes WHERE lower(slug) = lower(?) AND objective_id = ? AND status IN ('running', 'done', 'failed')
+        `SELECT id, COALESCE(started_at, finished_at) AS started_at FROM bot_card_wakes WHERE lower(slug) = lower(?) AND ${pair} AND status IN ('running', 'done', 'failed')
            AND COALESCE(started_at, finished_at) > ? ORDER BY COALESCE(started_at, finished_at) DESC LIMIT 1`,
       )
-      .get(w.slug, w.objective_id, sqlTime(new Date(now.getTime() - windowMin * 60_000))) as { id: number; started_at: string } | undefined
+      .get(w.slug, pairArg, sqlTime(new Date(now.getTime() - windowMin * 60_000))) as { id: number; started_at: string } | undefined
     if (recent) {
       const windowEnd = new Date(Date.parse(`${recent.started_at.replace(' ', 'T')}Z`) + windowMin * 60_000)
       if (windowEnd.getTime() > runAt.getTime()) runAt = windowEnd
@@ -393,17 +454,39 @@ export function enqueueCardWake(db: Database.Database, w: CardWakeInput, now: Da
 
   const info = db
     .prepare(
-      `INSERT INTO bot_card_wakes (event_id, slug, objective_id, workspace, user_id, source_event_id, need_kind, need_why, status, skip_reason, next_attempt_at, created_at, finished_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO bot_card_wakes (event_id, slug, objective_id, workspace, user_id, source_event_id, need_kind, need_why, status, skip_reason, next_attempt_at, created_at, finished_at, loop_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       w.event_id, w.slug, w.objective_id, w.workspace, w.user_id, w.source_event_id, w.need_kind, w.need_why.slice(0, 1000),
-      skip ? 'skipped' : 'pending', skip, skip ? null : sqlTime(runAt), sqlTime(now), skip ? sqlTime(now) : null,
+      skip ? 'skipped' : 'pending', skip, skip ? null : sqlTime(runAt), sqlTime(now), skip ? sqlTime(now) : null, loopId,
     )
-  if (capHit) postCardWakeCapLine(db, { slug: w.slug, userId: w.user_id, objectiveId: w.objective_id, cap: capHit }, now)
+  if (capHit) {
+    // obj 902258: moved to the next hour, not dropped (the skipped row records the cap hit).
+    carryCappedCardWake(db, { ...w, loop_id: loopId }, capHit, now)
+    postCardWakeCapLine(db, { slug: w.slug, userId: w.user_id, objectiveId: w.objective_id, loopId, cap: capHit }, now)
+  }
   if (!skip && debounceMs === 0 && onQueued) {
     const fn = onQueued
     setImmediate(() => { try { fn() } catch { /* the timer drains it anyway */ } })
   }
   return { id: Number(info.lastInsertRowid), status: skip ? 'skipped' : 'pending', skip_reason: skip }
+}
+
+/**
+ * obj 902221: the loop a card wake is also about — the card's loop, when loops
+ * are on, the loop is open or in review, and the woken bot owns it. A card in a
+ * loop another bot owns wakes its own bot as a plain card wake.
+ */
+export function ownedLoopOfCard(db: Database.Database, objectiveId: number, slug: string): number | null {
+  try {
+    const on = db.prepare("SELECT value FROM settings WHERE key = 'loops_enabled'").get() as { value?: string } | undefined
+    if (String(on?.value ?? '').trim() !== '1') return null
+    const r = db
+      .prepare("SELECT l.id FROM loop_cards lc JOIN loops l ON l.id = lc.loop_id WHERE lc.objective_id = ? AND l.state IN ('open', 'review') AND lower(l.owner_bot) = lower(?)")
+      .get(objectiveId, slug) as { id: number } | undefined
+    return r?.id ?? null
+  } catch {
+    return null
+  }
 }

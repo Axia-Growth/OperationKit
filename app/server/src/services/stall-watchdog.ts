@@ -398,7 +398,7 @@ export async function runStallWatchdogTick(deps: StallDeps): Promise<StallTickRe
   let parkedOnPerson = new Set<number>()
   try {
     parkedOnPerson = new Set(
-      (db.prepare("SELECT DISTINCT objective_id FROM decisions WHERE state = 'open'").pluck().all() as number[]).map(Number),
+      (db.prepare("SELECT DISTINCT objective_id FROM decisions WHERE state = 'open' AND objective_id IS NOT NULL").pluck().all() as number[]).map(Number),
     )
   } catch { /* no decisions table */ }
 

@@ -26,21 +26,25 @@ w() { printf '%s\n' "$@" > "$WORK/c.conf"; printf '%s' "$WORK/c.conf"; }
 echo "== the shipped list"
 SHIPPED=$(paths "$LIB/api-bypass-paths.conf")
 check "the shipped list parses" "$([ -n "$SHIPPED" ] && echo ok || cat "$WORK/err")" ok
-check "29 paths (13 routes x2, plus 3 single addresses)" "$(wc -l <<<"$SHIPPED")" 29
+check "36 paths (15 routes x2, plus 6 single addresses)" "$(wc -l <<<"$SHIPPED")" 36
 check "every path is under /api/" "$(grep -vc '^/api/' <<<"$SHIPPED")" 0
 for p in /api/objectives /api/objectives/\* /api/mcp /api/mcp/\* /api/agent /api/agents \
          /api/agent-chat/agents /api/briefing /api/docs /api/kb-wiki /api/files \
          /api/workspaces /api/models /api/projects /api/feed \
-         /api/health /api/openapi.json /api/auth/me; do
+         /api/health /api/openapi.json /api/auth/me \
+         /api/branding/manifest.webmanifest /api/branding/apple-touch-icon /api/branding/favicon \
+         /api/branding/app-icon /api/branding/app-icon/\* /api/pwa /api/pwa/\*; do
   check "covers $p" "$(grep -cxF "$p" <<<"$SHIPPED")" 1
 done
 # The whole point: the operator surface is NOT in the list.
 for p in /api/internal /api/admin /api/secrets /api/secret-upload /api/webhooks \
-         /api/public /api/llm /api/alerts /api/costs /api/intel /api/status; do
+         /api/public /api/llm /api/alerts /api/costs /api/intel /api/status /api/home-screen-app; do
   check "never bypasses $p" "$(grep -c "^$p" <<<"$SHIPPED")" 0
 done
 check "no bare /api or /api/*" "$(grep -cxE '/api|/api/\*' <<<"$SHIPPED")" 0
 check "/api/auth is bypassed only at the exact /api/auth/me" "$(grep -c '^/api/auth' <<<"$SHIPPED")" 1
+# obj 902333: the Home Screen app's public assets, never the branding API itself.
+check "no /api/branding prefix (uploads and settings stay behind the sign-in)" "$(grep -cxE '/api/branding(/\*)?' <<<"$SHIPPED")" 0
 
 echo "== the guard refuses what must stay behind Access"
 refused "$(w 'prefix /api/internal')"        /api/internal
@@ -58,6 +62,7 @@ refused "$(w 'prefix /api/alerts')"          /api/alerts
 refused "$(w 'prefix /api/costs')"           /api/costs
 refused "$(w 'prefix /api/intel')"           /api/intel
 refused "$(w 'prefix /api/status')"          /api/status
+refused "$(w 'exact /api/home-screen-app/code')" /api/home-screen-app
 # A denied route hidden among good ones still stops the whole step.
 refused "$(w 'prefix /api/objectives' 'prefix /api/internal' 'exact /api/health')" /api/internal
 

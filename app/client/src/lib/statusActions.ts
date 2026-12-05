@@ -22,11 +22,12 @@ export const REOPEN_LABEL = 'Reopen'
 export const STATUS_ACTIONS: Record<ObjectiveStatus, StatusAction[]> = {
   planning: [{ label: 'Skip planning', target: 'queue', variant: 'secondary' }],
   queue: [{ label: 'Start', target: 'working', variant: 'primary' }],
-  working: [{ label: 'Done', target: 'done', variant: 'secondary' }],
+  // obj 902312 (Calm drawer, Figma 36:3175): "Mark done" / "Send back".
+  working: [{ label: 'Mark done', target: 'done', variant: 'secondary' }],
   ai_review: [{ label: 'Force done', target: 'done', variant: 'secondary' }],
   review: [
-    { label: 'Approve', target: 'done', variant: 'primary' },
-    { label: 'Rework', target: 'working', variant: 'secondary' },
+    { label: 'Mark done', target: 'done', variant: 'primary' },
+    { label: 'Send back', target: 'working', variant: 'secondary' },
   ],
   done: [{ label: REOPEN_LABEL, target: 'working', variant: 'secondary' }],
   // obj 700595: a retired card goes back to the queue, not straight to work.

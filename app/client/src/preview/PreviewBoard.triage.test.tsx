@@ -160,7 +160,7 @@ describe('PreviewBoard — Needs You bulk triage (obj 900869)', () => {
     flushSync(() => (el as HTMLElement).click())
     await flush()
   }
-  const boxes = () => Array.from(container.querySelectorAll('section[data-status="review"] [data-testid="triage-select"]')) as HTMLInputElement[]
+  const boxes = () => Array.from(container.querySelectorAll('section[data-status="needs"] [data-testid="triage-select"], section[data-status="ready"] [data-testid="triage-select"]')) as HTMLInputElement[]
   const buttonByText = (text: string) =>
     Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === text) ?? null
 
@@ -337,7 +337,7 @@ describe('PreviewBoard — owner filter lists bots (obj 900869)', () => {
     ]
     flushSync(() => root.render(<PreviewBoard workspaces={['example' as Workspace]} />))
     await flush()
-    const cardIds = () => Array.from(container.querySelectorAll('article .text-base.font-medium')).map(e => e.textContent)
+    const cardIds = () => Array.from(container.querySelectorAll('article [data-testid="card-title"]')).map(e => e.textContent)
     expect(cardIds().sort()).toEqual(['card 1', 'card 2', 'card 3'])
 
     // Open the Owner dropdown.

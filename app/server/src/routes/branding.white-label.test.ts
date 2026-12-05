@@ -30,11 +30,27 @@ describe('white-label branding (obj 900543)', () => {
     expect(resolveAsset('icon', env, dir)).not.toBeNull()
   })
 
+  it('ships the Calm logo kit: mark on light and dark, horizontal and stacked lockups (obj 902309)', () => {
+    const { env, dir } = tmpDataDir()
+    for (const slot of ['icon', 'icon-dark', 'wordmark', 'wordmark-dark', 'stacked', 'stacked-dark'] as const) {
+      expect(resolveAsset(slot, env, dir)?.file, slot).toMatch(new RegExp(`assets/brand/${slot}\\.svg$`))
+    }
+  })
+
+  it('an uploaded dark mark or stacked logo is an upload like any other: it white-labels the install', () => {
+    for (const file of ['icon-dark.svg', 'stacked.png', 'stacked-dark.svg']) {
+      const { env, dir } = tmpDataDir()
+      fs.writeFileSync(path.join(dir, file), '<svg/>')
+      expect(isWhiteLabeled(env, dir), file).toBe(true)
+      expect(resolveAsset('wordmark', env, dir)).toBeNull()
+    }
+  })
+
   it('a custom brand name alone suppresses every shipped default mark', () => {
     const { dir } = tmpDataDir()
     const env = { DB_PATH: path.join(path.dirname(dir), 'cc.db'), OK_BRAND_NAME: 'Northwind Ops' } as NodeJS.ProcessEnv
     expect(isWhiteLabeled(env, dir)).toBe(true)
-    for (const slot of ['wordmark', 'wordmark-dark', 'icon', 'favicon'] as const) {
+    for (const slot of ['wordmark', 'wordmark-dark', 'icon', 'icon-dark', 'stacked', 'stacked-dark', 'favicon'] as const) {
       expect(resolveAsset(slot, env, dir)).toBeNull()
     }
   })

@@ -15,7 +15,8 @@ import fs from 'fs'
 import path from 'path'
 import multer from 'multer'
 import { requireAuth, requireAdmin, type AuthRequest } from '../middleware/auth.js'
-import { deriveAccent } from '@operationkit/shared'
+import { PWA_START_PATH } from '../services/home-screen-app.js'
+import { brandCssVars } from '@operationkit/shared'
 import {
   resolveBrandName,
   resolveBrandTokens,
@@ -32,13 +33,23 @@ import {
 
 const DEFAULT_ASSET_DIR = path.join(import.meta.dirname, '..', '..', '..', 'client', 'src', 'assets', 'brand')
 
-type Slot = 'wordmark' | 'wordmark-dark' | 'icon' | 'favicon'
+/** Logo slots (obj 902309 adds the Calm logo kit's four orientations):
+ *   icon / icon-dark          — the mark on a light / dark background
+ *   wordmark / wordmark-dark  — the horizontal lockup (light / dark)
+ *   stacked / stacked-dark    — the stacked lockup (light / dark)
+ *   favicon                   — the browser tab icon */
+export type Slot = 'wordmark' | 'wordmark-dark' | 'icon' | 'icon-dark' | 'stacked' | 'stacked-dark' | 'favicon'
 const SLOT_FILES: Record<Slot, Array<[string, string]>> = {
   wordmark: [['wordmark.svg', 'image/svg+xml'], ['wordmark.png', 'image/png']],
   'wordmark-dark': [['wordmark-dark.svg', 'image/svg+xml'], ['wordmark-dark.png', 'image/png']],
   icon: [['icon.svg', 'image/svg+xml'], ['icon.png', 'image/png']],
+  'icon-dark': [['icon-dark.svg', 'image/svg+xml'], ['icon-dark.png', 'image/png']],
+  stacked: [['stacked.svg', 'image/svg+xml'], ['stacked.png', 'image/png']],
+  'stacked-dark': [['stacked-dark.svg', 'image/svg+xml'], ['stacked-dark.png', 'image/png']],
   favicon: [['favicon.ico', 'image/x-icon'], ['favicon.svg', 'image/svg+xml'], ['favicon.png', 'image/png']],
 }
+
+const UPLOADABLE_SLOTS: Slot[] = ['wordmark', 'wordmark-dark', 'icon', 'icon-dark', 'stacked', 'stacked-dark', 'favicon']
 
 /** The admin-uploaded file for a slot in the install's data dir, if any. */
 export function findCustomAsset(slot: Slot, dataDir: string = brandingDataDir()): { file: string; type: string } | null {
@@ -71,7 +82,7 @@ export function findAsset(
  * default wordmark, favicon or arrow anywhere. */
 export function isWhiteLabeled(env: NodeJS.ProcessEnv = process.env, dataDir: string = brandingDataDir(env)): boolean {
   if (resolveBrandName(env) !== DEFAULT_BRAND_NAME) return true
-  return (['wordmark', 'wordmark-dark', 'icon', 'favicon'] as Slot[]).some(s => findCustomAsset(s, dataDir))
+  return UPLOADABLE_SLOTS.some(s => findCustomAsset(s, dataDir))
 }
 
 /** The asset the UI should show for a slot, honouring white-label rules.
@@ -96,21 +107,9 @@ export function monogramSvg(name: string, accent: string, fg: string): string {
 }
 
 /** The CSS custom properties the client's applyBrandTokens() sets on <html>
- * (hooks/useBranding.ts brandTokenVars) — same names, same derivation. */
+ * (hooks/useBranding.ts brandTokenVars) — the same shared function. */
 export function brandTokenCssVars(tokens: BrandTokens): Record<string, string> {
-  const d = deriveAccent(tokens.accent)
-  return {
-    '--accent': tokens.accent,
-    '--accent-hover': tokens.accentHover,
-    '--accent-press': tokens.accentPress,
-    '--accent-fg': tokens.accentFg,
-    '--brand-accent-text': d.textLight,
-    '--brand-accent-text-dark': d.textDark,
-    '--brand-verify': tokens.verify,
-    '--brand-verify-on-dark': tokens.verifyOnDark,
-    '--brand-caution': tokens.caution,
-    '--brand-caution-on-dark': tokens.cautionOnDark,
-  }
+  return brandCssVars(tokens)
 }
 
 const HEX = /^#[0-9a-fA-F]{3,8}$/
@@ -134,7 +133,10 @@ export function renderBrandedIndex(html: string, env: NodeJS.ProcessEnv = proces
   const name = escapeXml(resolveBrandName(env))
   const head = [
     brandTokenStyle(env),
-    '<link rel="manifest" href="/api/branding/manifest.webmanifest" />',
+    // use-credentials (obj 901869): a manifest is fetched WITHOUT cookies by
+    // default, so behind Cloudflare Access it hit the login page and the app
+    // was not installable. With it, the same signed-in cookies go along.
+    '<link rel="manifest" href="/api/branding/manifest.webmanifest" crossorigin="use-credentials" />',
     '<link rel="apple-touch-icon" href="/api/branding/apple-touch-icon" />',
     `<meta name="apple-mobile-web-app-title" content="${name}" />`,
   ].join('\n    ')
@@ -147,18 +149,87 @@ export function renderBrandedIndex(html: string, env: NodeJS.ProcessEnv = proces
     .replace(/<\/head>/, `  ${head}\n  </head>`)
 }
 
+/** Width x height of a PNG file, read from its IHDR chunk; null if not a PNG. */
+export function pngSize(file: string): { width: number; height: number } | null {
+  try {
+    const fd = fs.openSync(file, 'r')
+    try {
+      const b = Buffer.alloc(24)
+      if (fs.readSync(fd, b, 0, 24, 0) < 24) return null
+      if (b.readUInt32BE(0) !== 0x89504e47 || b.toString('ascii', 12, 16) !== 'IHDR') return null
+      return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) }
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Raster app icons shipped for the un-branded install (obj 901869). iPhone
+ * ignores an SVG home-screen icon (it shows a screenshot of the page instead)
+ * and Android wants 192/512 PNGs plus a maskable one. They are PNG renders of
+ * the shipped icon.svg, so a white-labeled install never gets them (obj 900543):
+ * there the uploaded icon is used, and a PNG upload is what makes iPhone happy.
+ */
+export const DEFAULT_APP_ICONS = {
+  'apple-touch-icon': { file: 'apple-touch-icon.png', sizes: '180x180' },
+  '192': { file: 'app-icon-192.png', sizes: '192x192' },
+  '512': { file: 'app-icon-512.png', sizes: '512x512' },
+  maskable: { file: 'app-icon-maskable-512.png', sizes: '512x512' },
+} as const
+export type DefaultAppIcon = keyof typeof DEFAULT_APP_ICONS
+
+/** The shipped raster app icon, or null on a white-labeled install / missing file. */
+export function defaultAppIcon(which: DefaultAppIcon, env: NodeJS.ProcessEnv = process.env, dataDir: string = brandingDataDir(env)): string | null {
+  if (isWhiteLabeled(env, dataDir)) return null
+  const file = path.join(DEFAULT_ASSET_DIR, DEFAULT_APP_ICONS[which].file)
+  return fs.existsSync(file) ? file : null
+}
+
+/** Shortest name a home screen shows without cutting a word in half. */
+export function shortAppName(name: string): string {
+  if (name.length <= 12) return name
+  const cut = name.slice(0, 13).lastIndexOf(' ')
+  return (cut > 0 ? name.slice(0, cut) : name.slice(0, 12)).trim()
+}
+
+type ManifestIcon = { src: string; type: string; purpose: string; sizes?: string }
+
 /** Web app manifest built from the install's brand (name, accent, icon). */
 export function brandManifest(env: NodeJS.ProcessEnv = process.env, dataDir: string = brandingDataDir(env)) {
   const name = resolveBrandName(env)
   const tokens = resolveBrandTokens(env)
   const icon = resolveAsset('icon', env, dataDir)
-  const icons = icon
-    ? [{ src: '/api/branding/apple-touch-icon', type: icon.type, purpose: 'any', ...(icon.type === 'image/svg+xml' ? { sizes: 'any' } : {}) }]
-    : [{ src: '/api/branding/apple-touch-icon', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }]
+  let icons: ManifestIcon[]
+  if (defaultAppIcon('apple-touch-icon', env, dataDir)) {
+    // Un-branded install: the shipped PNG set (iPhone, Android, maskable).
+    icons = [
+      { src: '/api/branding/apple-touch-icon', type: 'image/png', purpose: 'any', sizes: DEFAULT_APP_ICONS['apple-touch-icon'].sizes },
+      ...(['192', '512', 'maskable'] as const)
+        .filter(k => defaultAppIcon(k, env, dataDir))
+        .map(k => ({ src: `/api/branding/app-icon/${k}`, type: 'image/png', purpose: k === 'maskable' ? 'maskable' : 'any', sizes: DEFAULT_APP_ICONS[k].sizes })),
+    ]
+  } else if (icon && icon.type === 'image/png') {
+    const size = pngSize(icon.file)
+    icons = [{ src: '/api/branding/apple-touch-icon', type: 'image/png', purpose: 'any', ...(size ? { sizes: `${size.width}x${size.height}` } : {}) }]
+  } else {
+    icons = icon
+      ? [{ src: '/api/branding/apple-touch-icon', type: icon.type, purpose: 'any', ...(icon.type === 'image/svg+xml' ? { sizes: 'any' } : {}) }]
+      : [{ src: '/api/branding/apple-touch-icon', sizes: 'any', type: 'image/svg+xml', purpose: 'any' }]
+  }
   return {
+    id: '/',
     name,
-    short_name: name.length > 12 ? name.slice(0, 12).trim() : name,
-    start_url: '/',
+    short_name: shortAppName(name),
+    description: `${name}: bots, the board, settings and usage.`,
+    // obj 902333: the launch goes through /api/pwa/start, a same-origin route
+    // Cloudflare Access lets through, so a Home Screen app whose Access session
+    // ran out reopens it HERE instead of being sent to <team>.cloudflareaccess.com
+    // (which makes iPhone leave the app for Safari). It lands on `/`. `id` stays
+    // '/' so an app installed before this is still the same app.
+    start_url: PWA_START_PATH,
     scope: '/',
     display: 'standalone',
     theme_color: tokens.accent,
@@ -205,6 +276,11 @@ function sendJson(_req: unknown, res: import('express').Response) {
     wordmark_url: urlFor('wordmark'),
     wordmark_dark_url: urlFor('wordmark-dark'),
     icon_url: urlFor('icon'),
+    // Calm logo kit (obj 902309): the mark on a dark background and the
+    // stacked lockup. The client picks one per theme (pickLogo).
+    icon_dark_url: urlFor('icon-dark'),
+    stacked_url: urlFor('stacked'),
+    stacked_dark_url: urlFor('stacked-dark'),
     favicon_url: urlFor('favicon') ?? '/api/branding/favicon',
     tokens,
     env_locked_fields: envLockedFields(),
@@ -249,6 +325,9 @@ router.get('/logo', serveAsset('wordmark')) // obj 719935 back-compat path
 router.get('/wordmark', serveAsset('wordmark'))
 router.get('/wordmark-dark', serveAsset('wordmark-dark'))
 router.get('/icon', serveAsset('icon'))
+router.get('/icon-dark', serveAsset('icon-dark'))
+router.get('/stacked', serveAsset('stacked'))
+router.get('/stacked-dark', serveAsset('stacked-dark'))
 router.get('/favicon', serveAsset('favicon'))
 
 // obj 900803: installable-app metadata from the install's own brand.
@@ -259,12 +338,33 @@ router.get('/manifest.webmanifest', (_req, res) => {
 })
 // The install's icon (an upload, or the shipped icon on an un-branded install);
 // a white-labeled install with no icon gets its generated monogram.
+function sendPng(res: import('express').Response, file: string) {
+  res.setHeader('Content-Type', 'image/png')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('Cache-Control', 'public, max-age=300')
+  fs.createReadStream(file).pipe(res)
+}
 router.get('/apple-touch-icon', (req: AuthRequest, res) => {
+  // Un-branded install: the shipped 180px PNG (iPhone ignores an SVG touch icon).
+  const shipped = defaultAppIcon('apple-touch-icon')
+  if (shipped) return sendPng(res, shipped)
   if (resolveAsset('icon')) return serveAsset('icon')(req, res)
   const t = resolveBrandTokens()
   res.setHeader('Content-Type', 'image/svg+xml')
   res.setHeader('Cache-Control', 'no-cache')
   res.send(monogramSvg(resolveBrandName(), t.accent, t.accentFg))
+})
+
+// The rest of the shipped PNG set the manifest lists (obj 901869). 404 on a
+// white-labeled install: its manifest never names these.
+router.get('/app-icon/:which', (req, res) => {
+  const which = req.params.which as DefaultAppIcon
+  const file = which !== 'apple-touch-icon' && Object.hasOwn(DEFAULT_APP_ICONS, which) ? defaultAppIcon(which) : null
+  if (!file) {
+    res.status(404).json({ error: 'No app icon here' })
+    return
+  }
+  sendPng(res, file)
 })
 
 // ── Admin: set brand name / accent tokens ──────────────────────────────────
@@ -280,7 +380,6 @@ router.post('/reset', requireAuth, requireAdmin, (req: AuthRequest, res) => {
 })
 
 // ── Admin: upload a logo/icon/favicon file into the install's data dir ─────
-const UPLOADABLE_SLOTS: Slot[] = ['wordmark', 'wordmark-dark', 'icon', 'favicon']
 router.post('/upload/:slot', requireAuth, requireAdmin, upload.single('file'), (req: AuthRequest, res) => {
   const slot = req.params.slot as Slot
   if (!UPLOADABLE_SLOTS.includes(slot)) {

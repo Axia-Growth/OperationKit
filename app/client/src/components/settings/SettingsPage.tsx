@@ -1,7 +1,7 @@
 /**
  * One Settings app: Models | API & MCP | Integrations | Secrets | Workspaces |
  * Branding | Email | Knowledge search (admin: embedding provider + index status) |
- * Full Auto (admin: per-workspace switch, obj 901865).
+ * Full Auto (admin: per-workspace switch, obj 901865) | Phone app (everyone, obj 902333).
  *
  * Agents & Skills is NOT a Settings tab (obj 900684): it was a second copy of
  * the registry that already lives on the Agents & Skills page (/agents). The old
@@ -31,6 +31,7 @@ const BRANDING = 'branding'
 const EMAIL = 'email'
 const KNOWLEDGE_SEARCH = 'knowledge-search'
 const FULL_AUTO = 'full-auto'
+const PHONE_APP = 'phone-app'
 
 const TAB_COPY: Record<string, string> = {
   [MODELS]: 'Subscription seats, API-key providers, and which model runs by default.',
@@ -42,6 +43,7 @@ const TAB_COPY: Record<string, string> = {
   [EMAIL]: 'Outbound mail and onboarding notifications.',
   [KNOWLEDGE_SEARCH]: 'How knowledge search matches pages by meaning, and the state of its index.',
   [FULL_AUTO]: 'Stop everyday asks in a workspace. Off by default; hard stops always still ask.',
+  [PHONE_APP]: 'Put the app on your phone Home Screen so it opens as an app, not a browser tab.',
 }
 
 export function SettingsPage() {
@@ -59,6 +61,8 @@ export function SettingsPage() {
     // from API & MCP) is for every user; the Shared / Test credentials sub-tabs
     // stay admin-only inside SettingsSecrets.
     { key: SECRETS, label: 'Secrets' },
+    // obj 902333: everyone, since every person can put the app on their phone.
+    { key: PHONE_APP, label: 'Phone app' },
     ...(isGlobalAdmin
       ? [
           { key: WORKSPACES, label: 'Workspaces' },

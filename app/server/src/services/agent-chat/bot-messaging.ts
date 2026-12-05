@@ -426,6 +426,13 @@ export interface SendInput {
   origin: { userId: number; agentSlug: string; threadId: number | null } | null
   /** Set when the SENDER is itself answering a bot message (bot-wake.ts). */
   wake?: { conversationId: number; depth: number } | null
+  /**
+   * obj 902221 (docs/design/LOOPS.md §8.2): the loop this message is about, already
+   * checked by the caller (the sender owns or helps on it). `members` = the owner
+   * and the active helpers: the recipient must be one of them, and the conversation
+   * must be in the loop's workspace. Stored on the message as `meta.loop_id`.
+   */
+  loop?: { id: number; workspace: string; members: string[] } | null
 }
 
 export interface SendResult {
@@ -531,6 +538,14 @@ export function sendBotMessage(input: SendInput): SendResult {
   if (!botMayUseWorkspace(recipient.slug, conversation.workspace)) {
     refuse(input, conversation.workspace, `${recipient.name} is no longer granted the ${conversation.workspace} workspace.`, 403, 'recipient_workspace')
   }
+  if (input.loop) {
+    if (conversation.workspace !== input.loop.workspace) {
+      refuse(input, conversation.workspace, `Loop L-${input.loop.id} is in ${input.loop.workspace}; a message about it goes in a conversation there, not in ${conversation.workspace}.`, 409, 'loop_workspace')
+    }
+    if (!input.loop.members.includes(recipient.slug)) {
+      refuse(input, conversation.workspace, `${recipient.name} is not on loop L-${input.loop.id}. Add it with add_loop_helper first (only the owner can).`, 409, 'loop_member')
+    }
+  }
   if (conversation.message_count >= maxMessagesPerConversation()) {
     refuse(input, conversation.workspace, `Conversation #${conversation.id} is full (${maxMessagesPerConversation()} messages). Start a new one.`, 409, 'full')
   }
@@ -549,6 +564,7 @@ export function sendBotMessage(input: SendInput): SendResult {
     status: 'pending',
     origin: input.origin,
     nextAttemptAt: sqlTime(new Date()),
+    ...(input.loop ? { meta: { loop_id: input.loop.id } } : {}),
   })
   auditBotMessage('bot_message_sent', `${input.from.name} messaged ${recipient.name} (bot conversation #${conversation.id})`, {
     workspace: conversation.workspace,
@@ -558,6 +574,7 @@ export function sendBotMessage(input: SendInput): SendResult {
     to: recipient.slug,
     user_id: input.userId,
     depth,
+    ...(input.loop ? { loop_id: input.loop.id } : {}),
   })
   try { kick?.() } catch { /* the timer delivers it anyway */ }
   return { conversation: getConversationRow(conversation.id) as BotConversation, message, recipient, created }

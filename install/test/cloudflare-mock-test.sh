@@ -31,8 +31,8 @@ check "verify robot policy" "$(st '[.result.policies[][]|select(.name=="Install 
 API_Q='[.result.apps[]|select(.name=="Operation Kit API (key auth)")]'
 check "key-auth API app created" "$(st "$API_Q|length")" 1
 check "its only policy is Bypass/Everyone" "$(st '[.result.policies[][]|select(.name=="Key auth (Operation Kit checks the key)")|[.decision,(.include[0]|keys[0])]]')" '[["bypass","everyone"]]'
-check "covers 29 paths (13 routes x2 + 3 single addresses)" "$(st "$API_Q|.[0].destinations|length")" 29
-check "every path is on this domain, under /api/" "$(st "$API_Q|.[0].destinations|map(.uri)|map(select(startswith(\"ops.example-capital.com/api/\")))|length")" 29
+check "covers 36 paths (15 routes x2 + 6 single addresses)" "$(st "$API_Q|.[0].destinations|length")" 36
+check "every path is on this domain, under /api/" "$(st "$API_Q|.[0].destinations|map(.uri)|map(select(startswith(\"ops.example-capital.com/api/\")))|length")" 36
 check "bots can reach the board and MCP" "$(st "$API_Q|.[0].destinations|map(.uri)|map(select(.==\"ops.example-capital.com/api/objectives\" or .==\"ops.example-capital.com/api/objectives/*\" or .==\"ops.example-capital.com/api/mcp\"))|length")" 3
 # The guard: the operator surface is never in the bypass app.
 check "operator routes are NOT bypassed" "$(st "$API_Q|.[0].destinations|map(.uri)|map(select(test(\"/api/(internal|admin|secrets|secret-upload|webhooks|public|llm|alerts|costs|intel|status)\")))|length")" 0
@@ -70,7 +70,7 @@ check "still two apps (host-wide + key-auth API)" "$(st '.result.apps|length')" 
 check "still three policies" "$(st '[.result.policies[][]]|length')" 3
 check "still one key-auth API app (updated, not duplicated)" "$(st '[.result.apps[]|select(.name=="Operation Kit API (key auth)")]|length')" 1
 check "still one bypass policy" "$(st '[.result.policies[][]|select(.decision=="bypass")]|length')" 1
-check "key-auth app still covers 29 paths" "$(st '[.result.apps[]|select(.name=="Operation Kit API (key auth)")][0].destinations|length')" 29
+check "key-auth app still covers 36 paths" "$(st '[.result.apps[]|select(.name=="Operation Kit API (key auth)")][0].destinations|length')" 36
 check "still one service token" "$(st '.result.svc|length')" 1
 check "AUD unchanged on re-run" "$(grep '^OK_CF_ACCESS_AUD=' "$WORK/ok/secrets/stack.env" | cut -d= -f2)" "$(st '.result.apps[0].aud' | tr -d '"')"
 
@@ -128,7 +128,7 @@ sed -i 's/^API_KEY_AUTH_BYPASS=.*/API_KEY_AUTH_BYPASS="on"/' "$WORK/client.conf"
 bash "$CF" up --config "$WORK/client.conf" >/dev/null
 
 echo "== status"; bash "$CF" status --config "$WORK/client.conf" | sed 's/^/    /'
-check "status reports the API bypass app" "$(bash "$CF" status --config "$WORK/client.conf" | grep -c 'API bypass app .*present (29 paths, key auth)')" 1
+check "status reports the API bypass app" "$(bash "$CF" status --config "$WORK/client.conf" | grep -c 'API bypass app .*present (36 paths, key auth)')" 1
 
 echo "== foreign record is never overwritten"
 curl -fs -X POST -H 'Authorization: Bearer mock-token' -H 'content-type: application/json' \
@@ -181,7 +181,7 @@ FPOL=$(cfapi POST "/accounts/acct1/access/apps/$FOREIGN/policies" \
 if bash "$CF" up --config "$WORK/client.conf" > "$WORK/out" 2>&1; then check "up completes despite the clash" ok ok
 else check "up completes despite the clash" "failed: $(tail -2 "$WORK/out" | tr '\n' ' ')" ok; fi
 OURS='[.result.apps[]|select(.name=="Operation Kit API (key auth)")]'
-check "our app skips the two owned paths (29 - 2)" "$(st "$OURS|.[0].destinations|length")" 27
+check "our app skips the two owned paths (36 - 2)" "$(st "$OURS|.[0].destinations|length")" 34
 check "our app does not claim /api/mcp" "$(st "$OURS|.[0].destinations|map(.uri)|map(select(contains(\"/api/mcp\")))|length")" 0
 check "it still claims the rest of the list" "$(st "$OURS|.[0].destinations|map(.uri)|map(select(endswith(\"/api/objectives\")))|length")" 1
 check "the skip names both paths and the other app" "$(grep -c "is already a destination of the Access app 'MCP bypass (pre-existing)'" "$WORK/out")" 2

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { BrandLogo } from '../BrandLogo'
 import { Alert, cn } from '../ui'
+import { SAFE_BOTTOM, SAFE_LEFT, SAFE_RIGHT, SAFE_TOP } from '../../lib/safeArea'
 
 /* ─────────────────────────────────────────────────────────
    AuthCard (polish F5, obj 900806) — the ONE shell for every signed-out
@@ -33,7 +34,14 @@ export function AuthCard({
   className?: string
 }) {
   return (
-    <div className="flex min-h-full items-center justify-center bg-surface px-4 py-10">
+    <div
+      className="flex min-h-full items-center justify-center bg-surface px-4 py-10"
+      // obj 902333: never under the notch or home indicator (viewport-fit=cover).
+      style={{
+        paddingTop: `max(2.5rem, ${SAFE_TOP})`, paddingBottom: `max(2.5rem, ${SAFE_BOTTOM})`,
+        paddingLeft: `max(1rem, ${SAFE_LEFT})`, paddingRight: `max(1rem, ${SAFE_RIGHT})`,
+      }}
+    >
       <div className={cn('w-full max-w-sm', className)}>
         <div className="mb-6 flex flex-col items-center text-center">
           <BrandLogo size="lg" />

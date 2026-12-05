@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ChatDecision } from '../decisions/ChatDecision'
+import { DecisionPointer, LoopStartedLine, loopStartedOf } from './ChatPointers'
 import { ChatOutcomeProposal } from './OutcomeProposal'
 import { AlarmClock, ArrowRight, BookOpen, CalendarDays, Clock, Download, LayoutGrid, Mail, X, type LucideIcon } from 'lucide-react'
 import { Badge, Button, Modal, cn } from '../ui'
@@ -147,8 +147,9 @@ export function UserBubble({
     <div className="flex flex-col items-end gap-1" data-testid={waiting ? 'queued-bubble' : undefined}>
       <div
         className={cn(
-          'max-w-[85%] rounded-lg rounded-br-sm border px-3.5 py-2.5 text-base leading-relaxed sm:max-w-[70%]',
-          waiting ? 'border-dashed border-line-strong bg-surface-2 text-fg-1' : 'border-line bg-surface-3 text-fg-0',
+          // Calm user message (Figma 32:93): the person's words on bg-inset, no border.
+          'max-w-[85%] rounded-lg px-3.5 py-2 text-body sm:max-w-[min(560px,70%)]',
+          waiting ? 'border border-dashed border-line-strong bg-canvas text-secondary' : 'bg-inset text-primary',
         )}
       >
         {images.length > 0 && <ChatImageGallery images={images} className="mb-2" />}
@@ -161,7 +162,7 @@ export function UserBubble({
             </Badge>
           </p>
         ) : (
-          <p className="mt-1 text-right text-xs text-fg-2">{time(m.created_at)}</p>
+          <p className="mt-1 text-right text-caption text-tertiary">{time(m.created_at)}</p>
         )}
       </div>
       {queued && onRemove && (
@@ -215,14 +216,16 @@ export function AssistantBubble({
   const threadId = m.meta?.bot_conversation_id
   const images = m.images ?? []
   return (
-    <div className="flex items-start gap-2.5">
+    <div className="flex items-start gap-3">
       <AgentAvatar agent={agent} size="sm" />
-      <div className="min-w-0 max-w-[90%] sm:max-w-[75%]">
-        <div className="rounded-lg rounded-tl-sm border border-line-soft bg-surface-1 px-3.5 py-2.5">
+      {/* Calm bot message (Figma 32:96): the name, then the answer as plain text, no bubble. */}
+      <div className="min-w-0 max-w-[90%] sm:max-w-[80%]">
+        <p className="text-label text-primary" data-testid="bot-message-name">{agent.name}</p>
+        <div className="mt-1">
           {images.length > 0 && <ChatImageGallery images={images} className="mb-2" />}
-          {m.content && <div className="cc-prose break-words text-base" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }} />}
+          {m.content && <div className="cc-prose break-words text-body text-primary" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }} />}
         </div>
-        <p className="mt-1 flex flex-wrap items-center gap-x-1.5 px-1 text-xs text-fg-2" data-testid="answered-by">
+        <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-caption text-tertiary" data-testid="answered-by">
           {relayed ? (
             <span>From a bot thread</span>
           ) : (
@@ -307,6 +310,11 @@ function toolFamily(name: string | null): keyof typeof TOOL_ICON {
 
 export function ToolLine({ m }: { m: ChatMessage }) {
   const failed = m.meta?.ok === false
+  // obj 902315: a loop the bot started is a quiet system line, not a tool line.
+  const started = loopStartedOf(m)
+  if (started) return <LoopStartedLine loop={started} at={m.created_at} />
+  // obj 902315 (Operator, comment 1): a raised decision is ONLY the pointer line — no tool line above it.
+  if (!failed && typeof m.meta?.decision_id === 'number') return <DecisionPointer id={m.meta.decision_id} />
   const Icon = TOOL_ICON[toolFamily(m.tool_name)]
   // obj 901028: attach_image's image lands on this TOOL row (not the final
   // assistant text), so this is where it has to render.
@@ -318,8 +326,6 @@ export function ToolLine({ m }: { m: ChatMessage }) {
         <span className="min-w-0 break-words">{m.content}</span>
       </div>
       {images.length > 0 && <ChatImageGallery images={images} />}
-      {/* obj 901059: a raise_decision call renders the briefing itself, with its Q&A thread and Choose/Deny. */}
-      {!failed && typeof m.meta?.decision_id === 'number' && <ChatDecision id={m.meta.decision_id} />}
       {/* obj 901764: a propose_outcome call renders the breakdown, editable, with Approve and start. */}
       {!failed && typeof m.meta?.outcome_proposal_id === 'number' && <ChatOutcomeProposal id={m.meta.outcome_proposal_id} />}
     </div>

@@ -32,11 +32,11 @@ import { cn } from './cn'
 /** The one text-control look. Exported for the rare control that cannot be an
  *  <Input> (a search box with a leading icon, a contenteditable…). */
 export const INPUT_CLS =
-  'block w-full min-w-0 rounded-md border border-line bg-surface-1 px-3 text-sm text-fg-0 ' +
-  'placeholder:text-fg-3 outline-none transition-colors duration-fast ease-out ' +
-  'hover:border-line-strong focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40 ' +
-  'aria-[invalid=true]:border-danger aria-[invalid=true]:focus-visible:ring-danger/30 ' +
-  'disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-fg-3 read-only:bg-surface-0'
+  'block w-full min-w-0 rounded-md border border-line-strong bg-field px-3 text-sm text-primary ' +
+  'placeholder:text-tertiary outline-none transition-colors duration-fast ease-out ' +
+  'hover:border-[color:var(--text-tertiary)] focus-visible:border-accent-focus focus-visible:ring-2 focus-visible:ring-accent-focus/25 ' +
+  'aria-[invalid=true]:border-sig-bad aria-[invalid=true]:focus-visible:ring-sig-bad/25 ' +
+  'disabled:cursor-not-allowed disabled:border-line-default disabled:bg-inset disabled:text-disabled read-only:bg-inset'
 
 /** Single-line control heights, on the F1 control scale shared with ui/Select
  *  and ui/Button: xs 24px (dense rails), sm 32px (toolbars), md 36px (forms;
@@ -118,20 +118,20 @@ export function Field({
   return (
     <div className={cn('flex min-w-0 flex-col gap-1.5', className)}>
       <div className="flex min-h-5 items-center justify-between gap-3">
-        <label htmlFor={controlId} className={cn('text-sm font-medium text-fg-1', labelClassName)}>
+        <label htmlFor={controlId} className={cn('text-label text-primary', labelClassName)}>
           {label}
-          {optional && <span className="ml-1.5 font-normal text-fg-3">Optional</span>}
+          {optional && <span className="ml-1.5 font-normal text-tertiary">Optional</span>}
         </label>
         {action && <div className="-my-1 flex shrink-0 items-center">{action}</div>}
       </div>
       <FieldContext.Provider value={ctx}>{children}</FieldContext.Provider>
       {error && (
-        <p id={errorId} className="text-xs text-danger">
+        <p id={errorId} className="text-caption text-sig-bad-text">
           {error}
         </p>
       )}
       {hint && (
-        <p id={hintId} className="text-xs leading-relaxed text-fg-2">
+        <p id={hintId} className="text-caption text-secondary">
           {hint}
         </p>
       )}
@@ -168,7 +168,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
   if (!leading) return input
   return (
     <div className="relative min-w-0">
-      <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-fg-3" aria-hidden="true">
+      <span className="pointer-events-none absolute inset-y-0 left-2.5 flex items-center text-tertiary" aria-hidden="true">
         {leading}
       </span>
       {input}

@@ -20,7 +20,7 @@
 import type Database from 'better-sqlite3'
 import type { Objective } from '@operationkit/shared'
 import { hasLinkedPr } from './poller-decisions.js'
-import { captureReviewHeadSha } from './review-head.js'
+import { captureReviewHeadSha, isSha, sameSha } from './review-head.js'
 
 /** Columns the eligibility check reads. */
 type Row = Pick<
@@ -34,6 +34,7 @@ type Row = Pick<
   deleted_at?: string | null
   origin?: string | null
   create_pr?: number | boolean | null
+  ai_review_head_sha?: string | null
 }
 
 export type ReviewRefusal =
@@ -47,13 +48,25 @@ export type ReviewRefusal =
   | 'strategy'
   | 'routine'
   | 'skip_ai_review'
+  /** obj 902256: the stored verdict was for the commit the PR head is still on. */
+  | 'same_head'
+  /** obj 902256: a verdict is stored and the PR's current head could not be read. */
+  | 'head_unreadable'
 
-/** Pure: why this card may NOT get a requested review, or null when it may. */
-export function reviewRequestRefusal(row: Row | undefined): ReviewRefusal | null {
+function hasVerdict(row: Pick<Row, 'ai_review_verdict'>): boolean {
+  return row.ai_review_verdict != null && String(row.ai_review_verdict) !== ''
+}
+
+/**
+ * Pure: why this card may NOT get a requested review, or null when it may.
+ * `ignoreVerdict` skips only the `has_verdict` check — `requestAiReview` uses it
+ * to run every other rule before it asks whether the stored verdict is stale.
+ */
+export function reviewRequestRefusal(row: Row | undefined, opts: { ignoreVerdict?: boolean } = {}): ReviewRefusal | null {
   if (!row) return 'not_found'
   if (row.deleted_at) return 'deleted'
   if (row.status !== 'review') return 'not_in_review'
-  if (row.ai_review_verdict != null && String(row.ai_review_verdict) !== '') return 'has_verdict'
+  if (!opts.ignoreVerdict && hasVerdict(row)) return 'has_verdict'
   if (!hasLinkedPr(row)) return 'no_pr'
   if (row.delegate_mode) return 'delegator'
   if (row.is_strategy) return 'strategy'
@@ -97,10 +110,48 @@ export interface RequestReviewDeps {
   stopSession?: (sessionId: string) => Promise<void>
   /** `gh` runner for recording the reviewed head commit (obj 901455); defaults to the server's gh. */
   headExec?: import('./ci-green-gate-decide.js').ExecFn
+  /**
+   * obj 902256: the PR's CURRENT head commit, or null when it cannot be read.
+   * Only asked when a verdict is already stored, to tell a stale verdict (the PR
+   * moved since the review read it) from a re-request of the same commit.
+   */
+  prHead?: (objective: Objective) => Promise<string | null>
+}
+
+/**
+ * obj 902256 — a stored verdict blocks a new review UNLESS the PR head has moved
+ * since the commit that review read (`ai_review_head_sha`, obj 901455). Returns
+ * the two commits when the verdict is stale, or the refusal otherwise. A verdict
+ * with no recorded commit stays `has_verdict`: there is nothing to compare, and a
+ * re-request of the same head must never start a second review.
+ */
+export async function staleVerdictCheck(
+  row: Row & Objective,
+  deps: Pick<RequestReviewDeps, 'prHead'>,
+): Promise<{ ok: true; reviewedSha: string; headSha: string } | { ok: false; code: ReviewRefusal; detail: string }> {
+  const reviewed = String(row.ai_review_head_sha ?? '').trim()
+  if (!isSha(reviewed)) {
+    return { ok: false, code: 'has_verdict', detail: `verdict ${row.ai_review_verdict} is stored and there is no record of which commit that review read` }
+  }
+  let head: string | null = null
+  if (deps.prHead) {
+    try { head = await deps.prHead(row) } catch { head = null }
+  }
+  if (!head || !isSha(head)) {
+    return { ok: false, code: 'head_unreadable', detail: `verdict ${row.ai_review_verdict} is stored for ${reviewed.slice(0, 12)} and the PR's current head could not be read` }
+  }
+  if (sameSha(reviewed, head)) {
+    return { ok: false, code: 'same_head', detail: `verdict ${row.ai_review_verdict} is already for the PR's current head ${head.slice(0, 12)}` }
+  }
+  return { ok: true, reviewedSha: reviewed, headSha: head }
 }
 
 export type RequestReviewResult =
-  | { id: number; ok: true; dry_run: boolean; reviewer_session_id: string | null; iteration: number }
+  | {
+      id: number; ok: true; dry_run: boolean; reviewer_session_id: string | null; iteration: number
+      /** obj 902256: set when this review replaces a verdict stored for an older PR head. */
+      stale_verdict?: { verdict: string; reviewed_head_sha: string; pr_head_sha: string }
+    }
   | { id: number; ok: false; code: ReviewRefusal | 'iteration_cap' | 'spawn_failed' | 'raced'; detail?: string }
 
 /**
@@ -114,8 +165,17 @@ export async function requestAiReview(
   opts: { dryRun?: boolean; requestedBy?: string; maxIteration?: number } = {},
 ): Promise<RequestReviewResult> {
   const full = db.prepare('SELECT * FROM objectives WHERE id = ?').get(id) as (Objective & Row) | undefined
-  const refusal = reviewRequestRefusal(full)
+  const refusal = reviewRequestRefusal(full, { ignoreVerdict: true })
   if (refusal || !full) return { id, ok: false, code: refusal ?? 'not_found' }
+  // obj 902256: a stored verdict only blocks while the PR is still on the commit
+  // that review read. Same head (or nothing to compare) is still refused.
+  const priorVerdict = hasVerdict(full) ? String(full.ai_review_verdict) : null
+  let stale: { reviewedSha: string; headSha: string } | null = null
+  if (priorVerdict) {
+    const s = await staleVerdictCheck(full, deps)
+    if (!s.ok) return { id, ok: false, code: s.code, detail: s.detail }
+    stale = { reviewedSha: s.reviewedSha, headSha: s.headSha }
+  }
   // obj 901457: a bot asking for its own review must not buy a review round the
   // poller's bounce cap (AI_REVIEW_ITERATION_CAP) would not give the card. The
   // operator backfill route passes no cap, exactly as before.
@@ -132,7 +192,10 @@ export async function requestAiReview(
   }
 
   const iteration = (full.ai_review_iteration || 0) + 1
-  if (opts.dryRun) return { id, ok: true, dry_run: true, reviewer_session_id: null, iteration }
+  const staleVerdict = stale && priorVerdict
+    ? { verdict: priorVerdict, reviewed_head_sha: stale.reviewedSha, pr_head_sha: stale.headSha }
+    : undefined
+  if (opts.dryRun) return { id, ok: true, dry_run: true, reviewer_session_id: null, iteration, ...(staleVerdict ? { stale_verdict: staleVerdict } : {}) }
 
   // The reviewer prompt reads the iteration (rubric generation on iteration 1),
   // so it must see the bumped value — same as the poller's ai_review branch.
@@ -145,7 +208,11 @@ export async function requestAiReview(
   }
 
   // Conditional on the card still being exactly where we found it, so a human
-  // who moved it meanwhile wins and the stray reviewer is stopped.
+  // who moved it meanwhile wins and the stray reviewer is stopped. A stale
+  // verdict is replaced only while it (and the commit it read) is unchanged.
+  const where = stale
+    ? `WHERE id = ? AND status = 'review' AND ai_review_verdict = ? AND ai_review_head_sha = ?`
+    : `WHERE id = ? AND status = 'review' AND (ai_review_verdict IS NULL OR ai_review_verdict = '')`
   const r = db
     .prepare(
       `UPDATE objectives SET
@@ -156,9 +223,9 @@ export async function requestAiReview(
          ai_review_iteration = ?,
          ai_review_head_sha = NULL,
          updated_at = datetime('now')
-       WHERE id = ? AND status = 'review' AND (ai_review_verdict IS NULL OR ai_review_verdict = '')`,
+       ${where}`,
     )
-    .run(reviewerSessionId, iteration, id)
+    .run(reviewerSessionId, iteration, id, ...(stale ? [priorVerdict, full.ai_review_head_sha] : []))
   if (r.changes === 0) {
     if (deps.stopSession) await deps.stopSession(reviewerSessionId).catch(() => {})
     return { id, ok: false, code: 'raced' }
@@ -175,11 +242,13 @@ export async function requestAiReview(
       full.workspace,
       id,
       reviewerSessionId,
-      `AI review requested for a card in review with PR ${full.pr_number ?? full.pr_url} and no verdict (iteration ${iteration}); the work session was not re-run.`,
-      JSON.stringify({ kind: 'ai_review_requested', requested_by: opts.requestedBy ?? 'operator', iteration }),
+      staleVerdict
+        ? `AI review requested for a card in review with PR ${full.pr_number ?? full.pr_url}: the stored verdict (${staleVerdict.verdict}) read commit ${staleVerdict.reviewed_head_sha.slice(0, 12)}, the PR head is now ${staleVerdict.pr_head_sha.slice(0, 12)} (iteration ${iteration}); the work session was not re-run.`
+        : `AI review requested for a card in review with PR ${full.pr_number ?? full.pr_url} and no verdict (iteration ${iteration}); the work session was not re-run.`,
+      JSON.stringify({ kind: 'ai_review_requested', requested_by: opts.requestedBy ?? 'operator', iteration, ...(staleVerdict ? { stale_verdict: staleVerdict } : {}) }),
     )
   } catch (err) {
     console.warn(`[ai-review-backfill] activity_log write failed for obj ${id}:`, (err as Error).message)
   }
-  return { id, ok: true, dry_run: false, reviewer_session_id: reviewerSessionId, iteration }
+  return { id, ok: true, dry_run: false, reviewer_session_id: reviewerSessionId, iteration, ...(staleVerdict ? { stale_verdict: staleVerdict } : {}) }
 }

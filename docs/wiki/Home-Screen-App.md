@@ -1,0 +1,100 @@
+# Home Screen app: stay an app on iPhone behind Cloudflare Access (obj 902333)
+
+## The problem
+
+A web app added to the iPhone Home Screen runs as its own small app, with its own
+cookie jar. iOS leaves that app (it opens Safari) on any navigation to another
+origin. Cloudflare Access signs people in on `<team>.cloudflareaccess.com`, so
+every launch with no Access session, or an expired one, sent the app off-origin and
+it became a Safari tab. On top of that the manifest and touch icon sat behind the
+same sign-in, so iOS often read the Access login page while adding the icon and
+saved a plain Safari bookmark.
+
+## What changed
+
+| Piece | Where |
+|---|---|
+| Public install metadata: the manifest, `apple-touch-icon`, `favicon` and `app-icon/*` are on the Cloudflare key-auth bypass list, so iOS reads them with no cookie | `install/api-bypass-paths.conf` |
+| Manifest `start_url` is `/api/pwa/start` (same origin; `id` stays `/`, `scope` `/`, `display` `standalone`) | `routes/branding.ts` `brandManifest` |
+| A **pass** per phone: an httpOnly cookie scoped to `/api/pwa`, sha256 in `home_screen_app_passes`, 90 days idle, renewed on use | `services/home-screen-app.ts` |
+| `/api/pwa/*` (PUBLIC, bypassed): `GET /start` (+ `?next=/path`), `POST /pair`, `POST /refresh`, `POST /signout` | `routes/home-screen-app.ts` |
+| `/api/home-screen-app/*` (signed in, behind Access, on the never-bypass list): `GET /passes`, `POST /code`, `POST /this-device`, `DELETE /passes/:id` | same file |
+| `viewport-fit=cover` + safe-area padding on the shell, both top bars, the bottom bar and the sign-in card | `client/index.html`, `components/Layout.tsx`, `lib/safeArea.ts` |
+| A running Home Screen app refreshes its Access session on this origin (launch, every 20 min, back to the foreground), enrols itself once signed in, reloads through `/api/pwa/start`, and signs out to the same-origin start page | `client/src/lib/homeScreenApp.ts`, `AuthContext.tsx` |
+| Settings → **Phone app**: steps, a one-time code, the connected phones with Remove | `components/settings/SettingsPhoneApp.tsx` |
+
+## How a launch works
+
+1. The icon opens `/api/pwa/start`. Cloudflare lets it through (bypass list).
+2. **With a pass:** the server trades the install's Access service token for a
+   fresh `CF_Authorization` cookie on this host (it calls `/theme-init.js`, a path
+   Access really guards, with `CF-Access-Client-Id/Secret`; the token never leaves
+   the server), renews the app session if it has under a day left, and redirects
+   to `/` (or the `next` page). Same origin, so iOS stays in the app.
+3. **No pass, Access session still live** (iOS copied Safari's cookies, or the
+   session has not run out): redirect to `/`. The app then enrols itself
+   (`POST /api/home-screen-app/this-device`) and never needs Cloudflare again.
+4. **No pass, no session:** the same-origin **Connect this app** page. The person
+   opens the site in Safari, signed in, goes to Settings → Phone app → Get a code,
+   and types the code. That gives the phone its pass.
+5. **Install not behind Access:** redirect to `/`; the app's own sign-in page is
+   already on this origin and no pass is used.
+
+Every redirect these routes send passes `sameOriginPath` (a path on this host,
+never `//host`, a scheme or a backslash), and the tests assert no response ever
+points at `cloudflareaccess.com`.
+
+## Security
+
+- **Two locks at enrolment.** A pass (by code or by `this-device`) is minted only
+  for a request that carries BOTH an app session cookie AND a Cloudflare Access
+  assertion for a person (an email). A session the pass itself reopened rides the
+  service token's identity, which has no email, so a pass can never mint another.
+  Agent keys, card tokens and card-browser sessions are refused.
+- **The pass only reopens what its person already had.** It is scoped to
+  `/api/pwa`, httpOnly, revocable in Settings → Phone app, gone with the user, and
+  expires after 90 days unused. `POST /api/pwa/signout` (and the app's Log out)
+  revokes it.
+- **Pairing codes** are 8 characters from a 31-letter alphabet (~40 bits), single
+  use, 10 minutes, one live code per person, sha256 only. Wrong guesses are capped
+  at 5 per source and 30 install-wide per 10 minutes (429).
+- **No HTML app is bypassed.** `/`, `/login`, `/theme-init.js`, every `/api` route
+  outside the list, and `/api/home-screen-app` stay behind Access. The public
+  branding paths are the name and icon anyone sees on the sign-in page.
+- No service worker (unchanged from obj 901869): nothing can cache past an Access
+  302 or serve stale code after a deploy.
+
+## What an operator must have
+
+- `OK_CF_ACCESS_TEAM` / `OK_CF_ACCESS_AUD` (written by `install/cloudflare.sh`).
+- The Access **service token** the card browser already uses:
+  `CARD_BROWSER_CF_ACCESS_CLIENT_ID` / `CARD_BROWSER_CF_ACCESS_CLIENT_SECRET`, with a
+  Service Auth policy on the site's Access app (steps in
+  [Card-Browser-Lockdown.md](./Card-Browser-Lockdown.md)). Without it a paired phone
+  sees a plain message on this origin ("an admin needs to add its Access service
+  token") instead of opening, and Settings → Phone app warns admins. The app
+  refreshes every 20 minutes, so a short Service Auth session (the 30 minutes that
+  page recommends) is fine.
+- Re-run the bypass step after deploy so Cloudflare learns the new paths:
+  `sudo bash /opt/operationkit-src/install/cloudflare.sh api-bypass --config /opt/operationkit-src/client.conf`,
+  then `install/verify.sh` (it now checks the manifest is readable with no sign-in).
+
+## For the person with the phone
+
+After this is deployed, **delete the old Home Screen icon and add it again from a
+signed-in Safari tab** (Share → Add to Home Screen; keep "Open as Web App" on if
+iOS shows it). An icon that was saved as a web page bookmark cannot be turned into
+an app in place.
+
+## Tests
+
+- `server/src/routes/home-screen-app.test.ts`: the Connect page, pairing (once, 10
+  minutes, rate limit, cross-site refused), the two-lock enrol rule, refresh,
+  revoke, sign-out, idle expiry, `next`, and that no redirect leaves the origin.
+- `server/src/routes/branding.pwa.test.ts`: manifest fields.
+- `client/src/pwa-standalone.test.tsx`: `viewport-fit=cover`, Home Screen metas,
+  same-origin assets, safe-area use, and a fold → unfold → landscape → fold viewport
+  sequence where the layout follows and no keyboard is invented.
+- `client/src/lib/homeScreenApp.test.ts`: the keeper, enrol, reload, sign-out.
+- `install/test/api-bypass-paths-test.sh`: the new paths, and that
+  `/api/home-screen-app` and the branding API itself can never be bypassed.

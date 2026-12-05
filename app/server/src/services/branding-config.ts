@@ -20,39 +20,42 @@ import { deriveAccent } from '@operationkit/shared'
 
 export const DEFAULT_BRAND_NAME = 'Operation Kit'
 
-/** Shipped defaults. The ACCENT is the one brand lever (Operation Kit
- * Ultramarine); everything else in the UI is neutral (obj 900750). verify /
- * caution are SEMANTIC status colours (success / danger), not brand colours —
- * still overridable, but a white-label install never needs to touch them. */
+/** Shipped defaults. The ACCENT is the one brand lever — the Calm "Blue"
+ * brand (obj 902309, Figma node 40:508); everything else in the UI is neutral.
+ * verify / caution are SEMANTIC status colours (the Calm sig-ok / sig-bad),
+ * not brand colours — still overridable, but a white-label install never
+ * needs to touch them. */
 export const DEFAULT_TOKENS = {
-  accent: '#2B2BE8',        // Ultramarine (primary)
-  accentHover: '#2727C9',
-  accentPress: '#2323A9',
-  accentFg: '#FFFFFF',
-  verify: '#1A7F37',        // success (light)
-  verifyOnDark: '#3FB950',  // success (dark)
-  caution: '#D1242F',       // danger (light)
-  cautionOnDark: '#F85149', // danger (dark)
+  accent: '#1084FE',        // Calm Blue (accent-solid)
+  accentHover: '#0572E0',   // accent-solid-hover
+  accentPress: '#0460C2',   // accent-solid-press
+  accentFg: '#FFFFFF',      // accent-on-solid — white text on blue buttons
+  verify: '#1F8A4C',        // sig-ok (light)
+  verifyOnDark: '#4FBF7F',  // sig-ok (dark)
+  caution: '#D12B2B',       // sig-bad (light)
+  cautionOnDark: '#F26B6B', // sig-bad (dark)
 } as const
 
-/** The pre-obj-900750 shipped palette. Before the single-accent model, the
- * Settings > Branding panel saved ALL eight tokens on every Save, so existing
- * installs have these exact values sitting in config/branding.json. They are
- * the old DEFAULTS, not a deliberate brand choice — read literally they would
- * pin the old hover / pressed / cream text-on-accent shades next to a new
- * accent and freeze the old status colours. A file token equal to its legacy
- * default is therefore treated as UNSET (derived / current default), and the
- * next panel Save drops it from the file. A value the admin actually changed
- * (anything else) is still honoured. Env vars are deliberate ops input and are
- * never filtered. */
-export const LEGACY_DEFAULT_TOKENS: Readonly<Partial<BrandTokens>> = {
-  accentHover: '#2727C9',
-  accentPress: '#2323A9',
-  accentFg: '#F3F0E8',
-  verify: '#0B7643',
-  verifyOnDark: '#63D18F',
-  caution: '#BD321B',
-  cautionOnDark: '#F47D67',
+/** Earlier shipped palettes. Before the single-accent model the Settings >
+ * Branding panel saved ALL eight tokens on every Save, so existing installs
+ * can have the brand-1.0 defaults sitting in config/branding.json; and the
+ * obj-900750 defaults (Ultramarine + GitHub status colours) were the shipped
+ * values until the Calm redesign (obj 902309). They are old DEFAULTS, not a
+ * deliberate brand choice — read literally they would pin an old accent or
+ * old shades next to the current palette. A file token equal to one of its
+ * legacy defaults is therefore treated as UNSET (derived / current default),
+ * and the next panel Save drops it from the file. A value the admin actually
+ * changed (anything else) is still honoured. Env vars are deliberate ops
+ * input and are never filtered. */
+export const LEGACY_DEFAULT_TOKENS: Readonly<Partial<Record<keyof BrandTokens, readonly string[]>>> = {
+  accent: ['#2B2BE8'],
+  accentHover: ['#2727C9'],
+  accentPress: ['#2323A9'],
+  accentFg: ['#F3F0E8'],
+  verify: ['#0B7643', '#1A7F37'],
+  verifyOnDark: ['#63D18F', '#3FB950'],
+  caution: ['#BD321B', '#D1242F'],
+  cautionOnDark: ['#F47D67', '#F85149'],
 }
 
 /** Shades derived from the accent when the install sets only the accent. */
@@ -124,7 +127,7 @@ export function dropLegacyDefaults(tokens: Partial<BrandTokens>): Partial<BrandT
   const out: Partial<BrandTokens> = {}
   for (const [key, value] of Object.entries(tokens) as Array<[keyof BrandTokens, string]>) {
     const legacy = LEGACY_DEFAULT_TOKENS[key]
-    if (legacy && typeof value === 'string' && value.trim().toLowerCase() === legacy.toLowerCase()) continue
+    if (legacy && typeof value === 'string' && legacy.some(l => value.trim().toLowerCase() === l.toLowerCase())) continue
     out[key] = value
   }
   return out

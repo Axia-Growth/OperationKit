@@ -68,7 +68,7 @@ describe('single-accent white-label (obj 900750)', () => {
   })
 
   it('picks a dark text-on-accent for a light accent and white for a dark one', () => {
-    expect(resolveBrandTokens({ OK_BRAND_ACCENT: '#FFC400' }).accentFg).toBe('#1F2328')
+    expect(resolveBrandTokens({ OK_BRAND_ACCENT: '#FFC400' }).accentFg).toBe('#191919')
     expect(resolveBrandTokens({ OK_BRAND_ACCENT: '#1565C0' }).accentFg).toBe('#FFFFFF')
     for (const a of ['#FFC400', '#16A34A', '#EA580C', '#1565C0', '#7C3AED']) {
       const t = resolveBrandTokens({ OK_BRAND_ACCENT: a })
@@ -131,7 +131,9 @@ describe('single-accent white-label (obj 900750)', () => {
     it('treats the old shipped defaults as unset: resolves to the current defaults, nothing pinned', () => {
       writeRaw(LEGACY_FILE)
       expect(resolveBrandTokens({})).toEqual(DEFAULT_TOKENS)
-      expect(explicitTokenFields({})).toEqual(['accent'])
+      // obj 902309: the old Ultramarine accent was a shipped default too, so a
+      // legacy file holding it now resolves to the Calm Blue default.
+      expect(explicitTokenFields({})).toEqual([])
     })
 
     it('changing ONLY the accent re-derives hover / pressed / text-on-accent despite the legacy values', () => {
@@ -167,7 +169,7 @@ describe('single-accent white-label (obj 900750)', () => {
       const onDisk = JSON.parse(fs.readFileSync(brandingConfigPath(), 'utf-8'))
       expect(onDisk.name).toBe('Acme')
       expect(onDisk.tokens).toEqual({ accent: '#7C3AED' })
-      for (const v of Object.values(LEGACY_DEFAULT_TOKENS)) expect(JSON.stringify(onDisk)).not.toContain(v as string)
+      for (const v of Object.values(LEGACY_DEFAULT_TOKENS).flat()) expect(JSON.stringify(onDisk)).not.toContain(v as string)
     })
 
     it('never filters env vars, even when they hold a legacy value', () => {

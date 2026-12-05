@@ -58,7 +58,7 @@ describe('SettingsPage tabs', () => {
     mount('/settings/api-mcp')
     const labels = Array.from(container.querySelectorAll('[role="tab"]')).map(t => t.textContent)
     expect(labels).toEqual([
-      'Models', 'API & MCP', 'Integrations', 'Secrets', 'Workspaces', 'Branding', 'Email', 'Knowledge search', 'Full Auto',
+      'Models', 'API & MCP', 'Integrations', 'Secrets', 'Phone app', 'Workspaces', 'Branding', 'Email', 'Knowledge search', 'Full Auto',
     ])
     expect(container.textContent).toContain('api-mcp-pane')
   })
@@ -67,7 +67,7 @@ describe('SettingsPage tabs', () => {
     auth.user = { id: 2, username: 'member', role: 'member', workspaces: [{ role: 'member' }] }
     mount('/settings/api-mcp')
     const labels = Array.from(container.querySelectorAll('[role="tab"]')).map(t => t.textContent)
-    expect(labels).toEqual(['API & MCP', 'Integrations', 'Secrets'])
+    expect(labels).toEqual(['API & MCP', 'Integrations', 'Secrets', 'Phone app'])
   })
 
   it('has no build footer — it moved to System (polish F5, obj 900806)', () => {
@@ -101,7 +101,7 @@ describe('SettingsPage tabs', () => {
     auth.user = { id: 3, username: 'wsadmin', role: 'member', workspaces: [{ role: 'admin' }] }
     mount('/settings/api-mcp')
     const labels = Array.from(container.querySelectorAll('[role="tab"]')).map(t => t.textContent)
-    expect(labels).toEqual(['API & MCP', 'Integrations', 'Secrets'])
+    expect(labels).toEqual(['API & MCP', 'Integrations', 'Secrets', 'Phone app'])
   })
 
   it('lets a plain member open /settings/secrets (their own secrets live there now, obj 900681)', () => {

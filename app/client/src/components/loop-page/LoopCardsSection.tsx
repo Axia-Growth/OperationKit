@@ -1,0 +1,206 @@
+import { useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
+import { GitPullRequest, Link2, Unlink } from 'lucide-react'
+import { STATUS_META } from '../design/primitives'
+import { CardNumber } from '../CardNumber'
+import { Button, Checkbox, Field, IconButton, Textarea, cn } from '../ui'
+import { api, ApiError } from '../../lib/api'
+import { forgetCardLoops } from './cardLoops'
+import { groupedCards, parseCardList, type LoopCardView } from './loopView'
+
+function statusLabel(status: string): { label: string; tone: string } {
+  const m = (STATUS_META as Record<string, { label: string; tone: string } | undefined>)[status]
+  return m ?? { label: status, tone: 'text-fg-2' }
+}
+
+function PrLinks({ card }: { card: LoopCardView }) {
+  const prs = card.prs.length ? card.prs : card.pr_url ? [{ pr_number: card.pr_number ?? 0, pr_url: card.pr_url, repo: null, state: '' }] : []
+  if (prs.length === 0) return null
+  return (
+    <>
+      {prs.map(p => p.pr_url && (
+        <a
+          key={p.pr_url}
+          href={p.pr_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn('inline-flex items-center gap-0.5 hover:underline', p.state === 'merged' ? 'text-status-done' : 'text-fg-2')}
+          data-testid="loop-card-pr"
+          data-pr-state={p.state || 'unknown'}
+        >
+          <GitPullRequest className="h-3 w-3" aria-hidden="true" />
+          <span className="font-mono">#{p.pr_number || ''}</span>
+          {p.state && <span>{p.state === 'merged' ? 'merged' : p.state === 'closed' ? 'closed, not merged' : 'open'}</span>}
+        </a>
+      ))}
+    </>
+  )
+}
+
+/**
+ * The loop's linked cards (design §9.3 item 5), grouped Needs you / Working /
+ * Queued / Done / Cancelled, inherited children indented under their parent,
+ * each with its number, title, live status and PR state. A person who may act
+ * in the workspace gets "Link cards" (§6: card numbers, pasted links, children
+ * come along) and an unlink button per card.
+ */
+export function LoopCardsSection({
+  loopId,
+  cards,
+  hiddenCards,
+  canEdit,
+  onChanged,
+}: {
+  loopId: number
+  cards: LoopCardView[]
+  hiddenCards: number
+  canEdit: boolean
+  onChanged: () => void
+}) {
+  const groups = groupedCards(cards)
+  const [linking, setLinking] = useState(false)
+  return (
+    <section aria-labelledby="loop-cards-title" data-testid="loop-cards">
+      <div className="mb-2 flex items-center gap-2">
+        <h2 id="loop-cards-title" className="text-sm font-semibold text-fg-0">Cards</h2>
+        <span className="text-xs text-fg-3">{cards.length + hiddenCards}</span>
+        {canEdit && !linking && (
+          <Button size="sm" variant="ghost" className="ml-auto" leftIcon={<Link2 className="h-3.5 w-3.5" />} onClick={() => setLinking(true)} data-testid="loop-link-cards-open">
+            Link cards
+          </Button>
+        )}
+      </div>
+      {linking && <LinkCardsForm loopId={loopId} onLinked={onChanged} onClose={() => setLinking(false)} />}
+      {groups.length === 0 && hiddenCards === 0 && (
+        <p className="text-sm text-fg-3">No cards are linked yet.</p>
+      )}
+      <div className="space-y-3">
+        {groups.map(g => (
+          <div key={g.key} data-testid="loop-card-group" data-group={g.key}>
+            <h3 className="mb-1 text-xs font-semibold uppercase tracking-eyebrow text-fg-3">{g.label} <span className="font-normal">{g.rows.length}</span></h3>
+            <ul className="divide-y divide-line-soft rounded-lg border border-line bg-surface-1">
+              {g.rows.map(({ card, depth }) => {
+                const s = statusLabel(card.status)
+                return (
+                  <li key={card.id} className="flex min-w-0 items-start gap-2 px-3 py-2" style={{ paddingLeft: `${0.75 + depth * 1.25}rem` }} data-testid="loop-card" data-card-id={card.id} data-depth={depth}>
+                    <div className="min-w-0 flex-1">
+                      <Link to={`/o/${card.id}`} className="block break-words text-sm text-fg-0 [overflow-wrap:anywhere] hover:text-accent">{card.title}</Link>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-2">
+                        <CardNumber id={card.id} />
+                        <span className={s.tone} data-testid="loop-card-status">{s.label}</span>
+                        <PrLinks card={card} />
+                        {card.inherited_from != null && <span className="text-fg-3">came with #{card.inherited_from}</span>}
+                      </div>
+                    </div>
+                    {canEdit && <UnlinkButton loopId={loopId} card={card} onChanged={onChanged} />}
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
+        ))}
+        {hiddenCards > 0 && (
+          <p className="text-xs text-fg-3" data-testid="loop-hidden-cards">{hiddenCards} card{hiddenCards === 1 ? '' : 's'} you cannot open.</p>
+        )}
+      </div>
+    </section>
+  )
+}
+
+function UnlinkButton({ loopId, card, onChanged }: { loopId: number; card: LoopCardView; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  async function unlink() {
+    setBusy(true)
+    setError(null)
+    try {
+      await api.del(`/loops/${loopId}/cards/${card.id}`)
+      forgetCardLoops([card.id])
+      onChanged()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not unlink')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <span className="flex shrink-0 flex-col items-end">
+      <IconButton size="sm" label={`Unlink #${card.id} from this loop`} onClick={() => void unlink()} disabled={busy}>
+        <Unlink className="h-3.5 w-3.5" />
+      </IconButton>
+      {error && <span role="alert" className="max-w-[12rem] text-right text-xs text-danger">{error}</span>}
+    </span>
+  )
+}
+
+interface LinkResult { linked: number[]; already: number[]; inherited: number[]; skipped_children: Array<{ id: number; loop_id: number }> }
+
+/**
+ * "Link cards" for a person (design §6): card numbers (`901075`, `#901075`, or a
+ * pasted card link), children come along by default. A card already in another
+ * loop is refused with that loop's number; the person may then move it here.
+ */
+export function LinkCardsForm({ loopId, onLinked, onClose }: { loopId: number; onLinked: () => void; onClose: () => void }) {
+  const [text, setText] = useState('')
+  const [children, setChildren] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [conflict, setConflict] = useState<{ card: number; loop: number } | null>(null)
+  const [result, setResult] = useState<string | null>(null)
+  const parsed = parseCardList(text)
+
+  async function submit(e: FormEvent | null, move = false) {
+    e?.preventDefault()
+    if (parsed.bad.length) { setError(`Not a card number: ${parsed.bad.join(', ')}`); return }
+    if (parsed.ids.length === 0) { setError('Type one or more card numbers, for example #901075.'); return }
+    setBusy(true)
+    setError(null)
+    setConflict(null)
+    setResult(null)
+    try {
+      const r = await api.post<LinkResult>(`/loops/${loopId}/cards`, { card_ids: parsed.ids, include_children: children, ...(move ? { move: true } : {}) })
+      forgetCardLoops([...r.linked, ...r.already, ...r.inherited])
+      const parts = [`Linked ${r.linked.length} card${r.linked.length === 1 ? '' : 's'}`]
+      if (r.inherited.length) parts.push(`${r.inherited.length} child card${r.inherited.length === 1 ? '' : 's'} came along`)
+      if (r.already.length) parts.push(`${r.already.length} already here`)
+      if (r.skipped_children.length) parts.push(`${r.skipped_children.length} child card${r.skipped_children.length === 1 ? ' is' : 's are'} in another loop and stayed there`)
+      setResult(`${parts.join('; ')}.`)
+      setText('')
+      onLinked()
+    } catch (err) {
+      const body = err instanceof ApiError ? (err.body as { code?: string; card_id?: number; loop_id?: number } | null) : null
+      if (body?.code === 'card_in_other_loop' && body.card_id && body.loop_id) setConflict({ card: body.card_id, loop: body.loop_id })
+      setError(err instanceof Error ? err.message : 'Could not link the cards')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form noValidate onSubmit={e => void submit(e)} className="mb-3 rounded-lg border border-line bg-surface-1 p-3" data-testid="loop-link-cards-form">
+      <Field label="Card numbers" hint="For example #901075, 901080 or a pasted card link. Separate them with commas or spaces.">
+        <Textarea rows={2} value={text} onChange={e => setText(e.target.value)} placeholder="#901075, #901080" autoFocus data-testid="loop-link-cards-input" />
+      </Field>
+      <div className="mt-2">
+        <Checkbox checked={children} onChange={e => setChildren(e.target.checked)} label="Bring their child cards too" />
+      </div>
+      {error && (
+        <div role="alert" className="mt-2 rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-fg-0">
+          {error}
+          {conflict && (
+            <div className="mt-2">
+              <Button type="button" size="sm" onClick={() => void submit(null, true)} disabled={busy} data-testid="loop-link-cards-move">
+                Move #{conflict.card} from L-{conflict.loop} to this loop
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+      {result && <p className="mt-2 text-sm text-success">{result}</p>}
+      <div className="mt-3 flex gap-2">
+        <Button type="submit" size="sm" variant="primary" loading={busy} data-testid="loop-link-cards-submit">Link</Button>
+        <Button type="button" size="sm" variant="ghost" onClick={onClose}>{result ? 'Done' : 'Cancel'}</Button>
+      </div>
+    </form>
+  )
+}

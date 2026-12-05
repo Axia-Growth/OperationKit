@@ -57,6 +57,8 @@ let childObj: number
 let example2Obj: number
 /** A card whose acting user is NOT a member of its workspace. */
 let strangerObj: number
+/** obj 902160 — card in the workspace whose stored vault_path/doc roots are missing. */
+let fallbackwsObj: number
 let mikeId: number
 let avaId: number
 let bobId: number
@@ -86,7 +88,14 @@ const F = {
   escapeNoteDir: path.join(KB, 'workspaces/example/leak-dir'),
   // system root
   sysFile: path.join(SYSROOT, 'docker-compose.yml'),
+  // fallbackws — default folder exists; the stored vault_path/doc roots do not
+  fallbackDefaultNote: path.join(KB, 'workspaces/fallbackws/notes/hello.md'),
 }
+
+// A stored path that never exists on this host — simulates a vault_path /
+// doc root copied in from another server (obj 902160).
+const MISSING_VAULT = path.join(TMP, 'does-not-exist-on-this-host', 'vault')
+const MISSING_DOC_ROOT = path.join(TMP, 'does-not-exist-on-this-host', 'docs')
 
 const CSV = 'First Name,Last Name,Company\nFixture,Person,Acme\n'
 
@@ -106,6 +115,7 @@ let exampleToken: string
 let childToken: string
 let example2Token: string
 let strangerToken: string
+let fallbackwsToken: string
 
 beforeAll(async () => {
   write(F.exampleCsv, CSV)
@@ -116,6 +126,7 @@ beforeAll(async () => {
   write(F.outsideCsv, 'ssn,salary\n')
   write(F.outsideNote, '# payroll\n')
   write(F.sysFile, 'services: {}\n')
+  write(F.fallbackDefaultNote, '# hello\n')
   fs.symlinkSync(F.outsideCsv, F.escapeFile)
   fs.symlinkSync(OUTSIDE, F.escapeDir)
   fs.symlinkSync(F.outsideNote, F.escapeNote)
@@ -135,6 +146,16 @@ beforeAll(async () => {
     doc_read_roots: [path.join(KB, 'workspaces/example2')],
     doc_write_roots: [path.join(KB, 'workspaces/example2')],
   })
+  // obj 902160 — a workspace whose STORED vault_path and doc roots all point at
+  // a folder that does not exist on this server (as if copied in from another
+  // host). Its default folder `<KB root>/workspaces/<slug>` does exist, and a
+  // card session must still read/search/write it through it.
+  createWorkspace({
+    slug: 'fallbackws', name: 'Fallback WS',
+    vault_path: MISSING_VAULT,
+    doc_read_roots: [MISSING_DOC_ROOT],
+    doc_write_roots: [MISSING_DOC_ROOT],
+  })
 
   const hash = bcrypt.hashSync('pw', 4)
   // Operator is an ADMIN. A card of his must still NOT inherit admin-wide file access.
@@ -149,11 +170,13 @@ beforeAll(async () => {
   childObj = Number(ins.run('child of example card', 'example').lastInsertRowid)
   example2Obj = Number(ins.run('example2 card', 'example2').lastInsertRowid)
   strangerObj = Number(ins.run('example2 card run by casey', 'example2').lastInsertRowid)
+  fallbackwsObj = Number(ins.run('fallbackws card', 'fallbackws').lastInsertRowid)
 
   exampleToken = tok(exampleObj, 'example', mikeId)
   childToken = tok(childObj, 'example', avaId)
   example2Token = tok(example2Obj, 'example2', bobId)
   strangerToken = tok(strangerObj, 'example2', avaId) // casey is not in example2
+  fallbackwsToken = tok(fallbackwsObj, 'fallbackws', mikeId)
 
   const app = express()
   app.use(express.json())
@@ -231,6 +254,48 @@ describe('authorized same-workspace reads', () => {
     expect(await res.json()).toMatchObject({ ok: true })
     expect(fs.readFileSync(target, 'utf8')).toBe('# decision\n')
     fs.rmSync(F.exampleDecisionsDir, { recursive: true, force: true })
+  })
+})
+
+// ── 1a. Missing stored vault_path/doc roots fall back to the default folder (obj 902160) ──
+
+describe('a workspace whose stored vault_path/doc roots do not exist falls back to the default folder', () => {
+  it('reads the note under the default folder via /api/docs/file', async () => {
+    const res = await get(`/api/docs/file?path=${encodeURIComponent(F.fallbackDefaultNote)}`, hdr(fallbackwsToken))
+    expect(res.status).toBe(200)
+    expect((await res.json() as { content: string }).content).toBe('# hello\n')
+  })
+
+  it('finds the note via /api/docs/search', async () => {
+    const res = await get('/api/docs/search?q=hello&mode=keyword', hdr(fallbackwsToken))
+    expect(res.status).toBe(200)
+    const body = await res.json() as { results: Array<{ path: string }> }
+    expect(body.results.map(r => r.path)).toContain(F.fallbackDefaultNote)
+  })
+
+  it('lists the default folder (not the missing stored root) via /api/docs/tree', async () => {
+    const res = await get('/api/docs/tree', hdr(fallbackwsToken))
+    expect(res.status).toBe(200)
+    const body = await res.json() as { roots: string[]; writeRoots: string[] }
+    expect(body.roots).toEqual([path.join(KB, 'workspaces/fallbackws')])
+    expect(body.writeRoots).toContain(path.join(KB, 'workspaces/fallbackws'))
+  })
+
+  it('writes a new note under the default folder via PUT /api/docs/file', async () => {
+    const target = path.join(KB, 'workspaces/fallbackws/notes/new.md')
+    const res = await fetch(`${baseUrl}/api/docs/file`, {
+      method: 'PUT',
+      headers: { ...hdr(fallbackwsToken), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: target, content: '# new\n', create_dirs: true }),
+    })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ ok: true })
+    expect(fs.readFileSync(target, 'utf8')).toBe('# new\n')
+  })
+
+  it('is still refused (403) for a path outside its own workspace folder', async () => {
+    expect((await get(`/api/docs/file?path=${encodeURIComponent(F.exampleNote)}`, hdr(fallbackwsToken))).status).toBe(403)
+    expect((await get(`/api/docs/file?path=${encodeURIComponent(MISSING_VAULT)}`, hdr(fallbackwsToken))).status).toBe(403)
   })
 })
 

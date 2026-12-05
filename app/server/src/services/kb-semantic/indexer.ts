@@ -29,19 +29,12 @@ import type Database from 'better-sqlite3'
 import { chunkMarkdown } from './chunk.js'
 import type { EmbeddingProvider } from './providers.js'
 import { allDocRows, ensureSchema, ensureVecTable, getDocRow, removeDoc, replaceDocChunks, touchDoc } from './store.js'
-import { isEnvFileName } from '../file-access.js'
 import { redactSecrets } from '../kb-setup/secrets.js'
 import { workspaceOfVaultPath } from '../../lib/kb-workspace-scope.js'
+import { isIndexableKbFile, KB_EXCLUDE_DIRS } from '../kb-indexable.js'
 
-export const EXCLUDE_DIRS = new Set(['.obsidian', '_import', '_system', 'node_modules', '.git', '.trash', '.cc-state'])
-/**
- * A note whose NAME says it is a credential store (credentials.md, secrets.md,
- * api-keys.md, prod.env.md, passwords.md) is never embedded. A note that is
- * merely ABOUT secrets ("secrets-store-design.md") is fine: its content goes
- * through redactSecrets() like every other chunk.
- */
-const CREDENTIAL_FILE = /^(\.?env|.*\.env|credentials?|secrets?|passwords?|api[-_ ]?keys?|tokens?|private[-_ ]?keys?)(\.[\w-]+|[-_ ](prod|production|dev|staging|local|backup|old|copy|\d+))?$/i
-const DENY_SEGMENTS = new Set(['.ssh', '.gnupg', '.aws', '.secrets', '.claude-auth', 'secrets', 'credentials'])
+/** @deprecated use KB_EXCLUDE_DIRS from kb-indexable.js; kept for any external import. */
+export const EXCLUDE_DIRS = KB_EXCLUDE_DIRS
 const MAX_FILE_BYTES = 512 * 1024
 const BATCH = 32
 
@@ -69,17 +62,7 @@ export function workspaceLabel(root: string, file: string): string {
 
 /** Is this file one the semantic index may hold? Pure path check. */
 export function isEmbeddable(root: string, file: string): boolean {
-  const abs = path.resolve(file)
-  const rel = path.relative(path.resolve(root), abs)
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false
-  if (!abs.toLowerCase().endsWith('.md')) return false
-  const parts = rel.split(path.sep)
-  if (parts.some(p => EXCLUDE_DIRS.has(p) || p.startsWith('.'))) return false
-  const base = parts[parts.length - 1]
-  if (base === 'index.md' || isEnvFileName(base)) return false
-  if (CREDENTIAL_FILE.test(base.replace(/\.md$/i, ''))) return false
-  if (parts.some(p => DENY_SEGMENTS.has(p.toLowerCase()))) return false
-  return true
+  return isIndexableKbFile(root, file)
 }
 
 export function walkKnowledgeBase(root: string): string[] {

@@ -91,7 +91,7 @@ The harness owns these, so a new user can ignore them:
 | Accounts and keys | Linked once in **Settings → Integrations** and **Settings → Secrets**. Workers use them by name and never see a value in chat. |
 | Sandboxes | Every card runs in its own sandbox and its own copy of the repo, never the live checkout. |
 | Verification | Independent AI review plus CI on every code change. |
-| Memory | Per-card notes and deliverable; bots can keep their own notes and open loops. |
+| Memory | Per-card notes and deliverable; bots can keep their own notes and a journal. |
 | Seats | If one AI account hits its limit, work moves to another seat on the same install. |
 
 ## Advanced: shaping the install by hand

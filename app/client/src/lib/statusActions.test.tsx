@@ -50,7 +50,7 @@ describe('one status-action map', () => {
     for (const l of labels) expect(l.slice(1)).toBe(l.slice(1).toLowerCase())
     expect(labels).not.toContain('Re-Open')
     expect(labels).not.toContain('Force Done')
-    expect(STATUS_ACTIONS.review.map(a => a.label)).toEqual(['Approve', 'Rework'])
+    expect(STATUS_ACTIONS.review.map(a => a.label)).toEqual(['Mark done', 'Send back'])
   })
 
   for (const status of OBJECTIVE_STATUSES) {
@@ -65,7 +65,7 @@ describe('one status-action map', () => {
   it('a review card with an agent still on it offers Working moves in both (obj 900669)', () => {
     const o = obj('review', 'sess-1')
     expect(actionStatusOf(o)).toBe('working')
-    expect(cardLabels(o)).toEqual(['Done'])
-    expect(viewerLabels(o)).toEqual(['Done'])
+    expect(cardLabels(o)).toEqual(['Mark done'])
+    expect(viewerLabels(o)).toEqual(['Mark done'])
   })
 })

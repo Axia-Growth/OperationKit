@@ -72,6 +72,12 @@ import { delegatorParentOf } from './poller-delegator.js'
 import { noteStartReason } from './session-start-reasons.js'
 import { resolveHarnessRepo } from '../lib/install-defaults.js'
 import { captureReviewHeadSha } from './review-head.js'
+import { objectiveArtifactPath } from './prompt-builder-blocks.js'
+import {
+  cardNeedsArtifact, findUnverifiableReasons, reconcileUnverifiablePass, unverifiableFindingsNote,
+  type UnverifiableReason,
+} from './reviewer-unverifiable.js'
+import { decidePassOverFail, type PassOverFailDecision } from './verdict-stickiness.js'
 
 /** A single parsed test-agent criterion result (PR-gated harness loop). */
 interface CriterionResult {
@@ -717,13 +723,35 @@ export async function pollAIReviewSessions(): Promise<void> {
     // If the reviewer said "pass" but marked a criterion [FAIL], treat the review as
     // a fail. Everything below uses that corrected verdict, and the findings start
     // with a note explaining the change.
-    const { verdict, contradictedBy } = reconcilePassVerdict(reviewerVerdict, parsedCriteria)
-    const findings = contradictedBy.length > 0
+    const { verdict: reconciledVerdict, contradictedBy } = reconcilePassVerdict(reviewerVerdict, parsedCriteria)
+    // obj 901973: a pass the reviewer could not back up — the card needs an
+    // ARTIFACT.md and there is none, the reviewer could not read it or wrote it
+    // itself, or the browser / test runner could not run — is recorded as
+    // `blocked` and parked in review, so it is checked again once that is fixed.
+    let unverifiable: UnverifiableReason[] = []
+    if (reconciledVerdict === 'pass') {
+      try {
+        unverifiable = findUnverifiableReasons({
+          messages: getSessionOutput(obj.ai_review_session_id),
+          findings: reviewerFindings,
+          needsArtifact: cardNeedsArtifact(obj as unknown as Parameters<typeof cardNeedsArtifact>[0]),
+          artifactExists: (() => { try { return fs.existsSync(objectiveArtifactPath(obj.id)) } catch { return false } })(),
+        })
+      } catch (err) {
+        console.warn(`[state-poller] unverifiable-pass check failed for obj ${obj.id}:`, (err as Error).message)
+      }
+    }
+    const { verdict, blockedBy: unverifiableBy } = reconcileUnverifiablePass(reconciledVerdict, unverifiable)
+    let findings = contradictedBy.length > 0
       ? `> Verdict recorded as FAIL because the reviewer wrote \`pass\` but marked ${contradictedBy.map(id => `\`${id}\``).join(', ')} [FAIL] below.\n\n${reviewerFindings ?? ''}`
       : reviewerFindings
     if (contradictedBy.length > 0) {
       // The ids come from the reviewer's own text, so quote them before logging.
       console.warn(`[state-poller] Reviewer ${obj.ai_review_session_id} said pass but marked ${JSON.stringify(contradictedBy)} [FAIL] — objective ${obj.id} recorded as fail`)
+    }
+    if (unverifiableBy.length > 0) {
+      findings = `${unverifiableFindingsNote(unverifiableBy)}\n\n${reviewerFindings ?? ''}`
+      console.warn(`[state-poller] Reviewer ${obj.ai_review_session_id} said pass but could not check the work (${unverifiableBy.map(r => r.kind).join(', ')}) — objective ${obj.id} recorded as blocked`)
     }
     // Screenshots scraped from the rubric evidence + findings/transcript (deduped).
     const recScreenshotPaths = [
@@ -774,13 +802,29 @@ export async function pollAIReviewSessions(): Promise<void> {
     // Human may have clicked Done during screenshot upload / transcript parse.
     if (skipMachineStatusWrite(db, obj.id)) continue
 
+    // obj 901975 — a `fail` is sticky: a pass that did not re-check what the
+    // earlier review failed (e.g. a reconcile sweep re-reviewing part of the
+    // work, #719987) cannot overwrite it. Read the latest EARLIER review row.
+    let partialPass: PassOverFailDecision = { hold: false, unchecked: [], reason: '' }
+    if (verdict === 'pass') {
+      try {
+        const prior = db.prepare(
+          'SELECT verdict, criteria_results, iteration FROM objective_reviews WHERE objective_id = ? AND iteration < ? ORDER BY iteration DESC LIMIT 1'
+        ).get(obj.id, iterationForRow) as { verdict: string | null; criteria_results: string | null; iteration: number } | undefined
+        partialPass = decidePassOverFail(prior ?? null, criteriaResultsToStore)
+      } catch (err) {
+        console.error(`[state-poller] prior review read failed for obj ${obj.id} (pass-over-fail check skipped):`, err)
+      }
+    }
+    const rowFindings = partialPass.hold ? `> ${partialPass.reason}\n\n${findings ?? ''}` : findings
+
     // Persist per-iteration review row. The reviewer was incremented to
     // `ai_review_iteration` when it was spawned, so that's the iteration this
     // verdict belongs to. Use INSERT OR REPLACE so crash-recovery is idempotent
     // (the unique index on (objective_id, iteration) backs this).
     // obj 900959: a reviewer runner failure writes NO review row (it used to
     // write `blocked`): nothing was reviewed in that round.
-    const persistedVerdict: 'pass' | 'fail' | 'blocked' = verdict ?? 'blocked'
+    const persistedVerdict: 'pass' | 'fail' | 'blocked' = partialPass.hold ? 'fail' : (verdict ?? 'blocked')
     if (!reviewerRunnerFailed) try {
       db.prepare(
         `INSERT OR REPLACE INTO objective_reviews
@@ -796,7 +840,7 @@ export async function pollAIReviewSessions(): Promise<void> {
         criteriaResultsToStore,
         screenshotPathsToStore,
         featureBrief || '',
-        findings || ''
+        rowFindings || ''
       )
     } catch (err) {
       console.error(`[state-poller] Failed to persist objective_reviews row for obj ${obj.id} iter ${iterationForRow}:`, err)
@@ -876,7 +920,43 @@ export async function pollAIReviewSessions(): Promise<void> {
       continue
     }
 
-    if (verdict === 'pass') {
+    if (partialPass.hold) {
+      // obj 901975 — partial pass over a fail. Keep the fail, park the card in
+      // review for a person (no worker bounce: nothing new was found wrong, the
+      // review just did not cover it), and make it loud.
+      runMachineStatusUpdate(
+        db,
+        "UPDATE objectives SET status = 'review', ai_review_verdict = 'fail', ai_review_findings = ?, updated_at = datetime('now') WHERE id = ?",
+        rowFindings,
+        obj.id,
+      )
+      console.warn(`[state-poller] Reviewer PASS on objective ${obj.id} did not re-check ${JSON.stringify(partialPass.unchecked)} from the earlier FAIL — fail kept, parked in review`)
+      try {
+        db.prepare(
+          "INSERT INTO activity_log (project, workspace, objective_id, session_id, event_type, title, detail, metadata) VALUES (?, ?, ?, ?, 'decision', ?, ?, ?)"
+        ).run(
+          obj.project || 'unknown',
+          obj.workspace,
+          obj.id,
+          obj.ai_review_session_id,
+          `Card #${obj.id}: partial pass did not overwrite the earlier FAIL`,
+          partialPass.reason,
+          JSON.stringify({ kind: 'partial_pass_over_fail', unchecked: partialPass.unchecked }),
+        )
+      } catch (err) {
+        console.error(`[state-poller] Failed to log partial-pass hold for obj ${obj.id}:`, err)
+      }
+      try {
+        insertAlert({
+          severity: 'high',
+          title: `Card #${obj.id}: a partial pass tried to overwrite a failed review`,
+          message: partialPass.reason,
+          source: 'state-poller',
+          dedup_key: `partial-pass-over-fail:${obj.id}:${obj.ai_review_session_id}`,
+        })
+      } catch { /* alert delivery is best-effort */ }
+      postHarnessStatus(obj, 'failure', 'Earlier review failed; this pass did not re-check it (fail kept).')
+    } else if (verdict === 'pass') {
       // obj 901455: a pass is tied to the commit the reviewer read. The spawn
       // site records it; if that GitHub read failed, record the head now so the
       // grant merge can still tell whether the PR moved after this review.
@@ -905,7 +985,9 @@ export async function pollAIReviewSessions(): Promise<void> {
       // reads auto_merge_enabled. All guards are mergeUnderGrant's.
       if (passed.status === 'review') kickStandingMerge(passed.id)
     } else if (verdict === 'blocked') {
-      let nextStatus: ObjectiveStatus = (obj.type === 'task' && delegatorParent == null) ? 'done' : 'review'
+      // obj 901973: a pass downgraded for missing artifact / tooling never closes
+      // the card — it waits in review to be checked again.
+      let nextStatus: ObjectiveStatus = (obj.type === 'task' && delegatorParent == null && unverifiableBy.length === 0) ? 'done' : 'review'
       if (mustRouteToHumanReview(obj) && nextStatus === 'done') nextStatus = 'review'
       if (await ciGateBlocks(nextStatus)) continue
       // obj 719328 — P1 (session-reviewer-prompt.ts) teaches the reviewer to open its
@@ -913,7 +995,8 @@ export async function pollAIReviewSessions(): Promise<void> {
       // when the block is a dead preview HOST, not an app bug. Tag that distinctly so the
       // preview-infra-resurrect sweep can find it later without re-parsing findings prose.
       // Any other blocked reason (findings don't start with the marker) stays NULL.
-      const blockedReason = isPreviewInfraBlockedFindings(findings) ? 'preview-infra' : null
+      const blockedReason = unverifiableBy.length > 0 ? 'reviewer-unverifiable'
+        : isPreviewInfraBlockedFindings(findings) ? 'preview-infra' : null
       const blockedWrite = runMachineStatusUpdate(
         db,
         "UPDATE objectives SET status = ?, ai_review_verdict = 'blocked', ai_review_findings = ?, blocked_reason = ?, updated_at = datetime('now') WHERE id = ?",
@@ -938,7 +1021,9 @@ export async function pollAIReviewSessions(): Promise<void> {
         })
       }
       console.log(`[state-poller] Reviewer BLOCKED on objective ${obj.id} → ${nextStatus}${blockedReason ? ` (blocked_reason=${blockedReason})` : ''}`)
-      postHarnessStatus(obj, 'failure', 'Test-agent could not verify the PR preview (blocked).')
+      postHarnessStatus(obj, 'failure', unverifiableBy.length > 0
+        ? 'Test-agent could not check the work: missing artifact or tooling (blocked).'
+        : 'Test-agent could not verify the PR preview (blocked).')
     } else {
       // unless a cap-out condition fires: iteration cap (backstop), CUMULATIVE
       // objective spend ≥ ceiling (ST3 — the per-spawn dollar cap resets every

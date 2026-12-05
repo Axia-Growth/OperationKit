@@ -4,7 +4,7 @@
  */
 import { useState, useEffect, useCallback } from 'react'
 import {
-  Boxes, Plug, Plus, Trash2, ChevronRight, Check, GitBranch, Activity, Unplug, RotateCcw,
+  Boxes, Plug, Plus, Trash2, ChevronRight, Check, GitBranch, Activity, Unplug, RotateCcw, FolderOpen, TriangleAlert,
 } from 'lucide-react'
 import {
   Card, CardHeader, Button, Badge, Alert, EmptyState, Skeleton, useConfirm, cn,
@@ -38,6 +38,22 @@ interface MergedWorkspace {
   context: string | null
 }
 
+// obj 902160 — what GET /api/admin/workspaces/:slug/knowledge-folder returns.
+interface KnowledgeFolderInfo {
+  vault_path: string | null
+  doc_read_roots: string[]
+  doc_write_roots: string[]
+  effective_path: string | null
+  effective_path_exists: boolean
+  effective_path_markdown_count: number | null
+  default_path: string
+  default_path_exists: boolean
+  default_path_markdown_count: number | null
+  using_default: boolean
+  dual_folders_exist: boolean
+  missing_stored_paths: string[]
+}
+
 export function WorkspacesTab() {
   const { user } = useAuth()
   const isAdmin = user?.role === 'admin'
@@ -51,6 +67,8 @@ export function WorkspacesTab() {
   const [contextContent, setContextContent] = useState<Record<string, string>>({})
   const [poolSaving, setPoolSaving] = useState<string | null>(null)
   const [poolError, setPoolError] = useState<string | null>(null)
+  const [kbFolders, setKbFolders] = useState<Record<string, KnowledgeFolderInfo>>({})
+  const [kbResetting, setKbResetting] = useState<string | null>(null)
 
   // Create-workspace form
   const [showCreate, setShowCreate] = useState(false)
@@ -90,6 +108,33 @@ export function WorkspacesTab() {
     } catch {}
   }, [isAdmin])
 
+  const loadKbFolder = useCallback(async (slug: string) => {
+    if (!isAdmin) return
+    try {
+      const info = await api.get<KnowledgeFolderInfo>(`/admin/workspaces/${slug}/knowledge-folder`)
+      // Guard the shape: a stale/mocked client or an unexpected response must
+      // not crash the panel on a missing field.
+      if (info && Array.isArray(info.missing_stored_paths)) {
+        setKbFolders(prev => ({ ...prev, [slug]: info }))
+      }
+    } catch {}
+  }, [isAdmin])
+
+  // obj 902160 — "Reset to default" clears the stored vault_path/doc roots so
+  // the workspace falls through to its default knowledge folder, using the
+  // existing PATCH route (no new write path).
+  async function resetKbFolder(slug: string) {
+    setKbResetting(slug)
+    try {
+      await api.patch(`/admin/workspaces/${slug}`, { vault_path: null, doc_read_roots: [], doc_write_roots: [] })
+      await loadKbFolder(slug)
+    } catch (e) {
+      alert(e instanceof Error ? e.message : 'Failed to reset knowledge folder')
+    } finally {
+      setKbResetting(null)
+    }
+  }
+
   const loadContext = useCallback(async (wsKey: string, contextPath: string) => {
     if (contextContent[wsKey]) return
     try {
@@ -104,6 +149,7 @@ export function WorkspacesTab() {
     if (next) {
       if (ws.context) loadContext(key, ws.context)
       if (repos[key] === undefined) loadRepos(key)
+      if (kbFolders[key] === undefined) loadKbFolder(key)
     }
   }
 
@@ -466,6 +512,113 @@ export function WorkspacesTab() {
 
             {isOpen && (
               <div className="space-y-4 border-t border-line p-4">
+                {/* Knowledge folder (admin) — obj 902160 */}
+                {isAdmin && (
+                  <SettingsSection title="Knowledge folder" level={3}>
+                    {!kbFolders[key] && <Skeleton className="h-10 w-full" />}
+                    {kbFolders[key] && (() => {
+                      const info = kbFolders[key]
+                      // Always show the stored path(s), not only when one is missing —
+                      // obj 902160 follow-up: a stored path that exists on disk is still
+                      // worth seeing next to the effective path, especially once it
+                      // differs from the default folder.
+                      const storedPaths = [...new Set([
+                        ...(info.vault_path ? [info.vault_path] : []),
+                        ...info.doc_read_roots,
+                        ...info.doc_write_roots,
+                      ])]
+                      const resetButton = (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          leftIcon={<RotateCcw className="h-3.5 w-3.5" />}
+                          disabled={kbResetting === key}
+                          onClick={() => void resetKbFolder(key)}
+                        >
+                          {kbResetting === key ? 'Resetting…' : 'Reset to default'}
+                        </Button>
+                      )
+                      return (
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface-1 px-3 py-2">
+                            <FolderOpen className="h-4 w-4 shrink-0 text-fg-3" />
+                            <span className="truncate font-mono text-xs text-fg-1">{info.effective_path ?? '(none)'}</span>
+                            {info.using_default && <Badge tone="neutral">default</Badge>}
+                            {!info.effective_path_exists && (
+                              <Badge tone="alarm">missing on this server</Badge>
+                            )}
+                          </div>
+                          {storedPaths.length > 0 && (
+                            <div className="rounded-md border border-line bg-surface-1 px-3 py-2 text-xs text-fg-2">
+                              <div className="font-medium text-fg-1">Stored path{storedPaths.length > 1 ? 's' : ''}</div>
+                              <ul className="mt-1 list-inside list-disc space-y-0.5 font-mono">
+                                {storedPaths.map(p => <li key={p}>{p}</li>)}
+                              </ul>
+                            </div>
+                          )}
+                          {info.missing_stored_paths.length > 0 && (
+                            <Alert
+                              tone="alarm"
+                              title={
+                                <span className="inline-flex items-center gap-1.5">
+                                  <TriangleAlert className="h-3.5 w-3.5" />
+                                  A stored folder for this workspace does not exist on this server
+                                </span>
+                              }
+                            >
+                              <div className="space-y-2 text-xs">
+                                <ul className="list-inside list-disc space-y-0.5 font-mono">
+                                  {info.missing_stored_paths.map(p => <li key={p}>{p}</li>)}
+                                </ul>
+                                <p>
+                                  Card sessions and members fall back to the default folder above when it exists.
+                                  Reset clears the stored path(s) so this workspace always uses the default.
+                                </p>
+                                {resetButton}
+                              </div>
+                            </Alert>
+                          )}
+                          {info.dual_folders_exist && (
+                            <Alert
+                              tone="alarm"
+                              title={
+                                <span className="inline-flex items-center gap-1.5">
+                                  <TriangleAlert className="h-3.5 w-3.5" />
+                                  Two knowledge folders exist for this workspace
+                                </span>
+                              }
+                            >
+                              <div className="space-y-2 text-xs">
+                                <p>
+                                  The stored folder and the default folder both exist on this server and are
+                                  different — notes may be split between them. Resetting does not move or
+                                  delete any files; move the ones you want to keep into the default folder
+                                  first.
+                                </p>
+                                <ul className="list-inside list-disc space-y-0.5 font-mono">
+                                  <li>
+                                    {info.effective_path} — {info.effective_path_markdown_count ?? '?'} markdown file(s) (in use now)
+                                  </li>
+                                  <li>
+                                    {info.default_path} — {info.default_path_markdown_count ?? '?'} markdown file(s) (default)
+                                  </li>
+                                </ul>
+                                {resetButton}
+                              </div>
+                            </Alert>
+                          )}
+                          {!info.using_default && info.missing_stored_paths.length === 0 && !info.dual_folders_exist && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface-1 px-3 py-2 text-xs text-fg-2">
+                              <span>This workspace uses a custom folder instead of the default one above.</span>
+                              {resetButton}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })()}
+                  </SettingsSection>
+                )}
+
                 {/* Knowledge */}
                 {ws.knowledge && (
                   <SettingsSection title="Knowledge" level={3}>

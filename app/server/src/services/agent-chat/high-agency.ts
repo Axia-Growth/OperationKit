@@ -50,9 +50,10 @@ import type { ChatAgent } from './agent-defs.js'
 import { botMayUseWorkspace, botWorkspaceAllowlist, narrowToBot } from './bot-workspaces.js'
 import { cardModelForBot } from './bot-card-model.js'
 import { ownerBotName } from './full-access-tools.js'
-import { openLoopsBriefSection } from './open-loops.js'
 import { botMemoryBriefSection } from './bot-memory.js'
+import { STATUS_CLAIM_RULES } from '../status-claims.js'
 import { pendingWakeDecisions } from '../decision-queue.js'
+import { loopsEnabled } from '../loops/core.js'
 import {
   DEFAULT_INSTALL_TIMEZONE,
   DEFAULT_LEVEL,
@@ -296,16 +297,43 @@ function pendingDecisionsBriefLines(agent: Pick<ChatAgent, 'slug'>, workspace: s
   return [
     '',
     '**Your own still-pending asks.** You already raised these and they are still waiting for the owner — do NOT ask again; check on them (has the owner answered since? is the card still relevant?) instead of re-raising:',
-    ...items.map(i => `   - decision ${i.id} on card #${i.objective_id} ("${i.title}"): ${i.question}`),
+    ...items.map(i => `   - decision ${i.id} on ${i.objective_id != null ? `card #${i.objective_id}` : `loop L-${i.loop_id ?? '?'}`} ("${i.title}"): ${i.question}`),
   ]
 }
 
 /**
- * `openLoops` (obj 901382) = the reconcile step for a bot that tracks open loops
- * (open-loops.ts `openLoopsBriefSection`), placed right after the close-out
- * commands. Passed in by templateFor so this function stays pure.
+ * Step 2 while loops are on (obj 902224, docs/design/LOOPS.md §8.5): close your
+ * LOOPS first, then the cards you own that sit outside any loop. Every call is
+ * a High Agency wake route (lib/high-agency-wake-scope.ts) or `POST /api/decisions`.
  */
-export function buildHighAgencyBrief(agent: BriefAgent, s: BriefSettings, owner = 'the owner', openLoops: string[] = []): string {
+function closeYourLoopsLines(agent: BriefAgent, owner: string, H: string): string[] {
+  return [
+    `**2. Close your loops.** A loop is a piece of work you own end to end (shown as L-<number>; use the number alone in the commands). List yours, then work each one:`,
+    '   ```bash',
+    `   curl -s "http://localhost:3002/api/internal/loops?owned_by_bot=${agent.slug}" ${H}`,
+    `   curl -s http://localhost:3002/api/internal/loops/<id> ${H}`,
+    '   ```',
+    `   For each open loop: check its cards against its goal; steer or restart what stalled (the card commands below); where only ${owner} can unblock it, raise ONE decision on the loop; post ONE update if something changed (none when nothing did); mark it complete when the goal is met.`,
+    `   - update (what is done, what is pending, what is next): \`curl -s -X POST http://localhost:3002/api/internal/loops/<id>/updates -H 'Content-Type: application/json' ${H} -d '{"body":"Done: … Pending: … Next: …"}'\``,
+    `   - link cards you own to it (their child cards come along): \`curl -s -X POST http://localhost:3002/api/internal/loops/<id>/cards -H 'Content-Type: application/json' ${H} -d '{"card_ids":[<card>]}'\``,
+    `   - a decision on the loop: \`POST http://localhost:3002/api/decisions\` with \`"loop_id":<id>\` and the briefing (the same shape as the decision below), sent with ${H}. Never ask ${owner} in a report or a chat instead.`,
+    `   - complete, only when the goal is met: \`curl -s -X POST http://localhost:3002/api/internal/loops/<id>/complete -H 'Content-Type: application/json' ${H} -d '{"summary":"<what was done>","outcomes":[{"criterion":"<a part of the goal>","evidence":"<card numbers, PR links you checked are merged, a doc path>"}]}'\`. It is refused while a linked card is queued or working or a decision on the loop is open. You never close, drop or reopen a loop: ${owner} closes it or sends it back.`,
+    '   Then the cards you own that are in NO loop: link each to the loop it belongs to, or close it. Card commands, only on cards you own:',
+  ]
+}
+
+/**
+ * `extra` = sections placed right after the close-out commands (today the bot
+ * memory lines, `botMemoryBriefSection`). Passed in by templateFor so this
+ * function stays pure. The old open-loops reconcile step went with obj 902226.
+ *
+ * `opts.loops` (obj 902224) = `settings.loops_enabled` is on: step 2 becomes
+ * "Close your loops" and step 4 "start at most one new loop and its first
+ * card" (docs/design/LOOPS.md §8.5). The activation prompt stays verbatim.
+ * Off = the brief is byte-identical to before.
+ */
+export function buildHighAgencyBrief(agent: BriefAgent, s: BriefSettings, owner = 'the owner', extra: string[] = [], opts: { loops?: boolean } = {}): string {
+  const loops = opts.loops === true
   const ws = s.workspace ?? 'general'
   const persona = agent.system_prompt.trim()
   const snapshot = persona.length > PERSONA_SNAPSHOT_CHARS ? `${persona.slice(0, PERSONA_SNAPSHOT_CHARS)}\n…(truncated)` : persona
@@ -342,12 +370,12 @@ export function buildHighAgencyBrief(agent: BriefAgent, s: BriefSettings, owner 
     '   ```',
     ...pendingDecisionsBriefLines(agent, s.workspace ?? null),
     '',
-    '**2. Close the loop.** Only on cards you own:',
+    ...(loops ? closeYourLoopsLines(agent, owner, H) : ['**2. Close the loop.** Only on cards you own:']),
     '   - done / cancelled: `curl -s -X PATCH http://localhost:3002/api/internal/objectives/<id>/status -H \'Content-Type: application/json\' -H "X-CC-Session-Token: $CC_SESSION_TOKEN" -d \'{"status":"done"}\'` (or `"cancelled"`; `"review"` holds a running card for a person; `"working"` starts or restarts one). A card with a pull request and no passing AI review closes as done only with a stated reason: add `"override_reason":"<why>"` (it goes on the audit trail). A refused transition is not yours to force — note it in the report.',
     '   - unblock or steer a running card: `curl -s -X POST http://localhost:3002/api/internal/objectives/<id>/message -H \'Content-Type: application/json\' -H "X-CC-Session-Token: $CC_SESSION_TOKEN" -d \'{"message":"<what to do next>"}\'`',
     '   - learnings: a short note through the knowledge-base API (`PUT http://localhost:3002/api/docs/file` with your session token), in your area\'s folder.',
     '',
-    ...openLoops,
+    ...extra,
   ]
   if (s.allow_cards) {
     // obj 900957: the project card names this bot as its owner (owner_bot) and is
@@ -358,18 +386,30 @@ export function buildHighAgencyBrief(agent: BriefAgent, s: BriefSettings, owner 
       ? `owner_bot \`${ownerBot}\` (the workspace's normal worker agent does the work, so leave agent_context out)`
       : `agent_context \`${agent.slug}\``
     const ownerField = ownerBot ? `"owner_bot":"${ownerBot}"` : `"agent_context":"${agent.slug}"`
+    if (loops) {
+      lines.push(
+        `**4. Start at most one new loop and its first card** — at most ${MAX_NEW_PROJECTS_PER_WAKE} new loop on this wake, only when step 3 chose a project. First the loop (you own it; the goal is ONE checkable statement), then its first card filed straight into it (\`loop_id\`), then start the card. \`<id>\` below is the new loop's number from the first reply:`,
+        '   ```bash',
+        `   curl -s -X POST http://localhost:3002/api/internal/loops -H 'Content-Type: application/json' ${H} \\`,
+        `     -d '{"title":"<project>","goal":"<what is true when it is done>","context":"<rationale (why this, why now) and the metric that shows it worked>","idempotency_key":"wake-'"$CC_OBJECTIVE_ID"'"}'`,
+        '   ```',
+        '   A 409 `possible_duplicate` means an open loop already covers it: post your plan as an update on that loop instead and do not start a second one. A 409 `wake_loop_limit` means this wake already started its one loop: use that one. Then the first card:',
+      )
+    }
     lines.push(
-      `**4. File and start the project** — at most ${MAX_NEW_PROJECTS_PER_WAKE} new card on this wake. You own it: ${ownership}, workspace \`${ws}\`, linked to this wake with \`source_job_id\`:`,
+      `${loops ? '   The first card' : '**4. File and start the project**'} — at most ${MAX_NEW_PROJECTS_PER_WAKE} new card on this wake. You own it: ${ownership}, workspace \`${ws}\`, linked to this wake with \`source_job_id\`:`,
       '   ```bash',
       '   curl -s -X POST http://localhost:3002/api/internal/objectives -H \'Content-Type: application/json\' -H "X-CC-Session-Token: $CC_SESSION_TOKEN" \\',
-      `     -d '[{"title":"<project>","description":"<rationale (why this, why now) + what to do>","acceptance_criteria":[{"id":"c1","criterion":"<success criterion>"}],"completion_goal":"<the metric that shows it worked>",${ownerField},"workspace":"${ws}","type":"task","source_job_id":'"$CC_OBJECTIVE_ID"'}]'`,
+      `     -d '[{"title":"<project>","description":"<rationale (why this, why now) + what to do>","acceptance_criteria":[{"id":"c1","criterion":"<success criterion>"}],"completion_goal":"<the metric that shows it worked>",${ownerField},"workspace":"${ws}","type":"task",${loops ? '"loop_id":<id>,' : ''}"source_job_id":'"$CC_OBJECTIVE_ID"'}]'`,
       '   curl -s -X PATCH http://localhost:3002/api/internal/objectives/<new id>/status -H \'Content-Type: application/json\' -H "X-CC-Session-Token: $CC_SESSION_TOKEN" -d \'{"status":"working"}\'',
       '   ```',
       '   A 409 with `existing_id` means that card already exists — do not file a twin; manage the existing one. "Manage it toward completion" means: the project runs as its own card, and every later wake\'s close-out pass checks it against its success criteria and steers, closes or cancels it. Do not hold this wake card open to babysit it.',
     )
   } else {
     lines.push(
-      '**4. Filing cards is switched OFF for this bot\'s wakes.** Do not file or start any card. If you chose a project, put it in your report (title, rationale, success criteria, metric) for the owner to file.',
+      loops
+        ? '**4. Filing cards is switched OFF for this bot\'s wakes.** Do not start a loop, and do not file or start any card. If you chose a project, put it in your report (title, goal, rationale, success criteria, metric) for the owner to start.'
+        : '**4. Filing cards is switched OFF for this bot\'s wakes.** Do not file or start any card. If you chose a project, put it in your report (title, rationale, success criteria, metric) for the owner to file.',
     )
   }
   if (s.allow_workflows) {
@@ -394,6 +434,8 @@ export function buildHighAgencyBrief(agent: BriefAgent, s: BriefSettings, owner 
     '',
     ...stopForOwnerRules(owner, 'disposition').map(l => `   ${l}`),
     '',
+    ...STATUS_CLAIM_RULES.map(l => `   ${l}`),
+    '',
     '**5. Report.** Finish with the short report note (closed / started or why nothing / risks and asks), then record the disposition: `needs_review` WITH a `decision` briefing only when you have an ask for the owner to decide; otherwise `complete` (an FYI, a project you started, or things to check later are `complete`, with the report as the note):',
     '   ```bash',
     '   curl -s -X POST http://localhost:3002/api/internal/objectives/$CC_OBJECTIVE_ID/job-disposition -H \'Content-Type: application/json\' -H "X-CC-Session-Token: $CC_SESSION_TOKEN" -d \'{"disposition":"complete","note":"<one-line report>"}\'',
@@ -405,22 +447,35 @@ export function buildHighAgencyBrief(agent: BriefAgent, s: BriefSettings, owner 
     '',
     '## Limits on a wake',
     '',
-    `- At most ${MAX_NEW_PROJECTS_PER_WAKE} new project per wake. Close out first; no busywork, filler cards or chores.`,
-    `- Change, close or cancel only cards you own (the list from step 1). Stay in workspace \`${ws}\`.`,
+    loops
+      ? `- At most ${MAX_NEW_PROJECTS_PER_WAKE} new loop (with its first card) per wake. Close your loops first; no busywork, filler loops, filler cards or chores.`
+      : `- At most ${MAX_NEW_PROJECTS_PER_WAKE} new project per wake. Close out first; no busywork, filler cards or chores.`,
+    loops
+      ? `- Change, close or cancel only cards you own (the list from step 1), and work only loops you own. You never close, drop or reopen a loop. Stay in workspace \`${ws}\`.`
+      : `- Change, close or cancel only cards you own (the list from step 1). Stay in workspace \`${ws}\`.`,
     `- Never send email or messages to people, spend money, merge, deploy, publish a workflow or approve its send/spend steps, or grant yourself a permission. Those go to ${owner}'s decision queue.`,
     '- Stay inside this card\'s spend cap and the cap on any card you file.',
   )
   return lines.join('\n')
 }
 
+/** Loops on for this install (obj 902224). Read when the brief is rendered (boot resync, a panel save). */
+function loopsOn(): boolean {
+  try {
+    return loopsEnabled(getDb())
+  } catch {
+    return false
+  }
+}
+
 function templateFor(agent: ChatAgent, s: HighAgencySettings): Record<string, unknown> {
+  const loops = loopsOn()
   const tpl: Record<string, unknown> = {
     title: highAgencyTitle(agent),
     description: buildHighAgencyBrief(agent, s, ownerNameFor(s.run_as_user_id), [
-      ...openLoopsBriefSection(agent, s.workspace, ownerNameFor(s.run_as_user_id)),
       // obj 901500: what a wake writes to the profile and the journal (only for a bot with memory on).
       ...botMemoryBriefSection(agent, s.workspace, ownerNameFor(s.run_as_user_id)),
-    ]),
+    ], { loops }),
     agent_context: agent.slug,
     type: 'task',
     completion_goal:
@@ -592,10 +647,21 @@ function notGranted(agent: Pick<ChatAgent, 'name'>, ws: string | null, actorId: 
   )
 }
 
+/**
+ * Who saved a High Agency change. `agentKey` is set only on the connector path
+ * (obj 902337, routes/agent-chat-high-agency-keys.ts): the change is then
+ * audited with the key id and label, filing changes included.
+ */
+export interface HighAgencyActor {
+  id: number
+  username: string
+  agentKey?: { id: number; label: string }
+}
+
 export function setHighAgency(
   agent: ChatAgent,
   patch: HighAgencyPatch,
-  actor: { id: number; username: string },
+  actor: HighAgencyActor,
 ): HighAgencySettings {
   // The cadence picker's fields are gone (obj 900794). Refuse them loudly
   // rather than silently saving a schedule the caller did not ask for.
@@ -654,7 +720,10 @@ export function setHighAgency(
   const saved = getHighAgency(agent.slug)
   syncHighAgencyRoutine(agent, saved, { resume: turningOn || resume })
 
-  if (cur.enabled !== saved.enabled || cur.level !== saved.level) {
+  const key = actor.agentKey
+  // A key's change is always audited, a filing-only change included (obj 902337).
+  const filingChanged = !!key && cur.allow_cards !== saved.allow_cards
+  if (cur.enabled !== saved.enabled || cur.level !== saved.level || filingChanged) {
     try {
       logActivity({
         project: 'operationkit',
@@ -664,7 +733,15 @@ export function setHighAgency(
           ? `High Agency on for ${agent.name} (level ${saved.level}: ${levelSummary(saved.level).toLowerCase()})`
           : `High Agency off for ${agent.name}`,
         detail: saved.enabled ? `Wakes at ${wakeTimes(agent.slug, saved.level).join(', ')} ${installTimeZone()}` : null,
-        metadata: { kind: 'high_agency_changed', slug: agent.slug, enabled: saved.enabled, level: saved.level, runs_per_day: runsPerDay(saved.level), actor: actor.username },
+        metadata: {
+          kind: 'high_agency_changed', slug: agent.slug, enabled: saved.enabled, level: saved.level, runs_per_day: runsPerDay(saved.level), actor: actor.username,
+          ...(key
+            ? {
+                via: 'agent_key', agent_key_id: key.id, agent_key_label: key.label, allow_cards: saved.allow_cards,
+                before: { enabled: cur.enabled, level: cur.level, allow_cards: cur.allow_cards },
+              }
+            : {}),
+        },
       })
     } catch { /* the activity feed is best-effort */ }
   }

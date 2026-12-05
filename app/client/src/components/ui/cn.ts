@@ -6,7 +6,11 @@
 export type ClassValue = string | false | null | undefined
 
 const SIDES = ['x', 'y', 't', 'r', 'b', 'l', 's', 'e']
-const TEXT_SIZES = new Set(['xs', 'sm', 'base', 'lg', 'xl', '2xl'])
+const TEXT_SIZES = new Set([
+  'xs', 'sm', 'base', 'lg', 'xl', '2xl',
+  // Calm type roles (obj 902309): sizes, not colours, so `text-body text-primary` keeps both.
+  'page-title', 'title', 'heading', 'body', 'body-strong', 'body-sm', 'label', 'caption', 'mono',
+])
 const TEXT_NON_COLOR = /^(left|center|right|justify|start|end|ellipsis|clip|wrap|nowrap|balance|pretty)$/
 const BG_NON_COLOR = /^(fixed|local|scroll|no-repeat|repeat.*|cover|contain|auto|center|top|bottom|left|right|none|gradient-.*|clip-.*|origin-.*|blend-.*)$/
 const BORDER_STYLE = /^(solid|dashed|dotted|double|hidden|none)$/

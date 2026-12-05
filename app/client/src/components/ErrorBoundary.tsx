@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { TriangleAlert } from 'lucide-react'
 import { Button } from './ui/Button'
 import { isChunkLoadError, reloadOnceForChunkError } from '../lib/chunk-reload'
+import { reloadApp } from '../lib/homeScreenApp'
 
 interface ErrorBoundaryProps {
   children: ReactNode
@@ -94,7 +95,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             </p>
           </div>
           <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-            <Button variant="primary" onClick={() => window.location.reload()}>
+            <Button variant="primary" onClick={() => reloadApp()}>
               Reload
             </Button>
           </div>

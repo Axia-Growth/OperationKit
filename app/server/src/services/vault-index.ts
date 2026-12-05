@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
 import { filterToWorkspaceScope } from '../lib/kb-workspace-scope.js'
+import { isIndexableKbFile, KB_EXCLUDE_DIRS } from './kb-indexable.js'
 
 /**
  * Semantic vault index for spawn-context KB injection (ST6).
@@ -90,7 +91,6 @@ export interface VaultHit {
 const SNIPPET_CHARS = 400
 const MAX_DOCS = 5000
 const MAX_HITS = 5
-const EXCLUDE_DIRS = new Set(['.obsidian', '_import', '_system', 'node_modules', '.git'])
 
 function extractTerms(query: string, max = 8): string[] {
   const seen = new Set<string>()
@@ -132,11 +132,11 @@ function collectDocs(root: string): VaultDoc[] {
       continue
     }
     for (const ent of entries) {
+      const full = join(dir, ent.name)
       if (ent.isDirectory()) {
-        if (EXCLUDE_DIRS.has(ent.name)) continue
-        stack.push(join(dir, ent.name))
-      } else if (ent.isFile() && ent.name.endsWith('.md') && ent.name !== 'index.md') {
-        const full = join(dir, ent.name)
+        if (KB_EXCLUDE_DIRS.has(ent.name) || ent.name.startsWith('.')) continue
+        stack.push(full)
+      } else if (ent.isFile() && isIndexableKbFile(root, full)) {
         try {
           docs.push({ path: full, mtimeMs: statSync(full).mtimeMs })
         } catch {

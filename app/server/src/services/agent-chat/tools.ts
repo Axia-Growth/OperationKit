@@ -22,10 +22,10 @@ import path from 'path'
 import { getDb } from '../../db/index.js'
 import { getDefaultModelId } from '../model-registry.js'
 import { cardModelForBot } from './bot-card-model.js'
-import { CHILD_CAP_PER_PARENT, depthForParent, openChildCount } from '../../lib/objective-depth.js'
+import { CHILD_CAP_PER_PARENT, openChildCount } from '../../lib/objective-depth.js'
 import { checkAgentInWorkspacePool, defaultAgentForWorkspace } from '../../routes/objectives-helpers.js'
 import { broadcast } from '../../ws/index.js'
-import { KB_FLAG_KINDS, chatActionWordingErrors, getInitialStatus, validateKbFlagInput, validateOwnerBot, type Objective } from '@operationkit/shared'
+import { KB_FLAG_KINDS, chatActionWordingErrors, validateKbFlagInput, validateOwnerBot, type Objective } from '@operationkit/shared'
 import { raiseDecision } from '../decisions.js'
 import type { ChatAgent } from './agent-defs.js'
 import { createDraft, type Connectors, type EmailDraft, type EventDraft } from './connectors.js'
@@ -34,6 +34,7 @@ import { ingestEnabled } from '../doc-ingest/service.js'
 import { checkAndFileAnswer, fileAnswer, type FiledAnswer } from '../kb-wiki/answers.js'
 import { wikiLlm } from '../kb-wiki/llm.js'
 import { heldAnswerReleaseRefusal, isHeldAnswerText } from '../../lib/kb-answer-hold.js'
+import { contentForKbWrite } from '../memory-log/bot-memory-redact.js'
 import { fileKbFlag } from '../kb-wiki/flags.js'
 import { botForAgentSlug, resolveBot } from '../bots/bot-registry.js'
 import { createBotJob, findJobByIdempotency } from '../bots/bot-jobs.js'
@@ -49,6 +50,7 @@ import { rateLimit } from '../file-access.js'
 import { userHasWorkspace } from '../../middleware/workspace.js'
 import { webFetch, webSearch, WebToolError, MAX_SEARCH_RESULTS, DEFAULT_SEARCH_RESULTS, type WebToolDeps } from './web-tools.js'
 import { botMayUseWorkspace, botWorkspaceAllowlist, personaOwnershipBlocked } from './bot-workspaces.js'
+import { LoopError, activeHelpers, loopsEnabled as getLoopsEnabled } from '../loops/core.js'
 import { withResolvedKnowledgeFolders } from './knowledge-folders.js'
 import { containedIn, realpathOrNull, resolveVaultPath, workspaceScopeRoots } from '../../lib/kb-workspace-scope.js'
 import { searchKnowledgeBase } from '../kb-semantic/search.js'
@@ -63,8 +65,11 @@ import { beginSelfAction, endSelfAction, SELF_ACTION_TOOLS } from './card-wake-r
 import { CARD_SANDBOX_FNS, cardSandboxToolSpecs, runCardSandboxTool } from './card-sandbox-tools.js'
 import { GRANT_MERGE_FNS, grantMergeToolSpecs, runGrantMergeTool } from './grant-merge-tool.js'
 import { CHAT_DEPLOY_FNS, chatDeployToolSpecs, runChatDeployTool } from './chat-deploy-tool.js'
-import { DEV_OPS_ALL_FNS, devOpsToolSpecs, runDevOpsTool } from './dev-ops-tools.js'
+import { decisionChoreErrors } from '../../lib/bot-chore-asks.js'
+import { DEV_OPS_ALL_FNS, devOpsToolSpecs, devOpsWakeToolAllowed, runDevOpsTool } from './dev-ops-tools.js'
+import { voiceToolRefusal } from '../../lib/voice-input.js'
 import { FOLLOWUP_FNS, followupToolSpecs, runFollowupTool } from './followups.js'
+import { LOOP_FNS, linkFiledCard, loopForChatTool, loopToolSpecs, runLoopTool } from './loop-tools.js'
 import { writeDevOpsAudit } from '../dev-ops/audit.js'
 import { CARD_BROWSER_FNS, cardBrowserToolSpecs, runCardBrowserTool } from './card-browser-tools.js'
 import {
@@ -147,6 +152,11 @@ export interface ToolContext {
    * the operator tools (dev-ops-tools.ts).
    */
   browserSession?: boolean
+  /**
+   * obj 901870: this turn delivers a DICTATED message (`meta.input = 'voice'`).
+   * runChatTool refuses the hard-stop tools (lib/voice-input.ts) for it.
+   */
+  voiceTurn?: boolean
 }
 
 /** What the chat UI shows for a tool call (drafts get buttons, cards get a status chip). */
@@ -237,6 +247,7 @@ const SPECS: Record<string, ToolSpec[]> = {
       parent_id: { type: 'integer', description: 'File this card UNDER another card: that card\'s number. Use it whenever the work belongs to an existing card, instead of writing "Parent: #N" in the text. The parent must be a top-level card you can see; the new card lands in the parent\'s workspace.' },
       idempotency_key: { type: 'string', description: 'One key per card you intend to file (any short unique string, no spaces). Reuse it word for word if you call again for the SAME card: you get the card already filed, never a second one. Use a new key for a different card.' },
       file_anyway: { type: 'boolean', description: 'Only after a result said "possible duplicate #N" and you checked that card is different work: true files the new card anyway.' },
+      loop_id: { type: 'integer', description: 'The loop (L-<id>) this card does work for. The card is filed in the loop\'s workspace and linked to it. Only the loop\'s owner bot may. Only while loops are switched on.' },
     }, ['title', 'description']))],
   propose_outcome: [fn('propose_outcome', 'When the person states an OUTCOME they want (a result, not a quick question), propose how the board will deliver it, for them to approve. Nothing is filed: they see the breakdown in this chat, can edit every line, and press "Approve and start"; only then are the cards filed and started. Give ONE outcome card in their words, a checkable done_when, and acceptance criteria a reviewer can test; split into child cards only when the parts are genuinely independent. Never ask them to pick skills, tools or knowledge folders: that is your job. A standing rule they want on every card (for example "before-and-after screenshots on every PR") goes in standing_rules, never in a skill file. Do not also file these cards with create_objective.',
     obj({
@@ -272,9 +283,10 @@ const SPECS: Record<string, ToolSpec[]> = {
       },
       workspace: { type: 'string', description: 'Workspace slug for the cards. Omit for this chat\'s workspace.' },
     }, ['outcome', 'title', 'brief', 'done_when', 'criteria']))],
-  raise_decision: [fn('raise_decision', 'Ask the person to DECIDE something on a board card, with a short briefing. It shows at the top of the card and in this chat with a Q&A thread and Approve/Deny; their choice is sent to the card. Use this instead of asking for a decision in prose. Under about 200 words in total. Refused if the question or options are missing. A deploy or merge never runs from the answer: an option that deploys or merges must say in its next that the person types deploy / merge in this chat (e.g. "You type deploy in this chat and I run it.").',
+  raise_decision: [fn('raise_decision', 'Ask the person to DECIDE something on a board card or a loop, with a short briefing. It shows at the top of the card (or loop) and in this chat with a Q&A thread and Approve/Deny; their choice is sent to the card (a loop-only answer goes to the loop\'s owner bot). Use this instead of asking for a decision in prose. Give card_id, or loop_id alone for a decision about a loop as a whole. Under about 200 words in total. Refused if the question or options are missing. A deploy or merge never runs from the answer: an option that deploys or merges must say in its next that the person types deploy / merge in this chat (e.g. "You type deploy in this chat and I run it.").',
     obj({
-      card_id: { type: 'integer', description: 'The card the decision is about' },
+      card_id: { type: 'integer', description: 'The card the decision is about. Omit only for a decision about a loop as a whole (then give loop_id).' },
+      loop_id: { type: 'integer', description: 'The loop (L-<id>) the decision is about. With card_id, the card must be in that loop. Without card_id, the decision is about the loop as a whole; only its owner bot or a helper may raise it.' },
       context: { type: 'string', description: '2-3 sentences: where we are, what the decision is for, where it fits in the system' },
       question: { type: 'string', description: 'The decision as ONE question' },
       options: {
@@ -294,7 +306,7 @@ const SPECS: Record<string, ToolSpec[]> = {
       },
       recommended: { type: 'string', description: 'The key of the option you recommend' },
       recommended_why: { type: 'string', description: 'One sentence: why' },
-    }, ['card_id', 'context', 'question', 'options', 'recommended', 'recommended_why']))],
+    }, ['context', 'question', 'options', 'recommended', 'recommended_why']))],
   get_objective: [fn('get_objective', 'Read one board card by number: status, workspace, latest result, AI review verdict, PR link, hold (queue_hold / blocked_by), owner bot, its decisions with what the owner chose (who, when, result) and the recent card thread. Works for any card on a board the person can see, not only cards this chat filed.',
     obj({ id: { type: 'integer' } }, ['id']))],
   list_objectives: [fn('list_objectives', 'List the real board cards the person can see (every workspace they belong to, most recently updated first). Default: the open pipeline (planning, queue, working, ai_review, review — not done/cancelled). Pass workspace to narrow to one board, status for one column ("blocked" = a blocker is raised). counts covers ALL matching cards even when the list is cut short.',
@@ -339,6 +351,7 @@ const SPECS: Record<string, ToolSpec[]> = {
         conversation_id: { type: 'integer', description: 'Continue an existing bot conversation instead of starting one.' },
         workspace: { type: 'string', description: 'Workspace slug to hold the conversation in. Omit for this chat\'s workspace.' },
         subject: { type: 'string', description: 'A short title for a new conversation.' },
+        loop_id: { type: 'integer', description: 'The loop (L-<id>) this message is about. You must own or help on it, the other bot must be its owner or a helper (add_loop_helper first), and the conversation must be in the loop\'s workspace. The reply is also written on the loop. Only while loops are switched on.' },
       }, ['text'])),
     fn('list_bot_conversations', 'List your conversations with other bots (newest first): who, which workspace, the last message and whether a message is still waiting for a reply.',
       obj({
@@ -384,7 +397,11 @@ const IMPLIED_TOOLS: Record<string, string[]> = {
   // obj 901764: and it can PROPOSE a breakdown for an outcome the person states.
   // propose_outcome files nothing: the person edits and approves it in the chat,
   // and only their click files the cards (through createCard below).
-  create_objective: ['raise_decision', 'followups', 'propose_outcome'],
+  // obj 902221: and it tracks the work it files as loops (docs/design/LOOPS.md
+  // §5.3). Loop tools change only loops and their links; they file no card and
+  // close nothing (a person closes a loop), and are offered only while
+  // settings.loops_enabled = '1'.
+  create_objective: ['raise_decision', 'followups', 'propose_outcome', 'loops'],
   // obj 901767: a bot that reads the knowledge base can report a defect it
   // finds there. A flag is a queue row, never a page edit, so this implies no
   // new reach into the knowledge base.
@@ -440,6 +457,8 @@ export function toolSpecsForContext(ctx: ToolContext): ToolSpec[] {
   out.push(...followupToolSpecs(ctx))
   // obj 901424: Operation Kit Dev's operator tools, behind their one admin switch.
   out.push(...devOpsToolSpecs(ctx))
+  // obj 902221: the loop tools, only while loops are switched on.
+  out.push(...loopToolSpecs(ctx))
   return out
 }
 
@@ -861,7 +880,7 @@ function cardParent(ctx: ToolContext, parentRaw: unknown, workspaceRaw: unknown)
 
 /** What create_objective did: filed a card (new or the one already filed), or held back on a possible duplicate. */
 export type CreateCardOutcome =
-  | { filed: true; id: number; status: string; reused: boolean; will_start: boolean; note: string; workspace: string; parent_id?: number }
+  | { filed: true; id: number; status: string; reused: boolean; will_start: boolean; note: string; workspace: string; parent_id?: number; loop_id?: number }
   | { filed: false; duplicate: Pick<PossibleDuplicate, 'id' | 'title' | 'status'>; workspace: string }
 
 /** How a bot follows an existing card instead of filing a second one, in the words of the tools it has. */
@@ -872,15 +891,31 @@ function followUpHint(ctx: ToolContext, id: number): string {
     : `check it with get_objective ${id} and tell the person its number; they can add to it on the card.`
 }
 
+/** obj 902221: a loop link that fails inside the filing transaction rolls the card back; say so plainly. */
+function fileBotJob<T>(run: () => T): T {
+  try {
+    return run()
+  } catch (err) {
+    if (err instanceof LoopError) throw new ToolUseError(`${err.message}. The card was NOT filed.`)
+    throw err
+  }
+}
+
 export function createCard(
   ctx: ToolContext,
   title: string,
   rawDescription: string,
   workspaceRaw?: unknown,
   parentRaw?: unknown,
-  opts: { idempotencyKey?: unknown; fileAnyway?: boolean; doneWhen?: unknown; stopConditions?: unknown } = {},
+  opts: { idempotencyKey?: unknown; fileAnyway?: boolean; doneWhen?: unknown; stopConditions?: unknown; loopId?: unknown } = {},
 ): CreateCardOutcome {
   const db = getDb()
+  // obj 902221: a card filed for a loop lands in the loop's workspace and is linked
+  // to it in the filing transaction. Only the loop's owner bot may.
+  const loop = opts.loopId == null || opts.loopId === '' ? null : loopForChatTool(ctx, opts.loopId, 'owner')
+  if (loop && (workspaceRaw === undefined || workspaceRaw === null || workspaceRaw === '') && (parentRaw === undefined || parentRaw === null || parentRaw === '')) {
+    workspaceRaw = loop.workspace
+  }
   let given: string | null
   try {
     given = parseFilingKey(opts.idempotencyKey)
@@ -893,6 +928,15 @@ export function createCard(
   const description = composeCardBrief(rawDescription, opts.stopConditions)
   const doneWhen = normalizeDoneWhen(opts.doneWhen)
   const { parentId, workspace } = cardParent(ctx, parentRaw, workspaceRaw)
+  if (loop && workspace !== loop.workspace) {
+    throw new ToolUseError(`Loop L-${loop.id} is in ${loop.workspace}; a card for it is filed there too, not in ${workspace}. The card was NOT filed.`)
+  }
+  if (loop && parentId != null) {
+    const parentLoop = db.prepare('SELECT loop_id FROM loop_cards WHERE objective_id = ?').get(parentId) as { loop_id: number } | undefined
+    if (parentLoop && parentLoop.loop_id !== loop.id) {
+      throw new ToolUseError(`Parent card #${parentId} is in loop L-${parentLoop.loop_id}, and its children join that loop. File it there or leave parent_id out. The card was NOT filed.`)
+    }
+  }
   // The same protected pull request text check as repo_session_start, for every bot.
   const textRefusal = protectedPrTextRefusal({ slug: ctx.agent.slug, workspace, ability: 'create_objective', title, description, actorUserId: ctx.userId })
   if (textRefusal) throw new ToolUseError(textRefusal)
@@ -943,7 +987,7 @@ export function createCard(
   // is its name when it works the card itself (obj 900948: chatOwnerBotName
   // runs the shape check every owner_bot write uses and falls back to the
   // slug), and a card handed to the workspace default agent stays unowned.
-  const r = createBotJob(db, {
+  const r = fileBotJob(() => createBotJob(db, {
     userId: ctx.userId,
     agentSlug: ctx.agent.slug,
     ownerBot: bot ? bot.id : null,
@@ -957,7 +1001,8 @@ export function createCard(
     agentContext: worker.agentContext,
     model: chatCardModel(ctx.agent),
     force: !!opts.fileAnyway,
-  })
+    ...(loop ? { afterInsert: (_db, id) => linkFiledCard(ctx, loop.id, id) } : {}),
+  }))
   if (!r.ok) {
     // The board's own same-title guard found a twin this person cannot be shown
     // by title (the search above only names cards on their board).
@@ -982,7 +1027,7 @@ export function createCard(
     : r.start.allowed
       ? `Filed as card #${id} and cleared to start.`
       : `Card #${id} EXISTS on the board. It will NOT start by itself: ${r.start.reason} Do not file it again. It starts when the person presses Start on the card or the queue picks it up; follow it with get_objective.`
-  return { filed: true, id, status: row.status, reused: r.reused, will_start: !r.reused && r.start.allowed, workspace, ...under, note }
+  return { filed: true, id, status: row.status, reused: r.reused, will_start: !r.reused && r.start.allowed, workspace, ...under, ...(loop ? { loop_id: loop.id } : {}), note }
 }
 
 export interface ChatCardStatus { id: number; title: string; status: string; summary: string | null; pr_url: string | null; updated_at: string; url: string }
@@ -1186,6 +1231,28 @@ export function listBoardCards(
 }
 
 /** One card, only if the person could open it on the board. Read-only. */
+/**
+ * obj 902219 — the loop a bot may raise a loop-only decision on: it exists, is
+ * open or in review, sits in a workspace both the person and this bot may use,
+ * and the bot is its owner or an active helper. Anything else reads as "not
+ * found" (its existence never leaks).
+ */
+function loopForRaise(ctx: Pick<ToolContext, 'userId' | 'agent'>, loopId: number): { id: number; workspace: string; owner_bot: string } {
+  const notFound = () => new ToolUseError(`Loop L-${loopId} is not one you work on.`)
+  if (!Number.isInteger(loopId) || loopId <= 0) throw new ToolUseError('loop_id must be a loop number.')
+  const user = boardUser(ctx)
+  if (!user) throw notFound()
+  const db = getDb()
+  const loop = db.prepare('SELECT id, workspace, owner_bot, state FROM loops WHERE id = ?').get(loopId) as
+    | { id: number; workspace: string; owner_bot: string; state: string }
+    | undefined
+  if (!loop || !visibleWorkspaces(user).includes(loop.workspace) || !botMayUseWorkspace(ctx.agent.slug, loop.workspace)) throw notFound()
+  const helper = db.prepare('SELECT 1 FROM loop_bots WHERE loop_id = ? AND bot_slug = ? AND removed_at IS NULL').get(loop.id, ctx.agent.slug)
+  if (loop.owner_bot !== ctx.agent.slug && !helper) throw notFound()
+  if (loop.state !== 'open' && loop.state !== 'review') throw new ToolUseError(`Loop L-${loop.id} is ${loop.state}; nothing is decided on it until a person reopens it.`)
+  return loop
+}
+
 export function getBoardCard(
   ctx: Pick<ToolContext, 'userId' | 'agent'>,
   id: number,
@@ -1355,6 +1422,10 @@ async function runMailCalendarTool(ctx: ToolContext, fnName: string, args: Recor
 }
 
 export async function runChatTool(ctxIn: ToolContext, fnName: string, args: Record<string, unknown>): Promise<ToolOutcome> {
+  // obj 901870: voice is an input method, never an approval. Refused before any
+  // other gate so no tool behind it ever sees a dictated say-so.
+  const voiceRefused = ctxIn.voiceTurn ? voiceToolRefusal(fnName) : null
+  if (voiceRefused) throw new ToolUseError(voiceRefused)
   // obj 900948: knowledge folders resolved for this KB's layout (workspaces/<ws>/…).
   // obj 901328: a card wake is confined to the own-card tools, before anything else.
   // obj 901394: with the `chat` tool scope a card wake is a normal turn of this bot
@@ -1362,6 +1433,9 @@ export async function runChatTool(ctxIn: ToolContext, fnName: string, args: Reco
   if (ctxIn.cardWake) {
     // obj 901424: an operator tool asked for in a card wake is refused, under either
     // tool scope (a wake is never the person's browser session); audit the attempt.
+    // obj 902197: Operation Kit Dev keeps its merge + end-state tools on a card wake
+    // (devOpsWakeMergeGate), so it merges its own green PR instead of asking the owner to click.
+    if (devOpsWakeToolAllowed(ctxIn, fnName)) return withSelfAction(ctxIn, fnName, args, () => runDevOpsTool(withKbFolders(ctxIn), fnName, args))
     if (DEV_OPS_ALL_FNS.has(fnName)) {
       writeDevOpsAudit({ bot_slug: ctxIn.agent.slug, user_id: ctxIn.userId, username: ctxIn.username, action: fnName, outcome: 'refused', code: 'wake_turn', detail: 'asked for in a card wake' })
       return runCardWakeTool(ctxIn, fnName, args)
@@ -1376,13 +1450,19 @@ export async function runChatTool(ctxIn: ToolContext, fnName: string, args: Reco
  * writes are known to be the bot's own doing and never wake the bot for them.
  */
 async function withSelfAction(ctx: ToolContext, fnName: string, args: Record<string, unknown>, run: () => Promise<ToolOutcome>): Promise<ToolOutcome> {
-  const cardId = Number(args.id ?? args.objective_id ?? args.card_id)
-  if (!SELF_ACTION_TOOLS.has(fnName) || !Number.isInteger(cardId) || cardId <= 0) return run()
-  const action = beginSelfAction(getDb(), { slug: ctx.agent.slug, objectiveId: cardId, tool: fnName }, ctx.now?.() ?? new Date())
+  if (!SELF_ACTION_TOOLS.has(fnName)) return run()
+  // obj 902221: link_loop_cards names several cards; each is bracketed.
+  const ids = (Array.isArray(args.card_ids) ? args.card_ids : [args.id ?? args.objective_id ?? args.card_id])
+    .map(v => Number(v))
+    .filter(n => Number.isInteger(n) && n > 0)
+    .slice(0, 100)
+  if (ids.length === 0) return run()
+  const now = ctx.now?.() ?? new Date()
+  const actions = ids.map(id => beginSelfAction(getDb(), { slug: ctx.agent.slug, objectiveId: id, tool: fnName }, now))
   try {
     return await run()
   } finally {
-    endSelfAction(getDb(), action)
+    for (const a of actions) endSelfAction(getDb(), a)
   }
 }
 
@@ -1425,6 +1505,7 @@ async function runChatToolInner(ctxIn: ToolContext, fnName: string, args: Record
   if (GRANT_MERGE_FNS.has(fnName)) return runGrantMergeTool(ctx, fnName, args)
   if (CHAT_DEPLOY_FNS.has(fnName)) return runChatDeployTool(ctx, fnName, args)
   if (FOLLOWUP_FNS.has(fnName)) return runFollowupTool(ctx, fnName, args)
+  if (LOOP_FNS.has(fnName)) return runLoopTool(ctx, fnName, args)
   if (DEV_OPS_ALL_FNS.has(fnName)) return runDevOpsTool(ctx, fnName, args)
   if (CARD_BROWSER_FNS.has(fnName)) return runCardBrowserTool(ctx, fnName, args)
   if (BOT_MESSAGE_FNS.has(fnName)) return runBotMessageTool(ctx, fnName, args)
@@ -1494,6 +1575,8 @@ async function runBotMessageTool(ctx: ToolContext, fnName: string, args: Record<
 
   if (fnName === 'message_bot') {
     if (!ctx.workspace && !args.conversation_id && !args.workspace) throw new ToolUseError(noWorkspaceMessage(ctx))
+    // obj 902221: a message about a loop the sender owns or helps on; the reply also lands on the loop.
+    const loop = args.loop_id == null || args.loop_id === '' ? null : loopForChatTool(ctx, args.loop_id, 'member')
     try {
       const lane = ctx.lane ?? { kind: 'main' as const }
       const r = sendBotMessage({
@@ -1509,6 +1592,7 @@ async function runBotMessageTool(ctx: ToolContext, fnName: string, args: Record<
         // Inside a wake there is no chat lane to answer into: the reply stays on the thread.
         origin: ctx.botWake ? null : { userId: ctx.userId, agentSlug: ctx.agent.slug, threadId: lane.kind === 'thread' ? lane.id : null },
         wake: ctx.botWake ?? null,
+        loop: loop ? { id: loop.id, workspace: loop.workspace, members: [loop.owner_bot, ...activeHelpers(getDb(), loop.id)] } : null,
       })
       return {
         result: {
@@ -1516,6 +1600,7 @@ async function runBotMessageTool(ctx: ToolContext, fnName: string, args: Record<
           message_id: r.message.id,
           to: { slug: r.recipient.slug, name: r.recipient.name },
           workspace: r.conversation.workspace,
+          ...(loop ? { loop_id: loop.id } : {}),
           status: 'queued',
           note: ctx.botWake
             ? `${r.recipient.name} will answer on bot conversation #${r.conversation.id}; read it later with read_bot_conversation.`
@@ -1761,15 +1846,29 @@ export function runTool(ctxIn: ToolContext, fnName: string, args: Record<string,
     case 'write_doc': {
       const { abs, rel } = resolveKnowledgePath(ctx, s(args, 'path', true))
       if (!WRITE_EXT.has(path.extname(abs).toLowerCase())) throw new ToolUseError('Only .md, .txt or .csv files can be written.')
-      const content = typeof args.content === 'string' ? args.content : ''
-      if (Buffer.byteLength(content) > MAX_WRITE_BYTES) throw new ToolUseError('That file is too large to write from chat.')
+      const raw = typeof args.content === 'string' ? args.content : ''
+      if (Buffer.byteLength(raw) > MAX_WRITE_BYTES) throw new ToolUseError('That file is too large to write from chat.')
+      // obj 902182: bot memory files (profile, journal, open loops) are scrubbed like the
+      // event log before they are saved; a file that cannot be scrubbed is not saved.
+      let content: string
+      let redacted = 0
+      try {
+        const r = contentForKbWrite(rel, raw)
+        content = r.text
+        redacted = r.count
+      } catch {
+        throw new ToolUseError(`Not saved: ${rel} could not be checked for secrets. Remove any keys or passwords and try again.`)
+      }
       // obj 901746: a bot never releases a held saved answer by rewriting it.
       const heldRefusal = heldAnswerReleaseRefusal(abs, content)
       if (heldRefusal) throw new ToolUseError(heldRefusal)
       fs.mkdirSync(path.dirname(abs), { recursive: true })
       fs.writeFileSync(abs, content)
       noteKbChanged(abs) // semantic index + link graph
-      return { result: { saved: rel, bytes: Buffer.byteLength(content) }, summary: `Saved ${rel}` }
+      return {
+        result: { saved: rel, bytes: Buffer.byteLength(content), ...(redacted ? { redacted, note: `${redacted} secret or email value(s) were replaced by [REDACTED:…] before saving.` } : {}) },
+        summary: redacted ? `Saved ${rel} (${redacted} value(s) redacted)` : `Saved ${rel}`,
+      }
     }
     case 'file_answer': {
       if (!ingestEnabled()) throw new ToolUseError('The knowledge base is switched off on this install.')
@@ -1846,6 +1945,7 @@ export function runTool(ctxIn: ToolContext, fnName: string, args: Record<string,
         fileAnyway: args.file_anyway === true,
         doneWhen: args.done_when,
         stopConditions: args.stop_conditions,
+        loopId: args.loop_id,
       })
       if (!card.filed) {
         return {
@@ -1854,7 +1954,7 @@ export function runTool(ctxIn: ToolContext, fnName: string, args: Record<string,
         }
       }
       return {
-        result: { filed: true, id: card.id, status: card.status, workspace: card.workspace, ...(card.parent_id ? { parent_id: card.parent_id } : {}), reused: card.reused, will_start: card.will_start, note: card.note },
+        result: { filed: true, id: card.id, status: card.status, workspace: card.workspace, ...(card.parent_id ? { parent_id: card.parent_id } : {}), ...(card.loop_id ? { loop_id: card.loop_id } : {}), reused: card.reused, will_start: card.will_start, note: card.note },
         summary: card.reused ? `Card #${card.id} was already filed for this request: ${title}` : `Created card #${card.id}: ${title}`,
         objective_id: card.id,
       }
@@ -1891,30 +1991,44 @@ export function runTool(ctxIn: ToolContext, fnName: string, args: Record<string,
       }
     }
     case 'raise_decision': {
-      const id = Number(args.card_id)
+      const loopArg = args.loop_id == null || args.loop_id === '' ? null : Number(args.loop_id)
+      if (loopArg != null && !getLoopsEnabled(getDb())) throw new ToolUseError('Loops are switched off on this install; raise the decision on a card instead.')
+      const hasCard = args.card_id != null && args.card_id !== ''
+      if (!hasCard && loopArg == null) throw new ToolUseError('Give card_id (a card) or loop_id (a decision about a loop as a whole).')
       // Only a card this person (and this bot) can see — the same rule as get_objective.
-      const card = getBoardCard(ctx, id)
+      // obj 902219: a loop-only decision needs a loop this bot works (owner or helper) in a workspace both can use.
+      const card = hasCard ? getBoardCard(ctx, Number(args.card_id)) : null
+      const loop = !hasCard && loopArg != null ? loopForRaise(ctx, loopArg) : null
       // obj 901453: an option may not promise a deploy / merge the Approve click
       // cannot run. Those tools run only from a message the person types here.
       const wording = chatActionWordingErrors(Array.isArray(args.options) ? (args.options as Array<{ key?: string; label: string; next: string }>) : [])
       if (wording.length) throw new ToolUseError(`The decision was not raised. Fix these and call raise_decision again: ${wording.join('; ')}`)
+      // obj 902197: a decision never hands the person a mechanical chore (update a branch, re-run checks, open a PR, press Merge).
+      const chores = decisionChoreErrors(args)
+      if (chores.length) throw new ToolUseError(`The decision was not raised. ${chores.join('; ')}`)
       const out = raiseDecision(getDb(), {
-        objective_id: card.id,
-        workspace: card.workspace ?? '',
+        objective_id: card?.id ?? null,
+        loop_id: loopArg,
+        workspace: card ? (card.workspace ?? '') : (loop as { workspace: string }).workspace,
         source: 'bot',
         agent_slug: ctx.agent.slug,
+        actor: { type: 'bot', slug: ctx.agent.slug, actsForUserId: ctx.userId },
         briefing: { context: args.context, question: args.question, options: args.options, recommended: args.recommended, recommended_why: args.recommended_why },
       })
       if (!out.ok) throw new ToolUseError(`The decision was not raised. Fix these and call raise_decision again: ${out.errors.join('; ')}`)
+      const on = card ? `card #${card.id}` : `loop L-${out.decision.loop_id}`
       return {
         result: {
           decision_id: out.decision.id,
-          card: card.id,
-          note: 'The person now sees the briefing on the card and in this chat, can ask you questions in its thread, and picks an option. Do not act on any option until they choose; tell them in one line that the decision is waiting.',
+          ...(card ? { card: card.id } : {}),
+          ...(out.decision.loop_id != null ? { loop_id: out.decision.loop_id } : {}),
+          note: card
+            ? 'The person now sees the briefing on the card and in this chat, can ask you questions in its thread, and picks an option. Do not act on any option until they choose; tell them in one line that the decision is waiting.'
+            : 'The person now sees the briefing on the loop and in their Needs you stack, can ask you questions in its thread, and picks an option. Their answer comes back to the loop\'s owner bot. Do not act on any option until they choose; say in one line that the decision is waiting on the loop.',
           ...(out.decision.flags.includes('long') ? { warning: 'The briefing is long. Aim for under about 200 words next time.' } : {}),
         },
-        summary: `Asked for a decision on card #${card.id}: ${out.decision.briefing.question}`,
-        objective_id: card.id,
+        summary: `Asked for a decision on ${on}: ${out.decision.briefing.question}`,
+        ...(card ? { objective_id: card.id } : {}),
         decision_id: out.decision.id,
       }
     }

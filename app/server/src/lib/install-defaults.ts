@@ -3,7 +3,8 @@
  *
  * A handful of server defaults used to be this repo author's own values:
  * the CORS / CSRF origin, the `pr-N.<domain>` preview host, the GitHub repo
- * the harness opens PRs and statuses against, and the Assistant nudge being ON.
+ * the harness opens PRs and statuses against, and (until obj 902226 removed
+ * the feature) the Assistant nudge being ON.
  * A fresh install inherited all of them. They now resolve, highest first:
  *
  *   1. the environment variable (ops / compose override, unchanged names)
@@ -29,7 +30,6 @@ export const INSTALL_SETTING = {
   corsOrigins: 'install_cors_origins',
   previewDomain: 'install_preview_domain',
   harnessRepo: 'install_harness_repo',
-  assistantNudge: 'assistant_nudge_enabled',
   ownerName: 'install_owner_display_name',
 } as const
 
@@ -38,8 +38,7 @@ export const LEGACY_DEFAULTS_MARKER = 'install_legacy_defaults_carried_v1'
 
 /**
  * What the built-in defaults were BEFORE obj 900803. Written as settings rows
- * on a pre-existing DB only. `assistant_nudge_enabled` was ON unless the env said
- * 'false'. The owner name was never configurable — the prompts and the CI
+ * on a pre-existing DB only. The owner name was never configurable — the prompts and the CI
  * hand-back text named him literally — so it is carried too: the first admin
  * of an existing install is not necessarily that person (user 1 can be a
  * generic `admin` account), and the prompts must keep reading the same.
@@ -48,7 +47,6 @@ export const LEGACY_INSTALL_DEFAULTS: Readonly<Record<string, string>> = {
   [INSTALL_SETTING.corsOrigins]: 'https://cc.example.com,http://localhost:5173,http://localhost:3002',
   [INSTALL_SETTING.previewDomain]: 'cc.example.com',
   [INSTALL_SETTING.harnessRepo]: 'your-org/operationkit',
-  [INSTALL_SETTING.assistantNudge]: '1',
   [INSTALL_SETTING.ownerName]: 'Operator',
 }
 
@@ -118,17 +116,6 @@ export function resolvePreviewDomain(env: NodeJS.ProcessEnv = process.env, db?: 
 export function resolveHarnessRepo(env: NodeJS.ProcessEnv = process.env, db?: Database.Database): string {
   const v = envOrSetting('HARNESS_REPO', INSTALL_SETTING.harnessRepo, env, db) || ''
   return /^[\w.-]+\/[\w.-]+$/.test(v) ? v : ''
-}
-
-/**
- * The daily Assistant nudge is opt-in. ASSISTANT_NUDGE_ENABLED env ('true'/'1' on,
- * 'false'/'0' off) wins; otherwise settings `assistant_nudge_enabled='1'`.
- */
-export function assistantNudgeEnabled(env: NodeJS.ProcessEnv = process.env, db?: Database.Database): boolean {
-  const raw = (env.ASSISTANT_NUDGE_ENABLED || '').trim().toLowerCase()
-  if (raw === 'false' || raw === '0' || raw === 'off') return false
-  if (raw === 'true' || raw === '1' || raw === 'on') return true
-  return readSetting(INSTALL_SETTING.assistantNudge, db) === '1'
 }
 
 /**

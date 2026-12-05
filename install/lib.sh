@@ -149,6 +149,8 @@ conf_validate() {
   [ -z "$(conf DOCKER_BRIDGE_IP)" ] || private_ipv4 "$(conf DOCKER_BRIDGE_IP)" \
     || die "DOCKER_BRIDGE_IP must be a private (RFC 1918) IPv4 address — the app must never be published on a public address"
   local k
+  [ -z "$(conf MEMORY_BACKUP_KEEP_DAYS)" ] || [[ "$(conf MEMORY_BACKUP_KEEP_DAYS)" =~ ^[1-9][0-9]{0,3}$ ]] \
+    || die "MEMORY_BACKUP_KEEP_DAYS must be a whole number of days, 1 or more (got '$(conf MEMORY_BACKUP_KEEP_DAYS)')"
   for k in BACKUP_KEEP_LOCAL BACKUP_KEEP_DAILY BACKUP_KEEP_WEEKLY BACKUP_KEEP_MONTHLY; do
     [ -z "$(conf "$k")" ] || [[ "$(conf "$k")" =~ ^[0-9]{1,3}$ ]] || die "$k must be a whole number (got '$(conf "$k")')"
   done

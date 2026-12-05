@@ -131,3 +131,23 @@ describe('buildReviewerPrompt — touched-area health check (obj 901769)', () =>
     expect(p).not.toContain('Touched-area health pass')
   })
 })
+
+// obj 901973 — a reviewer that could not run a method returns blocked, never pass.
+describe('buildReviewerPrompt — could not check = blocked (obj 901973)', () => {
+  it('tells the reviewer to emit blocked with an UNVERIFIED: line and never draft ARTIFACT.md', () => {
+    const p = buildReviewerPrompt(makeObjective(), ['app/server/src/foo.ts'], null)
+    expect(p).toContain('Could not check = blocked, never pass.')
+    expect(p).toContain('UNVERIFIED: <what could not run or was missing>')
+    expect(p).toContain('never write or draft ARTIFACT.md yourself')
+  })
+
+  // obj 902235: a reviewer quoted this rule (with a literal blocked verdict tag)
+  // inside its findings, and the last-tag parser then read its pass as blocked.
+  // The rule must name the verdict in words, not carry a quotable tag.
+  it('states the rule without a literal verdict tag a reviewer could quote into its findings', () => {
+    const p = buildReviewerPrompt(makeObjective(), ['app/server/src/foo.ts'], null)
+    const rule = p.split('\n').find(l => l.includes('Could not check = blocked, never pass.')) ?? ''
+    expect(rule).toContain('set the verdict to blocked')
+    expect(rule).not.toMatch(/<\/?verdict>/)
+  })
+})

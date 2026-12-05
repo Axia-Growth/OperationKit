@@ -23,7 +23,11 @@
 import { withResolvedKnowledgeFolders } from './knowledge-folders.js'
 import { getDb } from '../../db/index.js'
 import { frameAndScan } from '../injection-telemetry.js'
-import { openLoopsPromptBlock } from './open-loops.js'
+import { chatLoopsPromptBlock } from './loop-tools.js'
+import { enqueueLoopWake } from './loop-wakes.js'
+import { frameLoopProse } from '../loops/prompt.js'
+import { activeHelpers, loopsEnabled, postLoopUpdate } from '../loops/index.js'
+import { formatLoopId, LOOP_UPDATE_MAX_CHARS, type LoopRow } from '../../../../shared/loops.js'
 import { botMemoryPromptBlock } from './bot-memory.js'
 import { findAgent, installDefaultProvider, knowledgeRoot, runModelLoop, systemPromptFor, type LoopRecord } from './engine.js'
 import type { ChatAgent } from './agent-defs.js'
@@ -237,6 +241,64 @@ export function wakeRules(p: { sender: string; senderSlug: string; person: strin
     .join('\n')
 }
 
+/** obj 902221: the loop a message is about (`meta.loop_id`), while loops are on and the loop is open or in review. */
+function loopOfMessage(msg: Pick<BotMessage, 'meta'>, conversation: Pick<BotConversation, 'workspace'>): LoopRow | null {
+  const id = Number((msg.meta as Record<string, unknown> | null)?.loop_id)
+  if (!Number.isInteger(id) || id <= 0) return null
+  try {
+    const db = getDb()
+    if (!loopsEnabled(db)) return null
+    const l = db.prepare('SELECT * FROM loops WHERE id = ?').get(id) as LoopRow | undefined
+    if (!l || l.workspace !== conversation.workspace || (l.state !== 'open' && l.state !== 'review')) return null
+    return l
+  } catch {
+    return null
+  }
+}
+
+/** The loop part of a bot-to-bot wake's rules (docs/design/LOOPS.md §8.2). '' when the message is about no loop. */
+function loopContextForWake(msg: BotMessage, conversation: BotConversation, recipient: string): string {
+  const l = loopOfMessage(msg, conversation)
+  if (!l) return ''
+  const role = l.owner_bot === recipient ? 'you OWN' : activeHelpers(getDb(), l.id).includes(recipient) ? 'you HELP on' : null
+  if (!role) return ''
+  return [
+    '',
+    `- This message is about loop ${formatLoopId(l.id)} "${l.title}", which ${role}. Your reply is also written on the loop's timeline${role === 'you HELP on' ? ` and wakes its owner, ${l.owner_bot}` : ''}. Do not post the same news again with post_loop_update.`,
+    frameLoopProse(getDb(), l, { reader: `bot:${recipient}`, updates: 3 }),
+  ].join('\n')
+}
+
+/**
+ * A reply to a message about a loop goes on the loop too (design §8.2): a
+ * helper's as `helper_reply`, the owner's as an `update`. A helper's reply also
+ * wakes the owner (§8.3 "a helper replied"). Best effort: the loop may have been
+ * closed, or the bot removed from it, since the message was sent.
+ */
+function noteReplyOnLoop(msg: BotMessage, conversation: BotConversation, recipient: string, userId: number, reply: BotMessage): void {
+  const l = loopOfMessage(msg, conversation)
+  if (!l) return
+  try {
+    const db = getDb()
+    const text = reply.body.trim()
+    if (!text) return
+    const body = text.length > LOOP_UPDATE_MAX_CHARS ? `${text.slice(0, LOOP_UPDATE_MAX_CHARS - 1)}…` : text
+    const posted = postLoopUpdate(db, l.id, { actor: { type: 'bot', slug: recipient, actsForUserId: userId }, body })
+    if (posted.kind === 'helper_reply') {
+      enqueueLoopWake(db, {
+        loopId: l.id,
+        kind: 'helper_reply',
+        why: `${recipient} replied on bot conversation #${conversation.id} about this loop; its reply is on the loop's timeline`,
+        userId,
+        sourceId: reply.id,
+        causedByBot: recipient,
+      })
+    }
+  } catch (err) {
+    console.log(`[bot-wake] reply #${reply.id} was not written on L-${l.id}: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
 /** Deliver one claimed message: wake the recipient and store its reply. */
 async function wake(msg: BotMessage, conversation: BotConversation, opts: DrainOptions): Promise<DeliveryOutcome> {
   const env = opts.env ?? process.env
@@ -277,8 +339,8 @@ async function wake(msg: BotMessage, conversation: BotConversation, opts: DrainO
   const system =
     systemPromptFor(withFullAccess({ ...ctx, agent: withResolvedKnowledgeFolders(recipient, ctx.kbRoot, kbWorkspacesForChat(ctx.userId, recipient.slug)) }).agent, {
       fullAccess: fullAccessPromptLine(ctx),
-      // obj 901382: a bot that tracks open loops knows them when another bot wakes it too.
-      openLoops: openLoopsPromptBlock({ agent: withResolvedKnowledgeFolders(recipient, ctx.kbRoot, kbWorkspacesForChat(ctx.userId, recipient.slug)), kbRoot: ctx.kbRoot, userId, workspace: conversation.workspace, username: person }),
+      // obj 902221: the bot's loops from the database while loops are on (docs/design/LOOPS.md §8.4).
+      loops: chatLoopsPromptBlock({ agent: recipient, userId, username: person, workspace: conversation.workspace, wake: true, now: now() }),
       botMemory: botMemoryPromptBlock({ agent: withResolvedKnowledgeFolders(recipient, ctx.kbRoot, kbWorkspacesForChat(ctx.userId, recipient.slug)), kbRoot: ctx.kbRoot, userId, workspace: conversation.workspace, username: person }),
       username: person,
       now: now(),
@@ -294,7 +356,8 @@ async function wake(msg: BotMessage, conversation: BotConversation, opts: DrainO
       workspace: conversation.workspace,
       conversationId: conversation.id,
       canMessage: tools.some(t => t.function.name === 'message_bot'),
-    })
+    }) +
+    loopContextForWake(msg, conversation, recipient.slug)
 
   // A holder, not a `let`: the loop assigns it from inside the record callback.
   const out: { reply: BotMessage | null } = { reply: null }
@@ -366,6 +429,7 @@ async function wake(msg: BotMessage, conversation: BotConversation, opts: DrainO
     bot_conversation_id: conversation.id,
     bot_message_id: r.id,
   })
+  noteReplyOnLoop(msg, conversation, recipient.slug, userId, r)
   auditBotMessage('bot_message_delivered', `${recipient.name} answered ${sender} (bot conversation #${conversation.id})`, {
     workspace: conversation.workspace,
     conversation_id: conversation.id,

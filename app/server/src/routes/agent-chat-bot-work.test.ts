@@ -512,6 +512,27 @@ describe('chat routing: only the four need-a-person reasons reach the main chat'
     expect(attentionText('CTO', { ...meta, reason: 'blocker' })).toMatch(/blocked on card #7/)
   })
 
+  it('obj 902219: a card in a loop gets no needs-you chat post while loops are on (its decision belongs to the loop)', () => {
+    const db = getDb()
+    runBotAttentionTick(db, bots) // settle anything earlier tests left
+    const before = chat().length
+    const inLoop = card({ status: 'working', session_id: 'live-loop', source_job_id: ids.wakeReview, title: 'Loop card' })
+    const loopId = Number(db.prepare(
+      "INSERT INTO loops (workspace, title, goal, owner_bot, origin_kind) VALUES ('ops', 'KB update', 'The KB is current', 'cto', 'manual')",
+    ).run().lastInsertRowid)
+    db.prepare("INSERT INTO loop_cards (objective_id, loop_id, linked_by) VALUES (?, ?, 'user:1')").run(inLoop, loopId)
+    setObjectiveCeiling(db, inLoop, { costUsd: 1 })
+    spend(inLoop, 2)
+    db.prepare("INSERT INTO settings (key, value) VALUES ('loops_enabled', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run()
+    expect(runBotAttentionTick(db, bots).posted).toBe(0)
+    expect(chat()).toHaveLength(before)
+    // Loops off: nobody can see a loop, so the chat post is the signal again (today's behaviour).
+    db.prepare("UPDATE settings SET value = '0' WHERE key = 'loops_enabled'").run()
+    expect(runBotAttentionTick(db, bots).posted).toBe(1)
+    const last = chat().at(-1)
+    expect(JSON.parse(last.meta)).toMatchObject({ objective_id: inLoop, reason: 'over_ceiling' })
+  })
+
   it('a High Agency card is not delivered to the chat thread on completion; a chat-filed card still is', () => {
     const db = getDb()
     enqueueBotThreadDeliveries(db) // anchor the cursor

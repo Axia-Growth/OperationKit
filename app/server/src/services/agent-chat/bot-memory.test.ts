@@ -4,16 +4,16 @@
  * Real DB, a temp knowledge base, the real chat turn (only the model call is a
  * stub that records the system prompt it was given). Proves:
  *   1. LOADING: a chat turn of a bot with memory on carries the rules, the whole
- *      profile and the whole (recent) journal, each in its own untrusted frame,
- *      ahead of the open-loops block — and nothing for another bot, a person the
- *      workspace wall keeps out, or with the switch off.
+ *      profile and the whole (recent) journal, each in its own untrusted frame —
+ *      and nothing for another bot, a person the workspace wall keeps out, or
+ *      with the switch off. An old open-loops.md left in the folder is never
+ *      loaded (obj 902226 removed that list; loops live in the database).
  *   2. CAPS: the profile reports its size, warns from 80% of the cap, and past
  *      the cap is cut on a line with an instruction to shorten it.
  *   3. ROLL-OVER: a journal over its limits loses its OLDEST entries to
  *      journal-archive/YYYY-MM.md (by the entry's own date), newest first, with
  *      no entry lost or duplicated, before the prompt copy is taken.
- *   4. WAKE BRIEF: the High Agency brief says what goes where; closed loops go
- *      to the journal, in the open-loops wording too.
+ *   4. WAKE BRIEF: the High Agency brief says what goes where.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import fs from 'fs'
@@ -53,7 +53,6 @@ const { withResolvedKnowledgeFolders } = await import('./knowledge-folders.js')
 const { kbWorkspacesForChat, runTool } = await import('./tools.js')
 const { buildHighAgencyBrief } = await import('./high-agency.js')
 const { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } = await import('../../lib/untrusted-content.js')
-const { openLoopsBriefSection, openLoopsPromptBlock } = await import('./open-loops.js')
 const {
   BOT_MEMORY_DEFAULT_BOTS, BOT_MEMORY_SETTING, JOURNAL_LIMITS, JOURNAL_LINE_FORMAT, PROFILE_LINE_FORMAT, PROFILE_MAX_CHARS, PROFILE_WARN_RATIO,
   botMemoryBots, botMemoryBriefSection, botMemoryEnabledFor, botMemoryPromptBlock, findBotMemoryDir, mergeArchive, parseJournal,
@@ -69,6 +68,7 @@ const DEV = 'operation-kit-dev'
 const DIR = `workspaces/${OK}/bots/${DEV}`
 const P_REL = `${DIR}/profile.md`
 const J_REL = `${DIR}/journal.md`
+/** An old open-loops list left in the vault (obj 902226): kept as history, never loaded. */
 const L_REL = `${DIR}/open-loops.md`
 const abs = (rel: string) => path.join(KB, rel)
 const env = { ...process.env, KNOWLEDGE_BASE_DIR: KB, SECOND_BRAIN_ROOT: '', SECOND_BRAIN_DIR: '', VAULT_PATH: '' }
@@ -171,8 +171,12 @@ describe('which bots have memory, and where it lives', () => {
     expect(botMemoryBots()).toEqual(['sales-bot', DEV])
   })
 
-  it('uses the folder the open-loops list is in; with nothing written yet, the chat workspace folder', () => {
+  it('uses the folder the profile or journal is in; with nothing written yet, the chat workspace folder', () => {
     expect(findBotMemoryDir(DEV, KB, EXAMPLE)).toMatchObject({ rel: DIR, workspace: OK })
+    // an old open-loops.md alone does not make a folder the memory folder any more
+    fs.unlinkSync(abs(P_REL))
+    fs.unlinkSync(abs(J_REL))
+    expect(findBotMemoryDir(DEV, KB, EXAMPLE)).toMatchObject({ rel: `workspaces/${EXAMPLE}/bots/${DEV}`, workspace: EXAMPLE })
     fs.rmSync(abs(DIR), { recursive: true, force: true })
     expect(findBotMemoryDir(DEV, KB)).toBeNull()
     expect(findBotMemoryDir(DEV, KB, EXAMPLE)).toMatchObject({ rel: `workspaces/${EXAMPLE}/bots/${DEV}`, workspace: EXAMPLE })
@@ -193,7 +197,7 @@ describe('which bots have memory, and where it lives', () => {
 })
 
 describe('1. loading: every turn carries the profile and the recent journal', () => {
-  it('a real chat turn has the rules and both files, each in its own untrusted frame, before the open loops', async () => {
+  it('a real chat turn has the rules and both files, each in its own untrusted frame, and no old open-loops list', async () => {
     await runTurn({ userId: ADMIN, username: 'Operator', agent: dev(), text: 'morning', env })
     expect(seen.system).toHaveLength(1)
     const system = seen.system[0]
@@ -207,25 +211,23 @@ describe('1. loading: every turn carries the profile and the recent journal', ()
     expect(system).toContain(JOURNAL_LINE_FORMAT)
     expect(system).toMatch(/REPLACE the old line with the new wording and today's date\. Never keep both/)
     expect(system).toMatch(/Write right after it happens, in the SAME turn/)
-    expect(system).toContain(`take it out of ${L_REL} and add one journal line`)
+    expect(system).toContain(`You keep two files in ${DIR}/`)
+    expect(system).not.toContain(L_REL)
+    expect(system).not.toContain('Job time limit per workspace')
     expect(system).toContain('Never write a password, API key or token into any of these files')
     expect(system).toMatch(/re-check the live state \(the card, the pull request\) with your tools/)
     expect(system).toContain(`older entries are moved to ${DIR}/journal-archive/YYYY-MM.md by month`)
     // sizes
     expect(system).toContain(`- Profile size: ${PROFILE.length} of ${PROFILE_MAX_CHARS} characters`)
     expect(system).toContain(`- Journal: 3 recent entries, ${JOURNAL.length} characters. This is the whole of ${J_REL}`)
-    // three frames: profile, journal, open loops — in that order
-    expect(frames(system)).toBe(3)
-    expect(system.split(UNTRUSTED_CLOSE).length - 1).toBe(3)
+    // two frames: profile, then journal
+    expect(frames(system)).toBe(2)
+    expect(system.split(UNTRUSTED_CLOSE).length - 1).toBe(2)
     const iProfile = system.indexOf(`from="${P_REL}"`)
     const iJournal = system.indexOf(`from="${J_REL}"`)
-    const iLoops = system.indexOf('Your open loops (kept by the platform for this bot)')
     expect(iProfile).toBeGreaterThan(0)
     expect(iProfile).toBeLessThan(iJournal)
-    expect(iJournal).toBeLessThan(iLoops)
-    // the open-loops rules no longer keep a Closed section for this bot
-    expect(system).toContain('A closed loop is taken OUT of this file and written as one line in journal.md')
-    expect(system).not.toContain('A closed loop moves to "## Closed"')
+    expect(system).not.toContain('Your open loops (kept by the platform for this bot)')
   })
 
   it('is read fresh on every turn, in every workspace the bot chats in, and names paths write_doc accepts', async () => {
@@ -234,6 +236,20 @@ describe('1. loading: every turn carries the profile and the recent journal', ()
     const ctx = { agent: resolved(dev(), ADMIN), kbRoot: KB, userId: ADMIN, workspace: EXAMPLE, env } as unknown as Parameters<typeof runTool>[0]
     await runTool(ctx, 'write_doc', { path: P_REL, content: `${PROFILE}- 2026-11-19: Decisions come with two to four options and a recommendation.\n` })
     expect(block(dev(), ADMIN, EXAMPLE)).toContain('Decisions come with two to four options')
+  })
+
+  it('write_doc scrubs a memory file before saving it (obj 902182), and leaves other notes as written', async () => {
+    const ctx = { agent: resolved(dev(), ADMIN), kbRoot: KB, userId: ADMIN, workspace: EXAMPLE, env } as unknown as Parameters<typeof runTool>[0]
+    const fakeKey = 'sk-test-' + 'a'.repeat(24)
+    const out = await runTool(ctx, 'write_doc', { path: P_REL, content: `${PROFILE}- 2026-12-04: Billing questions go to user@example.com; the test key was ${fakeKey}.\n` })
+    const saved = fs.readFileSync(path.join(KB, P_REL), 'utf8')
+    expect(saved).not.toContain(fakeKey)
+    expect(saved).not.toContain('user@example.com')
+    expect(saved).toContain('Billing questions go to [REDACTED:EMAIL]@example.com; the test key was [REDACTED:OPENAI_KEY].')
+    expect((out.result as { redacted?: number }).redacted).toBe(2)
+    const noteRel = `workspaces/${EXAMPLE}/notes-902182.md`
+    await runTool(ctx, 'write_doc', { path: noteRel, content: 'ask user@example.com' })
+    expect(fs.readFileSync(path.join(KB, noteRel), 'utf8')).toBe('ask user@example.com')
   })
 
   it('files are data: a forged frame end or an instruction inside one stays inside the frame', () => {
@@ -249,8 +265,6 @@ describe('1. loading: every turn carries the profile and the recent journal', ()
     expect(block(dev(), MEMBER, EXAMPLE)).toBe('')
     setSetting('0')
     expect(block(dev(), ADMIN, OK)).toBe('')
-    // … and with it off the open-loops wording is the old one
-    expect(openLoopsPromptBlock({ agent: resolved(dev(), ADMIN), kbRoot: KB, userId: ADMIN, workspace: OK, username: 'Operator' })).toContain('A closed loop moves to "## Closed"')
     setSetting('sales-bot')
     expect(block(dev(), ADMIN, OK)).toBe('')
     // any chat bot can be switched on; with no files yet it is told where to create them
@@ -419,21 +433,19 @@ describe('3. roll-over: old journal entries move to monthly archive files', () =
 describe('4. the High Agency wake brief', () => {
   const settings = { level: 3 as const, workspace: OK, allow_cards: true, allow_workflows: false }
 
-  it('says what goes where, and that a closed loop leaves the open-loops file for the journal', () => {
+  it('says what goes where (and nothing about the old open-loops list)', () => {
     const section = botMemoryBriefSection(dev(), OK, 'Operator', KB)
     const text = section.join('\n')
     expect(text).toContain('## Your memory files (on EVERY wake)')
     expect(text).toContain(PROFILE_LINE_FORMAT)
     expect(text).toContain(JOURNAL_LINE_FORMAT)
     expect(text).toContain('REPLACE the old line; never keep both')
-    expect(text).toContain('Do not keep a "## Closed" section')
+    expect(text).not.toContain('open-loops')
     expect(text).toContain(`${DIR}/journal-archive/YYYY-MM.md`)
     expect(text).toContain('Never write a password, API key or token')
     expect(text).toContain('re-check the card or the pull request before you act on one')
-    const loops = openLoopsBriefSection(dev(), OK, 'Operator', KB)
-    expect(loops.join('\n')).toContain('take it out of the file and write it as one line in `journal.md`')
-    const brief = buildHighAgencyBrief(dev(), settings, 'Operator', [...loops, ...section])
-    expect(brief.indexOf('## Open loops')).toBeLessThan(brief.indexOf('## Your memory files'))
+    const brief = buildHighAgencyBrief(dev(), settings, 'Operator', section)
+    expect(brief).not.toContain('## Open loops')
     expect(brief.indexOf('## Your memory files')).toBeLessThan(brief.indexOf('**4. File and start the project**'))
   })
 
@@ -443,6 +455,5 @@ describe('4. the High Agency wake brief', () => {
     expect(botMemoryBriefSection(dev(), null, 'Operator', KB)).toEqual([])
     setSetting('0')
     expect(botMemoryBriefSection(dev(), OK, 'Operator', KB)).toEqual([])
-    expect(openLoopsBriefSection(dev(), OK, 'Operator', KB).join('\n')).toContain('move it to "## Closed"')
   })
 })

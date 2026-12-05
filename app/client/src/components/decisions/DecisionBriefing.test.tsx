@@ -238,13 +238,27 @@ describe('bot chat "needs you" post', () => {
     created_at: '2026-11-15 10:00:00',
   } as unknown as ChatMessage)
 
-  it('renders the briefing (not a blind Approve) when the decision has one', async () => {
+  it('is one line pointing to Needs you, not the briefing — decisions are answered there (obj 902315)', async () => {
     handler = r => r.url.endsWith('/decisions/41') ? { body: { decision: decision() } } : { body: {} }
     const { container } = await render(<MemoryRouter><NeedsYouMessage m={post({ decision_id: 41 })} agent={agent} /></MemoryRouter>)
     await wait(0)
-    expect(container.querySelector('[data-testid="decision-briefing"]')).toBeTruthy()
-    expect(text(container)).toContain('Should we send the 40-lead batch today?')
+    expect(container.querySelector('[data-testid="decision-briefing"]')).toBeNull()
+    expect(text(container.querySelector('[data-testid="decision-pointer"]')!)).toContain(
+      'One decision was sent to your Needs you tab: should we send the 40-lead batch today. Open it there to answer.',
+    )
+    expect(container.querySelector('a')!.getAttribute('href')).toBe('/needs-you')
     expect(button(container, 'Approve')).toBeNull()
+    expect(container.querySelectorAll('button')).toHaveLength(0)
+  })
+
+  it('an answered decision says it was answered there, with no link to act on', async () => {
+    handler = r => r.url.endsWith('/decisions/41') ? { body: { decision: decision({ state: 'decided', chosen: 'A' }) } } : { body: {} }
+    const { container } = await render(<MemoryRouter><NeedsYouMessage m={post({ decision_id: 41 })} agent={agent} /></MemoryRouter>)
+    await wait(0)
+    const pointer = container.querySelector('[data-testid="decision-pointer"]')!
+    expect(pointer.getAttribute('data-state')).toBe('decided')
+    expect(text(pointer)).toContain('You answered it there.')
+    expect(container.querySelector('a')).toBeNull()
   })
 
   it('Approve on a finished card explains it was not sent and offers Reopen and send', async () => {
@@ -254,7 +268,8 @@ describe('bot chat "needs you" post', () => {
       }
       return { body: {} }
     }
-    const { container } = await render(<MemoryRouter><NeedsYouMessage m={post({})} agent={agent} /></MemoryRouter>)
+    // A blocker post (not a decision: those point to Needs you since obj 902315) keeps Approve.
+    const { container } = await render(<MemoryRouter><NeedsYouMessage m={post({ reason: 'blocker' })} agent={agent} /></MemoryRouter>)
     await click(button(container, 'Approve'))
     const box = container.querySelector('[data-testid="needs-you-card-done"]')!
     expect(text(box)).toContain('Card #900 is already finished, so this was not sent and nothing changed.')
@@ -262,7 +277,7 @@ describe('bot chat "needs you" post', () => {
     await click(button(box, 'Reopen and send'))
     const tail = requests.slice(-2)
     expect(tail[0]).toMatchObject({ url: '/api/objectives/900/status', method: 'PATCH', body: { status: 'working' } })
-    expect(tail[1]).toMatchObject({ url: '/api/objectives/900/message', method: 'POST', body: { message: 'Approved: go ahead with what you proposed on card #900.' } })
+    expect(tail[1]).toMatchObject({ url: '/api/objectives/900/message', method: 'POST', body: { message: 'Approved: go ahead and unblock card #900 the way you proposed.' } })
     expect(text(container.querySelector('[role="status"]')!)).toBe('Card #900 reopened and your message sent.')
   })
 })

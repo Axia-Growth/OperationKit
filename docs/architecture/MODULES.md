@@ -12,7 +12,7 @@ Snapshot of `origin/main`. `boot` = `startX()` from `app/server/src/index.ts`. `
 4. Express + `trust proxy` + CORS + GitHub raw webhook + JSON
 5. Route mounts (below)
 6. `initWebSocket`
-7. Schedulers: `startPoller`, `startDreamCycleScheduler`, `startRoutineScheduler`, `startCanaryHarnessScheduler`, `startKitchenLoop`, `startBriefingNudgeScheduler`, `startCiFeedbackBridge`, `startDriftGuard`, `startObjectivesSafety`, `startPrHealthWatchdog`, `startHostBootDaemons`
+7. Schedulers: `startPoller`, `startDreamCycleScheduler`, `startRoutineScheduler`, `startCanaryHarnessScheduler`, `startKitchenLoop`, `startCiFeedbackBridge`, `startDriftGuard`, `startObjectivesSafety`, `startPrHealthWatchdog`, `startHostBootDaemons`
 8. `setQueueDrainCallback` → HTTP PATCH localhost internal status
 9. listen `:3002` then `requeueParsedSessions`, `backfillDailyUsage`
 
@@ -120,14 +120,13 @@ Boot also calls `startContactbookSibling` after listen (no-ops unless Telegram e
 | `routine-scheduler.ts` | `startRoutineScheduler` | cron → board objectives |
 | `canary-harness.ts` | `startCanaryHarnessScheduler` | anti-signal canary (flag) |
 | `kitchen-loop.ts` | `startKitchenLoop` | six-phase shadow loop (flag) |
-| `briefing-nudge.ts` | `startBriefingNudgeScheduler` | 07:00 ET Telegram digest |
 | `drift-guard.ts` | `startDriftGuard` | live checkout vs origin/main |
 | `objectives-safety.ts` | `startObjectivesSafety` | snapshot + drop-guard |
 | `host-boot-daemons.ts` | `startHostBootDaemons` | `host-boot.d/run-all.sh` watchdog |
 | `daily-retro.ts` | dream-cycle | DSR three-lens (flag) |
 | `strategy-governance.ts` | no | strategy stage gates |
 | `design-arena.ts` / `design-context.ts` / `arena-lifecycle.ts` | spawn | design variants |
-| `loops.ts` | no | vault loops files |
+| `loops/` | `startLoopSweep` (sweep only) | Loops: bot-owned projects a person signs off (`docs/wiki/Loops.md`). The old vault `loops.ts` and the Assistant nudge were removed in obj 902226 |
 | `granola-content.ts` / `granola-client.ts` | no | Granola content + API |
 | `contacts.ts` | no | vault CRM index |
 | `gmail-triage.ts` | internal route | inbox classify |

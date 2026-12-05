@@ -67,6 +67,10 @@ export const NOTIFICATION_TYPES: readonly NotificationType[] = [
   { key: 'disk-watchdog:warn', defaultOn: false, reason: 'Early warning only. Cleanup runs by itself at 90%, and the low/full alerts stay on.' },
   { key: 'n8n-watchdog:recovered', defaultOn: false, reason: 'A recovery now clears the "n8n is DOWN" item instead of adding a second one.' },
   { key: 'preview-health-watchdog:recovered', defaultOn: false, reason: 'A recovery now clears the "preview tier is DOWN" item instead of adding a second one.' },
+  // Loops (obj 902224, docs/design/LOOPS.md §11). Raised by the loop sweep (services/loops/sweep.ts).
+  { key: 'loops:review', defaultOn: true, reason: 'A loop was marked complete and only a person can close it or send it back. One per loop per review round.' },
+  { key: 'loops:stuck', defaultOn: false, reason: 'Per loop. The Loops feed shows it as Stuck and its owner bot is woken. An install can turn it on.' },
+  { key: 'loops:handoff', defaultOn: false, reason: 'Shown on the loop timeline; the new owner bot is woken. Nothing for a person to do.' },
 ]
 
 const TYPE_BY_KEY = new Map(NOTIFICATION_TYPES.map(t => [t.key, t]))
@@ -102,7 +106,7 @@ export function isNotificationTypeEnabled(key: string): boolean {
 }
 
 /** Mark every unread alert with this dedup_key read. Never throws. */
-function autoResolve(dedupKey: string): void {
+export function autoResolve(dedupKey: string): void {
   try {
     const db = getDb()
     const ids = db.prepare('SELECT id FROM alerts WHERE dedup_key = ? AND acked_at IS NULL').all(dedupKey) as { id: number }[]

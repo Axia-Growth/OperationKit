@@ -79,9 +79,10 @@ echo "creds=$creds $*" >> "$FAKE_REPO/restic.log"
 [ "$creds" = ok ] || { echo "Fatal: wrong credentials" >&2; exit 1; }
 cmd=$1; shift
 # Split the rest into options and positional arguments.
-host=; tags=(); pos=(); target=; latest=0; json=0
+host=; tags=(); pos=(); target=; latest=0; json=0; excludes=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --exclude=*) excludes+=("${1#--exclude=}") ;;
     --host) host=$2; shift ;;
     --tag) tags+=("$2"); shift ;;
     --target) target=$2; shift ;;
@@ -108,7 +109,10 @@ case "$cmd" in
   cat) [ -f "$FAKE_REPO/config" ] ;;
   init) touch "$FAKE_REPO/config" ;;
   backup) n=$(find "$FAKE_REPO" -maxdepth 1 -name 'snap-*.meta' | wc -l); s=$FAKE_REPO/snap-$n
-          for p in "${pos[@]}"; do mkdir -p "$s$p"; cp -a "$p/." "$s$p/"; done
+          for p in "${pos[@]}"; do
+            if [ -d "$p" ]; then mkdir -p "$s$p"; cp -a "$p/." "$s$p/"; else mkdir -p "$s$(dirname "$p")"; cp -a "$p" "$s$p"; fi
+          done
+          for x in "${excludes[@]+"${excludes[@]}"}"; do find "$s" -name "$x" -delete; done
           { printf 'id=f00d%04d%056d\n' "$n" 0; echo "host=$host"; printf 'tags=,'; printf '%s,' "${tags[@]}"; echo; } > "$s.meta" ;;
   forget|check) [ "$cmd" != check ] || [ "${FAKE_RESTIC_CORRUPT:-0}" = 0 ] ;;
   snapshots) list=$(snaps); [ "${#pos[@]}" -eq 0 ] || list=$(grep -Fx "$(by_id "${pos[0]}")" <<<"$list" || true)
@@ -294,6 +298,41 @@ check "restore exits 0" "$rc" 0
 check "home is back as it was that night" "$(cat "$OK/state/home/memory/general.md")" "agent memory"
 check "the replaced home was moved aside, not deleted" "$(cat "$(find "$OK/backups" -maxdepth 1 -name 'pre-restore-*' | sort | tail -1)/home/memory/general.md")" "changed after the backup"
 check "says home was restored" "$(grep -c 'restored database, data, home, secrets' <<<"$out")" 1
+
+echo "== event-log memory goes off-site in its own snapshot, kept MEMORY_BACKUP_KEEP_DAYS (EVENT-LOG-MEMORY.md §12)"
+mkdir -p "$OK/state/data/memory"; echo "synthetic memory file" > "$OK/state/data/memory/alpha.db"
+: > "$WORK/repo/restic.log"
+sleep 1
+out=$(bash "$BK" run --label nightly --config "$CONF" 2>&1) && rc=0 || rc=$?
+printf '%s\n' "$out" | sed 's/^/    /'
+check "exits 0" "$rc" 0
+night=$(find "$OK/backups" -maxdepth 1 -name 'nightly-*' | sort | tail -1)
+mem_snap=$(sed -n 's/^memory_snapshot=//p' "$night/MANIFEST")
+check "MANIFEST names the memory snapshot" "$([ -n "$mem_snap" ] && echo yes)" yes
+check "memory sent alone with its own tag" "$(grep -c -- "backup --quiet --host ok-[a-z0-9-]* --tag operationkit-memory --tag nightly $night/memory.tar.gz\$" "$WORK/repo/restic.log")" 1
+check "memory snapshots are forgotten after 30 days" "$(grep -c -- 'forget --quiet --host ok-[a-z0-9-]* --tag operationkit-memory --group-by host,tags --keep-within 30d' "$WORK/repo/restic.log")" 1
+folder_snap=$(grep -l '^tags=,operationkit,nightly,$' "$WORK/repo"/snap-*.meta | sort -V | tail -1)
+check "the folder snapshot leaves memory out" "$([ -e "${folder_snap%.meta}$night/memory.tar.gz" ] && echo present || echo absent)" absent
+out=$(bash "$BK" fetch --config "$CONF" 2>&1) && rc=0 || rc=$?
+printf '%s\n' "$out" | sed 's/^/    /'
+fetched=$(sed -n 's/.*backup.sh restore \(.*\) --config .*/\1/p' <<<"$out" | tail -1)
+check "fetch exits 0" "$rc" 0
+check "fetch brings memory back from its own snapshot" "$(tar -xzOf "$fetched/memory.tar.gz" ./alpha.db 2>/dev/null)" "synthetic memory file"
+check "the fetched folder verifies against its MANIFEST" "$(cd "$fetched" && grep -E '^[0-9a-f]{64}  ' MANIFEST | sha256sum -c --quiet - >/dev/null 2>&1 && echo ok)" ok
+mm=$(grep -lx "id=$mem_snap" "$WORK/repo"/snap-*.meta); mv "$mm" "$mm.hidden"    # aged out: restic forgot it
+sleep 1   # fetch names its folder to the second
+out=$(bash "$BK" fetch --config "$CONF" 2>&1) && rc=0 || rc=$?
+mv "$mm.hidden" "$mm"
+expired=$(sed -n 's/.*backup.sh restore \(.*\) --config .*/\1/p' <<<"$out" | tail -1)
+check "fetch of a folder whose memory aged out exits 0" "$rc" 0
+check "  and says so" "$(grep -c 'memory: its snapshot has aged out' <<<"$out")" 1
+check "  its MANIFEST says memory=expired" "$(grep -cx 'memory=expired' "$expired/MANIFEST")" 1
+echo "newer memory" > "$OK/state/data/memory/alpha.db"
+sleep 1
+out=$(FAKE_DOCKER_OK=1 bash "$BK" restore "$expired" --config "$CONF" --yes 2>&1) && rc=0 || rc=$?
+printf '%s\n' "$out" | sed 's/^/    /'
+check "restore exits 0" "$rc" 0
+check "the current memory files are kept" "$(cat "$OK/state/data/memory/alpha.db")" "newer memory"
 
 echo "== BACKUP_HOME=offsite: a run that sends nothing off-site still archives home"
 out=$(bash "$BK" run --label manual --config "$CONF" 2>&1) && rc=0 || rc=$?

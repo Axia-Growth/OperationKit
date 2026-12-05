@@ -178,7 +178,7 @@ describe('sidebar: live line, status dot, "Needs you" across bots', () => {
     needs.click()
     await settle()
     expect(location).toBe('/chat/cto?view=work')
-    expect(tab('Work').getAttribute('aria-selected')).toBe('true')
+    expect(tab('Runs').getAttribute('aria-selected')).toBe('true')
   })
 
   it('an older server without /bot-status leaves the rows exactly as before', async () => {
@@ -219,7 +219,7 @@ describe('Work tab', () => {
   it('switching views updates the URL and only the chat view has the composer', async () => {
     await mount('/chat/cto')
     expect(host.querySelector('#agent-chat-input')).not.toBeNull()
-    tab('Work').click()
+    tab('Runs').click()
     await settle()
     expect(location).toBe('/chat/cto?view=work')
     expect(host.querySelector('#agent-chat-input')).toBeNull()
@@ -282,20 +282,20 @@ describe('main chat: needs-you posts and folded High Agency history', () => {
     expect(location).toBe('/chat/cto?view=activity')
   })
 
-  it('a decision post: Approve sends an approval to the card through the existing message route', async () => {
+  it('a decision post is one line pointing to Needs you — no Approve or Reply in the chat (obj 902315)', async () => {
     await mount('/chat/cto')
-    const post = host.querySelector('[data-testid="needs-you-message"][data-reason="decision"]')!
-    expect(post.textContent).toContain('Needs you · Needs a decision')
-    button('Approve', post)!.click()
-    await settle()
-    const sent = calls.find(c => c.method === 'POST' && c.url === '/api/objectives/41/message')!
-    expect(sent.body).toEqual({ message: 'Approved: go ahead with what you proposed on card #41.' })
-    expect(post.textContent).toContain('Approval sent to card #41.')
+    expect(host.querySelector('[data-testid="needs-you-message"][data-reason="decision"]')).toBeNull()
+    const pointer = host.querySelector('[data-testid="decision-pointer"]')!
+    expect(pointer.textContent).toContain('One decision was sent to your Needs you tab')
+    expect(pointer.textContent).toContain('Open it there to answer.')
+    expect(pointer.querySelector('a')!.getAttribute('href')).toBe('/needs-you')
+    expect(button('Approve', pointer as HTMLElement)).toBeUndefined()
+    expect(button('Reply', pointer as HTMLElement)).toBeUndefined()
   })
 
-  it('Reply sends the typed text to the card', async () => {
+  it('Reply on a needs-you post sends the typed text to the card', async () => {
     await mount('/chat/cto')
-    const post = host.querySelector('[data-testid="needs-you-message"][data-reason="decision"]')!
+    const post = host.querySelector('[data-testid="needs-you-message"][data-reason="over_ceiling"]')!
     button('Reply', post)!.click()
     await settle()
     const box = post.querySelector('textarea') as HTMLTextAreaElement
@@ -305,7 +305,7 @@ describe('main chat: needs-you posts and folded High Agency history', () => {
     await settle()
     button('Send reply', post)!.click()
     await settle()
-    const sent = calls.find(c => c.method === 'POST' && c.url === '/api/objectives/41/message')!
+    const sent = calls.find(c => c.method === 'POST' && c.url === '/api/objectives/40/message')!
     expect(sent.body).toEqual({ message: 'Go with vendor B' })
   })
 

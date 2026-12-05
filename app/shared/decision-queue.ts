@@ -32,9 +32,23 @@ export interface DecisionQueueCard {
   bot: string | null
 }
 
+/** The loop a queued decision belongs to (obj 902219) — final values only, for the "Loop L-12" chip. */
+export interface DecisionQueueLoop {
+  id: number
+  title: string
+  /** Stored loop state: open | review | closed | dropped. */
+  state: string
+  workspace: string
+  /** The loop's owner bot (chat slug). */
+  owner_bot: string
+}
+
 export interface DecisionQueueItem {
   decision: DecisionView
-  card: DecisionQueueCard
+  /** The card. Null for a decision on a loop as a whole (then `loop` is set). */
+  card: DecisionQueueCard | null
+  /** The loop the decision (or its card) is in, if any (obj 902219). */
+  loop?: DecisionQueueLoop | null
   urgency: DecisionUrgency
 }
 
@@ -44,7 +58,9 @@ export interface DecisionQueueItem {
  */
 export interface DecidedHistoryItem {
   decision: DecisionView
-  card: DecisionQueueCard
+  /** Null for a loop-only decision (obj 902219); `loop` then leads back to the loop. */
+  card: DecisionQueueCard | null
+  loop?: DecisionQueueLoop | null
 }
 
 export interface DecisionQueueResponse {
@@ -61,6 +77,11 @@ export const STALE_REASONS = {
   missing: 'no longer needed (card deleted)',
   closedByPerson: 'no longer needed (card closed by a person)',
   newerRun: 'no longer needed (a newer run of this job replaced it)',
+  // obj 902219 (docs/design/LOOPS.md §7): a decision on a LOOP as a whole is
+  // withdrawn when the loop is closed or dropped (or no longer exists).
+  loopClosed: 'no longer needed (loop closed)',
+  loopDropped: 'no longer needed (loop dropped)',
+  loopMissing: 'no longer needed (loop deleted)',
 } as const
 export type StaleReason = (typeof STALE_REASONS)[keyof typeof STALE_REASONS]
 

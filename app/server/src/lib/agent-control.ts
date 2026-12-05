@@ -291,6 +291,8 @@ export interface AttentionItem {
   ws?: string
   /** obj 719065: kind needs_secret only — what to relay (fulfill_secret_request). Never a value. */
   secret_requests?: { request_id: string; name: string; reason: string; scope: string }[]
+  /** obj 902336: the card's newest open decision (MCP get_decision / answer_decision). */
+  decision_id?: number
 }
 
 export interface AttentionBrief {
@@ -313,7 +315,7 @@ interface AttentionRow {
   has_pr?: number | null
   create_pr?: number | null
   skip_ai_review?: number | null
-  /** The card has an open (unanswered) decision briefing. */
+  /** The id of the card's newest open (unanswered) decision briefing; null/0 = none. */
   open_decision?: number | null
   /** The open decision's one question (obj 901519), when it has one. */
   open_question?: string | null
@@ -436,7 +438,7 @@ export function buildAttention(
   // An install that predates the decisions table simply has no open decisions.
   const hasDecisions = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'decisions'").get()
   const openDecisionSql = hasDecisions
-    ? "EXISTS (SELECT 1 FROM decisions d WHERE d.objective_id = o.id AND d.state = 'open')"
+    ? "(SELECT d.id FROM decisions d WHERE d.objective_id = o.id AND d.state = 'open' ORDER BY d.id DESC LIMIT 1)"
     : '0'
   const openQuestionSql = hasDecisions
     ? "(SELECT substr(d.question, 1, 300) FROM decisions d WHERE d.objective_id = o.id AND d.state = 'open' ORDER BY d.id DESC LIMIT 1)"
@@ -476,6 +478,7 @@ export function buildAttention(
     }
     if (!opts.workspace) item.ws = row.workspace
     if (c.kind === 'needs_secret') item.secret_requests = secretRequestsOf(row)
+    if (row.open_decision) item.decision_id = Number(row.open_decision)
     classified.push(item)
   }
   classified.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind))

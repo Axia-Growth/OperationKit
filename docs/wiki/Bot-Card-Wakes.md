@@ -69,6 +69,11 @@ PUT is admin browser session only). No row = on.
   Each event id is UNIQUE in `bot_card_wakes`, so a replay never queues twice.
 - **Durable.** A wake is a database row. A restart or hot deploy loses nothing; a wake that came due
   while the server was down runs once. A wake that was mid-turn is reclaimed when its lease ends.
+- **Never lost silently** (obj 902258). A turn that times out (5 minutes) is retried once, and only
+  if it had not yet run a tool that changes something; otherwise it is not run twice. A wake that
+  fails for good posts one plain line in the person's chat with the bot (`card_wake_failed`). A
+  wake the hourly cap stops stays as a `skipped` row and the same need is queued again for when the
+  hour is up (`carryCappedCardWake`).
 - **Lost access.** At run time the route is resolved again. Bot switched off, workspace revoked,
   card deleted, owner changed, person gone: the wake is `skipped` with the reason, and logged.
 - **Untrusted card text.** Title, latest result and decision text reach the model inside the

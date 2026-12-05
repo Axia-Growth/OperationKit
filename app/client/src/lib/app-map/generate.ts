@@ -7,7 +7,7 @@
  * code and not somebody's notes:
  *
  *   App.tsx      every <Route>: pages, nested (tab) routes, redirects
- *   Layout.tsx   NAV_GROUPS (the main menu) and ACCOUNT_MENU (the avatar menu)
+ *   Layout.tsx   NAV_ITEMS (the main menu) and ACCOUNT_MENU (the avatar menu)
  *   each page    walked from the route's component down through the components
  *                it renders: <Tabs> sets, `tab === 'x' && …` branches, admin
  *                guards, section headings (<SettingsSection title>, <h2>, <h3>)
@@ -37,14 +37,20 @@ export const ROUTE_NOTES: Record<string, { click: string[]; title?: string; how:
   '/w/:ws': { click: ['Board'], title: 'Board (one workspace)', how: 'Pick one workspace in the workspace switcher at the top of the Board.' },
   '/o/:id': { click: ['Board'], title: 'Card', how: 'Open a card on the Board (or paste its number into search).' },
   '/archive': { click: ['Board'], title: 'Archive', how: 'On the Board, press Archive to see finished and cancelled cards.' },
-  '/chat/:slug': { click: ['Bots'], title: 'Bots (one bot)', how: 'Pick a bot in the list on the Bots page. Its settings are behind the Settings button of that bot.' },
-  '/knowledge/setup': { click: ['Context'], how: 'On the Context page, press Set up.' },
-  '/needs-you': { click: [], title: 'Needs you', how: 'Press the Needs you badge in the top bar.' },
+  '/chat/:slug': { click: ['Bots'], title: 'Bots (one bot)', how: 'Pick a bot in the list on the Bots page. Its settings are behind the Settings button of that bot. Its page has Chat, Work and Activity tabs, plus Loops (the loops it owns, then "Helping on") while loops are switched on.' },
+  // A menu page: shown in the main menu only while loops are switched on (settings.loops_enabled).
+  '/feed': { click: [], how: 'Every loop you can see: loops that need a decision pinned on top with Review, then the rest by latest work (open, ready to close, closed). More load as you scroll. Filters: owner bot, who asked, Mine. Shown while loops are on.' },
+  '/knowledge/setup': { click: ['Memory'], how: 'On the Memory page, press Set up.' },
+  '/knowledge/calls': { click: ['Memory'], how: 'On the Memory page, press Calls. Intake tokens and calls waiting for a workspace show for admins.' },
+  '/needs-you': { click: [], title: 'Needs you', how: 'Needs you is the first entry in the sidebar (the first bottom tab on a phone). Review on a decision opens it in a pop-up.' },
+  '/preview/components': { click: [], title: 'Components preview', how: 'Type /preview/components in the address bar. Every shared component in light, dark and the Clay brand, with sample words only; no menu entry.' },
+  '/loops/:id': { click: [], title: 'Loop', how: 'Press a loop in the Feed or a "Part of loop L-12" chip on a card, or a "Loop L-12" chip on a decision in Needs you. Shows the goal, the request, the linked cards and the timeline; a loop waiting for sign-off opens on its review (Close loop / Send back).' },
   '/setup': { click: [], title: 'Setup', how: 'First-run checklist. Open /setup directly; admins only.' },
   '/setup/email': { click: [], title: 'Setup (email step)', how: 'The email step of the first-run checklist. Open /setup/email directly; admins only.' },
 }
 
 /** Wrappers around a route's real page component. */
+const typescript = ts
 const ROUTE_WRAPPERS = new Set(['BoardShell', 'Suspense', 'ErrorBoundary'])
 /** Subtrees that are not part of the page itself (they open on a click). */
 const OVERLAY_TAG = /(^|[a-z])(Modal|Dialog|Drawer|Wizard|Popover|Tooltip|MenuContent|Overlay|Palette)$/
@@ -71,7 +77,20 @@ interface Ctx { trail: string[]; admin: boolean; depth: number; stack: string[] 
 interface PageAcc { path: string; title?: string; admin: boolean; tabs: AppMapTab[]; panels: AppMapPanel[]; scopes: { node: ts.Node; panel: AppMapPanel; level: number }[] }
 interface ComponentRef { file: string; name: string; node: ts.Node }
 
+/**
+ * Parsed files kept across runs, keyed by path and reused only while the file's text is
+ * byte-identical. Parsing the client tree is most of a run's cost, and a second run (the
+ * staleness test regenerates after each edit) changes one or two files. Nothing here
+ * mutates a SourceFile, so a reused one gives exactly the map a fresh parse would.
+ */
+const parsed = new Map<string, { text: string; sf: ts.SourceFile }>()
+
 export function generateAppMap(opts: GenerateOptions): AppMap {
+  // A plain local value for the hot walk (types still resolve to the import). Under vitest
+  // every reference to an IMPORT becomes a getter read on the module record, and this walk
+  // reads `ts.isX` millions of times: that alone made a run about 4x slower in the test
+  // runner than in node, and timed the staleness tests out on CI (PR 1005).
+  const ts = typescript
   const src = opts.srcDir
   const cache = new Map<string, ts.SourceFile>()
   const undescribed = new Set<string>()
@@ -79,20 +98,30 @@ export function generateAppMap(opts: GenerateOptions): AppMap {
   function parse(file: string): ts.SourceFile {
     let sf = cache.get(file)
     if (!sf) {
-      sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+      const text = fs.readFileSync(file, 'utf8')
+      const hit = parsed.get(file)
+      sf = hit && hit.text === text ? hit.sf : ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+      if (sf !== hit?.sf) parsed.set(file, { text, sf })
       cache.set(file, sf)
     }
     return sf
   }
   const rel = (file: string) => path.relative(src, file).split(path.sep).join('/')
 
+  // Within one run the file set does not change, so each import is resolved once.
+  const resolved = new Map<string, string | null>()
   function resolveModule(fromFile: string, spec: string): string | null {
     if (!spec.startsWith('.')) return null
     const base = path.resolve(path.dirname(fromFile), spec)
-    for (const c of [`${base}.tsx`, `${base}.ts`, path.join(base, 'index.tsx'), path.join(base, 'index.ts')]) {
-      if (fs.existsSync(c) && fs.statSync(c).isFile()) return c
+    let hit = resolved.get(base)
+    if (hit === undefined) {
+      hit = null
+      for (const c of [`${base}.tsx`, `${base}.ts`, path.join(base, 'index.tsx'), path.join(base, 'index.ts')]) {
+        if (fs.existsSync(c) && fs.statSync(c).isFile()) { hit = c; break }
+      }
+      resolved.set(base, hit)
     }
-    return null
+    return hit
   }
 
   // ── tiny evaluator for route paths: literals, routes.ts constants, templates ──
@@ -266,7 +295,14 @@ export function generateAppMap(opts: GenerateOptions): AppMap {
     if (ts.isCallExpression(init) && init.arguments.length && !/^lazy$/.test(init.expression.getText().replace(/^React\./, ''))) return unwrapFn(init.arguments[0] as ts.Expression)
     return null
   }
+  // The same tag is looked up from every page that renders it: answer each (file, name) once.
+  const components = new Map<string, ComponentRef | null>()
   function findComponent(file: string, name: string, hops = 0): ComponentRef | null {
+    const key = `${file}\0${name}\0${hops}`
+    if (!components.has(key)) components.set(key, lookupComponent(file, name, hops))
+    return components.get(key)!
+  }
+  function lookupComponent(file: string, name: string, hops: number): ComponentRef | null {
     if (hops > 6) return null
     const sf = parse(file)
     for (const st of sf.statements) {
@@ -484,7 +520,7 @@ export function generateAppMap(opts: GenerateOptions): AppMap {
     for (const st of parse(layoutFile).statements) {
       if (!ts.isVariableStatement(st)) continue
       for (const d of st.declarationList.declarations) {
-        if (ts.isIdentifier(d.name) && d.name.text === 'NAV_GROUPS' && d.initializer) collect(d.initializer, 'main')
+        if (ts.isIdentifier(d.name) && d.name.text === 'NAV_ITEMS' && d.initializer) collect(d.initializer, 'main')
         if (ts.isIdentifier(d.name) && d.name.text === 'ACCOUNT_MENU' && d.initializer) collect(d.initializer, 'avatar')
       }
     }

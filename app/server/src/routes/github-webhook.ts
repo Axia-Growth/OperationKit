@@ -83,24 +83,41 @@ function rawBody(req: Request): Buffer {
   return Buffer.from(b ? JSON.stringify(b) : '', 'utf8')
 }
 
-/** Verify x-hub-signature-256 against the raw body. Returns true if valid OR
- * if no secret is configured (dev mode — accepted but insecure). */
-function verifySignature(req: Request, body: Buffer): { ok: boolean; insecure: boolean } {
-  const secret = process.env.GITHUB_WEBHOOK_SECRET
+/** The ONE way to accept an unsigned delivery: a dev/test process that ALSO opts
+ *  in with `GITHUB_WEBHOOK_ALLOW_UNSIGNED=1`. Production never gets it, whatever
+ *  the opt-in says, and a missing secret alone is never enough (obj 902230). */
+export function unsignedWebhooksAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  const nodeEnv = env.NODE_ENV
+  return (nodeEnv === 'test' || nodeEnv === 'development') && env.GITHUB_WEBHOOK_ALLOW_UNSIGNED === '1'
+}
+
+export type SignatureResult =
+  | { ok: true; insecure: boolean }
+  | { ok: false; status: 401 | 503; error: 'invalid signature' | 'webhook secret not configured' }
+
+/** Verify x-hub-signature-256 against the raw body. FAILS CLOSED: with no
+ *  `GITHUB_WEBHOOK_SECRET` (unset or empty) every delivery is refused 503,
+ *  unless `unsignedWebhooksAllowed()` (dev/test opt-in only). A missing or
+ *  wrong signature is a 401. The comparison is timing-safe. */
+export function verifySignature(req: Request, body: Buffer, env: NodeJS.ProcessEnv = process.env): SignatureResult {
+  const secret = env.GITHUB_WEBHOOK_SECRET
   if (!secret) {
-    console.warn('[github-webhook] GITHUB_WEBHOOK_SECRET unset — accepting unverified (dev mode)')
-    return { ok: true, insecure: true }
+    if (unsignedWebhooksAllowed(env)) {
+      console.warn('[github-webhook] GITHUB_WEBHOOK_SECRET unset — accepting unverified (dev/test opt-in GITHUB_WEBHOOK_ALLOW_UNSIGNED=1)')
+      return { ok: true, insecure: true }
+    }
+    console.error('[github-webhook] REJECTED delivery: GITHUB_WEBHOOK_SECRET is not configured — refusing every webhook until it is set')
+    return { ok: false, status: 503, error: 'webhook secret not configured' }
   }
   const header = req.header('x-hub-signature-256') || ''
   const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex')
   const a = Buffer.from(header)
   const b = Buffer.from(expected)
-  if (a.length !== b.length) return { ok: false, insecure: false }
+  if (a.length !== b.length) return { ok: false, status: 401, error: 'invalid signature' }
   try {
-    return { ok: crypto.timingSafeEqual(a, b), insecure: false }
-  } catch {
-    return { ok: false, insecure: false }
-  }
+    if (crypto.timingSafeEqual(a, b)) return { ok: true, insecure: false }
+  } catch { /* fall through to 401 */ }
+  return { ok: false, status: 401, error: 'invalid signature' }
 }
 
 interface GithubPRPayload {
@@ -127,7 +144,7 @@ router.post('/', (req: Request, res: Response) => {
     const body = rawBody(req)
     const sig = verifySignature(req, body)
     if (!sig.ok) {
-      return res.status(401).json({ ok: false, error: 'invalid signature' })
+      return res.status(sig.status).json({ ok: false, error: sig.error })
     }
 
     const event = req.header('x-github-event') || ''

@@ -401,7 +401,7 @@ export function summarizeTree(
 
   let open = new Set<number>()
   try {
-    open = new Set((db.prepare("SELECT DISTINCT objective_id FROM decisions WHERE state = 'open'").pluck().all() as number[]).map(Number))
+    open = new Set((db.prepare("SELECT DISTINCT objective_id FROM decisions WHERE state = 'open' AND objective_id IS NOT NULL").pluck().all() as number[]).map(Number))
   } catch { /* an install that predates the decisions table has no open decisions */ }
   const withDecision = (n: TreeNode): TreeNode => ({ ...n, open_decision: open.has(Number(n.id)) })
 

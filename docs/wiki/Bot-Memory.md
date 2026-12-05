@@ -1,18 +1,17 @@
 # Bot memory: profile and journal
 
-obj 901500. Code: `app/server/src/services/agent-chat/bot-memory.ts`, tests `bot-memory.test.ts`. It sits next to open-loop tracking (`docs/wiki/Open-Loop-Tracking.md`) and uses the same folder.
+obj 901500. Code: `app/server/src/services/agent-chat/bot-memory.ts`, tests `bot-memory.test.ts`. The bot's loops are not here: they live in the database (see [Loops.md](Loops.md)). The old `open-loops.md` list that used to sit in this folder was removed in obj 902226; a file left there is history and is never loaded.
 
 ## What it is
 
-A chat bot with memory switched on keeps three files in `workspaces/<workspace>/bots/<bot-slug>/`. Each has one job.
+A chat bot with memory switched on keeps two files in `workspaces/<workspace>/bots/<bot-slug>/`. Each has one job.
 
 | File | Holds | How it is kept |
 |---|---|---|
 | `profile.md` | Lasting rules and decisions | One dated sentence per line. When a rule changes, the old line is replaced. |
-| `journal.md` | Dated events: merges, deploys, decisions answered, loops closed | Newest first, one line each, with the card number and the sha. |
-| `open-loops.md` | Only what is still open | A loop that closes is taken out and written as a journal line. |
+| `journal.md` | Dated events: merges, deploys, decisions answered | Newest first, one line each, with the card number and the sha. |
 
-The server loads the profile and the journal into the bot's instructions at the start of every chat turn, card wake and bot-to-bot wake, ahead of the open-loops list. The bot does not have to read them, and the owner does not have to repeat a rule.
+The server loads the profile and the journal into the bot's instructions at the start of every chat turn, card wake and bot-to-bot wake. The bot does not have to read them, and the owner does not have to repeat a rule.
 
 ## Line formats
 
@@ -32,7 +31,7 @@ The numbers are `PROFILE_MAX_CHARS`, `PROFILE_WARN_RATIO` and `JOURNAL_LIMITS` i
 
 Older journal entries move to `journal-archive/YYYY-MM.md` in the same folder, one file per month, by the date written on the entry. They are ordinary knowledge-base files, so search and `read_file` still find them.
 
-The server does the move, not the bot. It runs before each prompt load and when a High Agency wake card ends. The archive file is written first and never gets the same entry twice, so an entry cannot be lost if the server stops halfway.
+The server does the move, not the bot. It runs before each prompt load and when a High Agency wake card ends (`bot-memory-hook.ts`). The archive file is written first and never gets the same entry twice, so an entry cannot be lost if the server stops halfway.
 
 The journal file itself is trimmed (instead of loading the last few entries of a file that grows for ever) because a chat bot can only replace a whole file. A bot that sees part of a file and saves it deletes the rest. What the bot is shown is always the whole of `journal.md`.
 
@@ -52,7 +51,7 @@ The High Agency wake brief carries the same rules for a wake.
 
 `settings.bot_memory_bots` is a comma-separated list of chat slugs. No row means Operation Kit Dev only. `0`, `off` or an empty value switches it off for every bot. It is read at point of use, so no restart is needed. There is no database migration and no new route.
 
-When a bot is switched on and has no files yet, its instructions say where to create them: the folder its open-loops list is in, else `workspaces/<chat workspace>/bots/<slug>/`.
+When a bot is switched on and has no files yet, its instructions say where to create them: the first workspace folder that already holds its profile or journal, else `workspaces/<chat workspace>/bots/<slug>/`.
 
 ## Safety
 
@@ -63,4 +62,4 @@ When a bot is switched on and has no files yet, its instructions say where to cr
 ## Limits
 
 - A journal that is over its limit and cannot be trimmed (one very long entry, or a long title block) is loaded cut and marked partial. The bot is told not to write it back.
-- With memory on, the open-loops rules stop using a `## Closed` section. An existing `## Closed` section is moved to the journal by the next wake or the next chat turn that closes a loop.
+- Closed loops are not the journal's job: a loop keeps its own timeline (see [Loops.md](Loops.md)).

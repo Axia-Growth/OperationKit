@@ -232,7 +232,9 @@ describe('provisioning', () => {
     const p = ownerPaths(owner)
     const first = ensureVaultDirs(owner)
     expect(first.length).toBeGreaterThan(0)
-    for (const d of [p.granolaDir, p.hooksDir, p.loopsDir]) expect(fs.existsSync(d)).toBe(true)
+    for (const d of [p.granolaDir, p.hooksDir]) expect(fs.existsSync(d)).toBe(true)
+    // obj 902226: the old loops/ folder is no longer created (loops live in the database)
+    expect(fs.existsSync(path.join(p.wsRoot, 'loops'))).toBe(false)
     expect(fs.existsSync(p.ideasFile)).toBe(true)
     // Second call creates nothing new.
     expect(ensureVaultDirs(owner)).toEqual([])

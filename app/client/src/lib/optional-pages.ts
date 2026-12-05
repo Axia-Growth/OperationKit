@@ -11,3 +11,4 @@ const chatPage = import.meta.glob('../components/agent-chat/AgentChatPage.tsx')
 
 /** True when the bot chat page (served at the unchanged /chat URL) is part of this build. */
 export const HAS_CHAT_PAGE = Object.keys(chatPage).length > 0
+
