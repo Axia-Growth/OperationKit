@@ -36,7 +36,8 @@ import { agentsTabRoute } from '../../lib/routes'
 import type { BotSidebarApi } from './useBotSidebar'
 import type { AgentsResponse, ChatAgentInfo, SidebarBot, SidebarSection } from './types'
 import type { BotStatusEntry, BotStatusResponse } from '@operationkit/shared'
-import { BotLiveLine } from './BotLiveStatus'
+import { BotLiveLine, BotStatusDot } from './BotLiveStatus'
+import { botLoopLabel, type BotLoopCounts } from '../loops/loops-api'
 import { RunningWorkSection } from '../sessions/RunningWorkSection'
 
 /* The Bots sidebar (obj 900798).
@@ -141,10 +142,33 @@ function previewFor(a: ChatAgentInfo, b: SidebarBot): string {
   return `${where}${m.role === 'user' ? 'You: ' : ''}${m.preview || '…'}`
 }
 
+/**
+ * The loop label on a bot row (Operator's comment 2, obj 902315): "3 loops",
+ * "1 needs you" (orange), "All loops closed" or "No loops yet", in place of
+ * the old "Working" line.
+ */
+export function BotLoopChip({ counts, className }: { counts: BotLoopCounts | undefined; className?: string }) {
+  const l = botLoopLabel(counts)
+  return (
+    <span
+      data-testid="bot-loop-label"
+      data-tone={l.tone}
+      className={cn(
+        'inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-pill px-2 text-caption tabular-nums',
+        l.tone === 'needs' ? 'bg-sig-needs-tint font-medium text-sig-needs-text' : 'text-tertiary',
+        className,
+      )}
+    >
+      {l.text}
+    </span>
+  )
+}
+
 function BotRow({
   agent,
   entry,
   live,
+  loops,
   active,
   onPick,
   onMenu,
@@ -153,6 +177,12 @@ function BotRow({
   entry: SidebarBot
   /** obj 900947: what the bot is doing now (dot + live line). Absent = the row reads as before. */
   live?: BotStatusEntry
+  /**
+   * obj 902315: loops are on — the row shows this bot's loop label instead of
+   * the live "Working on …" line (the status dot moves onto the avatar).
+   * `undefined` = loops are off or not known: the live line stays.
+   */
+  loops?: { counts: BotLoopCounts | undefined }
   active: boolean
   onPick: () => void
   onMenu: (anchor: MenuAnchor, trigger: HTMLElement) => void
@@ -181,18 +211,23 @@ function BotRow({
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
           // obj 900865: the picked row lights up in the same frame as the new
           // bot's header (no fade-in); only the row you left, and hover, fade.
-          active ? 'bg-surface-3' : 'transition-colors duration-fast hover:bg-surface-2',
+          active ? 'bg-hover' : 'transition-colors duration-fast hover:bg-hover',
         )}
       >
-        <AgentAvatar agent={agent} />
+        <span className="relative shrink-0">
+          <AgentAvatar agent={agent} />
+          {loops && live && live.state !== 'idle' && (
+            <BotStatusDot state={live.state} className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 ring-2 ring-[var(--bg-sidebar)]" />
+          )}
+        </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-2">
-            <span className={cn('min-w-0 flex-1 truncate text-base text-fg-0', entry.unread ? 'font-semibold' : 'font-medium')}>{agent.name}</span>
+            <span className={cn('min-w-0 flex-1 truncate text-body text-primary', entry.unread ? 'font-semibold' : 'font-medium')}>{agent.name}</span>
             {time && (
               <span
                 className={cn(
                   'shrink-0 text-xs tabular-nums transition-opacity duration-fast group-hover:opacity-0 group-focus-within:opacity-0 [@media(hover:none)]:opacity-0',
-                  entry.unread ? 'text-fg-1' : 'text-fg-3',
+                  entry.unread ? 'text-secondary' : 'text-tertiary',
                 )}
               >
                 {time}
@@ -200,12 +235,13 @@ function BotRow({
             )}
           </span>
           <span className="mt-0.5 flex items-center gap-2">
-            <span className={cn('min-w-0 flex-1 truncate text-sm', entry.unread ? 'text-fg-1' : 'text-fg-2')}>{previewFor(agent, entry)}</span>
+            <span className={cn('min-w-0 flex-1 truncate text-body-sm', entry.unread ? 'text-primary' : 'text-secondary')}>{previewFor(agent, entry)}</span>
             {/* obj 900972: this bot has Full access in a workspace right now. */}
             <FullAccessBadge access={agent.full_access} />
             <PendingBadge entry={entry} />
+            {loops && <BotLoopChip counts={loops.counts} />}
           </span>
-          {live && <BotLiveLine entry={live} className="mt-0.5" />}
+          {live && !loops && <BotLiveLine entry={live} className="mt-0.5" />}
         </span>
       </button>
       <button
@@ -450,6 +486,7 @@ export function BotSidebar({
   liveStatus = null,
   onNeedsYou,
   workspace,
+  loopsByOwner = null,
 }: {
   data: AgentsResponse
   active: string | null
@@ -477,6 +514,12 @@ export function BotSidebar({
   workspace?: string
   /** Open the bot whose card needs the person (the header's "Needs you" link). */
   onNeedsYou?: (slug: string) => void
+  /**
+   * obj 902315: loop counts per bot (the loops summary's `by_owner`). Given =
+   * loops are on and each row shows its loop label; null = the rows keep the
+   * live line.
+   */
+  loopsByOwner?: Record<string, BotLoopCounts> | null
 }) {
   const { state } = sidebar
   const [filter, setFilter] = useState<SidebarFilter>('all')
@@ -698,8 +741,8 @@ export function BotSidebar({
     <div className="flex h-full flex-col">
       <div className="flex items-start gap-1.5 px-4 pb-1 pt-4">
         <div className="min-w-0 flex-1">
-          <h1 className="text-lg font-semibold tracking-tight text-fg-0">Bots</h1>
-          <p className="mt-0.5 text-sm text-fg-2" aria-live="polite">
+          <h1 className="text-heading text-primary">Bots</h1>
+          <p className="mt-0.5 text-body-sm text-secondary" aria-live="polite">
             {waiting > 0 ? (
               <button
                 type="button"
@@ -741,7 +784,7 @@ export function BotSidebar({
       <div role="search" aria-label="Filter bots" className="space-y-2 px-3 pb-2 pt-1">
         <SearchInput
           aria-label="Filter bots by name or message"
-          placeholder="Filter bots"
+          placeholder="Search bots"
           value={query}
           onChange={e => setQuery(e.target.value)}
           onKeyDown={e => {
@@ -750,7 +793,7 @@ export function BotSidebar({
               setQuery('')
             }
           }}
-          className="bg-surface-2"
+          className="bg-field"
         />
         <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none]" aria-label="Show">
           {chips.map(c => {
@@ -859,6 +902,7 @@ export function BotSidebar({
                         agent={a}
                         entry={botState(state, a.slug)}
                         live={liveStatus?.bots[a.slug]}
+                        loops={loopsByOwner ? { counts: loopsByOwner[a.slug] } : undefined}
                         active={a.slug === active}
                         onPick={() => onPick(a.slug)}
                         onMenu={openBotMenu(a)}

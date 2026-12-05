@@ -277,7 +277,8 @@ export type AutoBriefResult =
 
 const inFlight = new Set<number>()
 
-function loadObjective(db: Database.Database, id: number): Objective | null {
+function loadObjective(db: Database.Database, id: number | null): Objective | null {
+  if (id == null) return null
   return (db.prepare('SELECT * FROM objectives WHERE id = ?').get(id) as Objective | undefined) ?? null
 }
 

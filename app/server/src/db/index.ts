@@ -40,6 +40,10 @@ import { initChatTurnJobsSchema } from './schema/chat-turn-jobs.js'
 import { initBotFollowupsSchema } from './schema/bot-followups.js'
 import { initExternalSessionsSchema } from './schema/external-sessions.js'
 import { initSessionCommandAuditSchema } from './schema/session-command-audit.js'
+import { initHomeScreenAppSchema } from './schema/home-screen-app.js'
+import { initMemoryQueryLogSchema } from './schema/memory-query-log.js'
+import { initMemoryPurgeLedgerSchema } from './schema/memory-purge-ledger.js'
+import { initMemoryCallsSchema } from './schema/memory-calls.js'
 import { initOutcomeIntakeSchema } from './schema/outcome-intake.js'
 import { initDevOpsSchema } from './schema/dev-ops.js'
 import { initAgentWebhooksSchema } from './schema/agent-webhooks.js'
@@ -51,15 +55,20 @@ import { initStallWatchdogSchema } from './schema/stall-watchdog.js'
 import { initMcpServersSchema } from './schema/mcp-servers.js'
 import { initQueueAutostartSchema } from './schema/queue-autostart.js'
 import { initFlowSchema, enableFlowsOnce } from './schema/flow.js'
+import { retireLoopCloserRoutineOnce } from './retire-loop-closer.js'
 import { initRoutineRunsSchema } from './schema/routine-runs.js'
 import { initKbEmbeddingsSchema } from './schema/kb-embeddings.js'
 import { initDelegationGrantsSchema } from './schema/delegation-grants.js'
 import { initFullAutoSchema } from './schema/full-auto.js'
 import { initChatDeploysSchema } from './schema/chat-deploys.js'
+import { initMemoryIngestSchema } from './schema/memory-ingest.js'
+import { initMemorySyncSchema } from './schema/memory-sync.js'
 import { initBotAttentionSchema } from './schema/bot-attention.js'
 import { initDecisionSchema } from './schema/decisions.js'
 import { initBoardTriageSchema } from './schema/board-triage.js'
 import { initProductionIntakeSchema } from './schema/production-intake.js'
+import { initLoopsSchema } from './schema/loops.js'
+import { initLoopImportSchema } from './schema/loops-import.js'
 import { installWriteScrubber } from './write-scrubber.js'
 import { redactForStorage } from '../services/secret-redaction.js'
 import { carryLegacyInstallDefaults, dbHadObjectivesTable } from '../lib/install-defaults.js'
@@ -300,6 +309,11 @@ export function initDb(): Database.Database {
     // JSON: [{id, criterion, type:'functional'|'visual'|'data', method:'browser'|'api'|'doc'}]
     // Reviewer generates on iteration 1, locks for iterations 2–3.
     db.exec("ALTER TABLE objectives ADD COLUMN acceptance_criteria TEXT")
+  }
+  if (!colNames.has('acceptance_criteria_relocks')) {
+    // obj 901972: how many times the locked rubric was replaced. A card gets ONE re-lock
+    // (a placeholder or wrong rubric swapped for a real one); after that the lock is final.
+    db.exec("ALTER TABLE objectives ADD COLUMN acceptance_criteria_relocks INTEGER NOT NULL DEFAULT 0")
   }
   if (!colNames.has('ai_review_iteration')) {
     db.exec("ALTER TABLE objectives ADD COLUMN ai_review_iteration INTEGER NOT NULL DEFAULT 0")
@@ -1150,6 +1164,13 @@ export function initDb(): Database.Database {
   initExternalSessionsSchema(db)
   // Commands typed into a session from Running work (obj 901868): one audit row each. Additive only.
   initSessionCommandAuditSchema(db)
+  // Home Screen app passes + pairing codes (obj 902333). Additive tables only.
+  initHomeScreenAppSchema(db)
+  // Memory search / SQL query log (obj 902183): who asked which workspace's log, never the text. Additive only.
+  initMemoryQueryLogSchema(db)
+  initMemoryPurgeLedgerSchema(db)
+  // obj 902184: call intake tokens (mci_) + the unsorted-call queue. Additive tables only.
+  initMemoryCallsSchema(db)
   // Outcome-first intake (obj 901764): proposed breakdowns + standing outcome rules. Additive only.
   initOutcomeIntakeSchema(db)
   // Operation Kit Dev operator tools (obj 901424): switch, audit, pending merges, deploys.
@@ -1179,10 +1200,14 @@ export function initDb(): Database.Database {
   // Marker-guarded: a later manual flows_enabled=0 survives every restart.
   if (enableFlowsOnce(db)) console.log('[flows] settings.flows_enabled switched on (one-time, obj 900675)')
   // obj 900803: the old author-specific defaults (CORS origin, preview domain,
-  // harness repo, Assistant nudge ON) are now blank on a fresh install. An install
+  // harness repo, owner name) are now blank on a fresh install. An install
   // that existed before keeps them, written ONCE as settings rows here.
   const carried = carryLegacyInstallDefaults(db, preExistingInstall)
   if (carried.length) console.log(`[install-defaults] kept previous defaults as settings (one-time, obj 900803): ${carried.join(', ')}`)
+  // obj 902226: the old vault loop-closer routine runs a script that is now deleted.
+  // Disable (never delete) its row once, with a pause reason that points at docs/design/LOOPS.md.
+  const retired = retireLoopCloserRoutineOnce(db)
+  if (retired.length) console.log(`[loops] disabled the old loop-closer routine (one-time, obj 902226): #${retired.join(', #')}`)
   // Per-run routine history (obj 900676): one row per routine fire. Additive table only.
   initRoutineRunsSchema(db)
   // Knowledge-base semantic index (obj 900816): chunk + doc + job tables. The
@@ -1204,6 +1229,15 @@ export function initDb(): Database.Database {
   initDecisionSchema(db)
   // Production issue intake (obj 901771): webhook sources + received signals. Additive tables only.
   initProductionIntakeSchema(db)
+  // Event-log ingest (obj 902181): cursors, the not-stored log and setting_changes. Additive tables only.
+  initMemoryIngestSchema(db)
+  // Nightly pointer pass over the event log (obj 902188): per-bot sync cursors + run log. Additive tables only.
+  initMemorySyncSchema(db)
+  // Loops (obj 902217, docs/design/LOOPS.md §3): loops, loop_cards, loop_bots and the
+  // append-only loop_events. Additive tables only; seeds loops_enabled='0'.
+  initLoopsSchema(db)
+  // Loop import (obj 902225, LOOPS.md §12.2): one row per dry-run proposal Operator decides on. Additive.
+  initLoopImportSchema(db)
   // ── Secret scrubbing on persistence (obj 715532) ──────────────────────────
   // Installed LAST so migrations above run unwrapped. From here on, writes to
   // activity_log / objectives / session_events / … have known secret values and

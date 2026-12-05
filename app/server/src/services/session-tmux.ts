@@ -2,9 +2,11 @@
  * tmux spawn wrapper — extracted from session-manager.ts (behavior frozen).
  * Does not own the live-session table; that lives in session-registry.ts.
  */
-import { BROKER_BIN_DIRNAME, connectorBrokerSessionEnv, ensureConnectorBrokerShims } from './connector-broker-shims.js'
+import { BROKER_BIN_DIRNAME, connectorBrokerSessionEnv, ensureConnectorBrokerShims, ghGuardSessionEnv } from './connector-broker-shims.js'
 import { CONNECTOR_CREDENTIAL_ENV, GOOGLE_BROKER_ENV, MCP_TOKEN_ENV_PREFIX, stripConnectorCredentials } from '../lib/connector-credential-env.js'
 import { withheldUnsetLine } from './bot-session-scope.js'
+import { reviewerUnsetLines, stripReviewerServiceSecrets } from '../lib/reviewer-session-env.js'
+import { secretStoreKeyNames } from './secrets-store.js'
 import { execFileSync, execSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
@@ -408,8 +410,16 @@ export function spawnInTmux(opts: {
   cardBrowser?: boolean               // obj 901029/901075: a WORKER spawn — try to give it the locked-down browser (every card; no per-card switch)
   /** obj 901075 (internal): the browser jail could not be started; this is the retry on the stock image. */
   browserFallbackReason?: string
+  /** obj 901974: an AI reviewer — no service secret or store connection string in its env, inherited or passed. */
+  reviewerEnv?: boolean
 }): string {
-  const { sessionId, homeDir, workdir, prompt, jsonlPath, logPath, env, effort, model, resumeSessionId, settingsPath, worktreeRoot, gitCommonDir, objectiveId, seatEnv, seatMount, cardBrowser, browserFallbackReason } = opts
+  const { reviewerEnv } = opts
+  const { sessionId, homeDir, workdir, prompt, jsonlPath, logPath, env: rawEnv, effort, model, resumeSessionId, settingsPath, worktreeRoot, gitCommonDir, objectiveId, seatEnv, seatMount, cardBrowser, browserFallbackReason } = opts
+  // obj 901974: a reviewer's caller env is stripped again here (second wall
+  // after buildSpawnEnv), BEFORE the seat sign-in, browser and broker env are
+  // added — those are what the reviewer runs on and stay.
+  const env: Record<string, string> = reviewerEnv ? { ...rawEnv } : rawEnv
+  if (reviewerEnv) stripReviewerServiceSecrets(env, secretStoreKeyNames())
   let { mcpConfigPath } = opts
   // SESSION_ISOLATION=docker → sibling-container jail. Unset/`tmux` (Operator's live
   // droplet default) keeps every line below byte-identical to the pre-flag path.
@@ -574,6 +584,18 @@ export function spawnInTmux(opts: {
     } catch (err) {
       console.warn(`[session-manager] GitHub broker helper not installed for ${sessionId}:`, (err as Error).message)
     }
+  } else {
+    // obj 901971: the gh shim's admin-merge guard covers an unbrokered session
+    // too (an install's own bot login can be a repo admin as well).
+    const binHost = path.join(scriptDirHost, BROKER_BIN_DIRNAME)
+    const binGuest = useJail ? `${scriptDirGuest}/${BROKER_BIN_DIRNAME}` : binHost
+    try {
+      ensureConnectorBrokerShims(binHost)
+      fs.chmodSync(binHost, 0o755)
+      Object.assign(fullEnv, ghGuardSessionEnv(fullEnv, binGuest))
+    } catch (err) {
+      console.warn(`[session-manager] gh admin-merge guard not installed for ${sessionId}:`, (err as Error).message)
+    }
   }
   const engine = getModelEngine(model)
   // obj 901948: agy runs on the seat's Google subscription sign-in only — no
@@ -696,6 +718,11 @@ export function spawnInTmux(opts: {
   const unsetSigning = env.CC_STRIP_SIGNING_SECRETS === '1' ? '\nunset JWT_SECRET CC_JWT_SECRET' : ''
   // obj 901330: a scoped bot must not inherit withheld store keys from the tmux server env.
   const unsetWithheld = withheldUnsetLine(fullEnv)
+  // obj 901974: tmux mode inherits the tmux server env (every store key the
+  // server hydrated at boot). A reviewer wrapper drops all of them, and every
+  // inherited secret- or connection-string-shaped name, before its own exports.
+  // Jail mode needs none of this: the jail env is exactly the --env-file.
+  const unsetReviewer = reviewerEnv && !useJail ? `\n${reviewerUnsetLines(secretStoreKeyNames())}` : ''
   fs.writeFileSync(scriptFile, `#!/bin/bash
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY XAI_API_KEY GROK_CODE_XAI_API_KEY${unsetSigning}${unsetWithheld}
 unset CARD_BROWSER_CF_ACCESS_CLIENT_ID CARD_BROWSER_CF_ACCESS_CLIENT_SECRET
@@ -707,7 +734,7 @@ for __cc_v in $(compgen -e); do case "$__cc_v" in ${MCP_TOKEN_ENV_PREFIX}*) unse
 # D2 (obj 900540): the secrets-store KEK is the server's alone. A tmux server
 # started from a container env that still carries the legacy SECRETS_MASTER_KEY
 # must not hand it to a session.
-unset SECRETS_MASTER_KEY SECRETS_KEK_FILE SECRETS_KEK_PROVIDER
+unset SECRETS_MASTER_KEY SECRETS_KEK_FILE SECRETS_KEK_PROVIDER${unsetReviewer}
 # Run session work at lower CPU priority so heavy concurrent sessions don't
 # starve the control plane — the Node web server + state-poller stay at nice 0
 # and the UI keeps responding. Self-renice (raising OWN niceness) needs no

@@ -114,7 +114,8 @@ async function mount(path: string) {
   )
   await until(() => !!host.querySelector('[data-testid="chat-page"]') && (host.textContent ?? '').includes('Answer 29'))
   // The decision briefing (with its sr-only Pro/Con labels) is what used to escape.
-  await until(() => (host.textContent ?? '').includes('Send the batch today?'))
+  // Since obj 902315 it is not in the chat: one line points to Needs you instead.
+  await until(() => (host.textContent ?? '').includes('One decision was sent to your Needs you tab: send the batch today.'))
 }
 
 const cls = (el: Element) => (typeof el.className === 'string' ? el.className : el.getAttribute('class') ?? '')
@@ -141,9 +142,10 @@ describe('Bots page fills the viewport; the window never scrolls (obj 901252)', 
     await mount('/chat/alpha')
     const page = host.querySelector('[data-testid="chat-page"]')!
     const absolutes = Array.from(page.querySelectorAll('*')).filter(el => has(el, ABSOLUTE) || has(el, AFTER_ABSOLUTE))
-    // The fixture really has the shapes that broke: sr-only labels inside the message list.
-    const list = page.querySelector('[data-testid="chat-message-list"]')!
-    expect(absolutes.filter(el => list.contains(el) && has(el, /(^|\s)sr-only(\s|$)/)).length).toBeGreaterThan(0)
+    // The shape that broke was a decision briefing's sr-only labels inside the message
+    // list. Since obj 902315 the briefing is not in the chat (one pointer line instead),
+    // so the check covers every absolute and sr-only element left on the page.
+    expect(absolutes.filter(el => has(el, /(^|\s)sr-only(\s|$)/)).length).toBeGreaterThan(0)
 
     const offenders: string[] = []
     for (const el of absolutes) {

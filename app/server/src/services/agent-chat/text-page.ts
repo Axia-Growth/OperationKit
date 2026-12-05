@@ -3,7 +3,8 @@
  *
  * `read_file` used to return the first 20,000 characters and `truncated: true`,
  * with no way to get the rest. A bot whose own file had grown past that (Dev's
- * open-loops list, 20,046 characters) then refused to rewrite it, correctly,
+ * old open-loops list, 20,046 characters; that list was removed in obj 902226)
+ * then refused to rewrite it, correctly,
  * because all it had was a partial copy. A page says where it starts, where the
  * next one starts, and how long the whole text is, so the bot can read to the
  * end before it writes.

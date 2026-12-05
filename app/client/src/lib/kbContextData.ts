@@ -9,6 +9,7 @@ import { api } from './api'
 import { readKbCache, writeKbCache } from './kbCache'
 import { prefetchKb, type KbResourceSpec } from './kbResource'
 import type { WorkspaceGraphResponse } from './kbWiki'
+import type { MemoryAccessResponse } from '../../../shared/memory-access'
 import { wikiApi, wsQuery } from '../components/kb-wiki/wikiApi'
 
 export interface KbTreeNode {
@@ -45,8 +46,41 @@ export const KB_IMPORT_ENABLED: KbResourceSpec<boolean> = {
       .then((b: { pack_enabled?: unknown }) => b.pack_enabled === true),
 }
 
-export function kbGraphSpec(workspace: string): KbResourceSpec<WorkspaceGraphResponse> {
-  return { key: `graph:${workspace}`, load: () => wikiApi<WorkspaceGraphResponse>(`/graph?${wsQuery(workspace)}`) }
+/**
+ * One workspace's graph. `limit` (obj 902314) asks for only the N best-connected
+ * pages, so Memory never loads a whole big knowledge base at once; without it
+ * the server's own cap applies (the old key, so existing caches still hit).
+ */
+export function kbGraphSpec(workspace: string, limit?: number): KbResourceSpec<WorkspaceGraphResponse> {
+  const lim = limit && limit > 0 ? Math.floor(limit) : 0
+  return {
+    key: lim ? `graph:${workspace}:${lim}` : `graph:${workspace}`,
+    load: () => wikiApi<WorkspaceGraphResponse>(`/graph?${wsQuery(workspace)}${lim ? `&limit=${lim}` : ''}`),
+  }
+}
+
+/** Pages Memory's graph draws first, and how many more each "Show more" adds (obj 902314). */
+export const MEMORY_GRAPH_STEP = 400
+
+/** Who can see what in one workspace's knowledge folder (GET /api/kb-wiki/graph/access, obj 902314). */
+export function kbAccessSpec(workspace: string): KbResourceSpec<MemoryAccessResponse> {
+  return { key: `access:${workspace}`, load: () => wikiApi<MemoryAccessResponse>(`/graph/access?${wsQuery(workspace)}`) }
+}
+
+/** One page of a workspace's notes, newest first (GET /api/kb-wiki/notes, obj 902314). */
+export interface MemoryNotesPage {
+  root?: string
+  notes: Array<{ rel: string; title: string; kind: string; summary: string; updated: string | null }>
+  total: number
+  offset: number
+  limit: number
+}
+export function loadMemoryNotes(workspace: string, opts: { q?: string; offset?: number; limit?: number } = {}): Promise<MemoryNotesPage> {
+  const qs = new URLSearchParams({ workspace })
+  if (opts.q?.trim()) qs.set('q', opts.q.trim())
+  if (opts.offset) qs.set('offset', String(opts.offset))
+  qs.set('limit', String(opts.limit ?? 50))
+  return wikiApi<MemoryNotesPage>(`/notes?${qs.toString()}`)
 }
 
 // ── The graph's last workspace and layout ────────────────────────────────────
@@ -100,5 +134,5 @@ export function prefetchContext(): void {
   void prefetchKb(KB_TREE)
   void prefetchKb(KB_IMPORT_ENABLED)
   const ws = lastGraphWorkspace()
-  if (ws) void prefetchKb(kbGraphSpec(ws))
+  if (ws) void prefetchKb(kbGraphSpec(ws, MEMORY_GRAPH_STEP))
 }

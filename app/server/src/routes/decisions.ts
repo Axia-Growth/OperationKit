@@ -1,10 +1,13 @@
 /**
  * Decision briefings (obj 901059) — mounted at /api/decisions.
  *
- *   POST /api/decisions                      raise {objective_id, context, question, options, recommended, recommended_why, agent_slug?}
+ *   POST /api/decisions                      raise {objective_id, loop_id?, context, question, options, recommended, recommended_why, agent_slug?}
  *                                            (the card's own worker via CC_SESSION_TOKEN, or a caller who may see the card —
  *                                             a bot's agent key included). No question or < 2 options → 400 with `errors`.
+ *                                            obj 902219: with `loop_id` and no `objective_id` the decision is about the LOOP
+ *                                            as a whole (docs/design/LOOPS.md §7). A card in a loop gets `loop_id` filled in.
  *   GET  /api/decisions?objective_id=N       the card's decisions, newest first (worker token or card access)
+ *   GET  /api/decisions?loop_id=N            the loop's decisions (loop-only and on its cards), newest first
  *   GET  /api/decisions/log                  the learning log (?workspace= &objective_id= &since= &limit=)
  *   GET  /api/decisions/feedback?workspace=  recent questions the person had to ask (fed back into briefings)
  *   GET  /api/decisions/queue                the "Needs you" stack: every open decision the person may answer,
@@ -17,16 +20,29 @@
  *                                            'own' = the person's own words instead of an option (obj 901139);
  *                                            needs `answer` (or `note`) and is delivered, logged and cleared like any choice.
  *
- * Questions and decisions come ONLY from a person signed in to the web UI (the
- * httpOnly cookie) who owns the card or is an admin — never an agent key, a
+ * Questions and decisions come from a person signed in to the web UI (the
+ * httpOnly cookie) who owns the card or is an admin — for a loop-only decision,
+ * the person who asked for the loop or an admin of its workspace — never a
  * Bearer JWT or a session token, so a bot cannot answer its own decision. The
- * choice is delivered to the card under that person's server-stamped sender.
+ * choice is delivered to the card (a loop-only choice to the loop's owner bot)
+ * under that person's server-stamped sender.
+ *
+ * The one exception (obj 902336): a NAMED agent key holding `board:decide` may
+ * relay the person's answer through `decideAsKey` (checks in
+ * services/decision-key-answer.ts), recorded as `<username> via key <label>`.
+ * A key may also READ `/queue` and `/:id` (board:read, MCP list_decisions /
+ * get_decision). The Q&A thread, raising from a key, the badge count and the
+ * history stay off the key surface.
  */
 import { Router, type NextFunction, type Response } from 'express'
 import type { Objective } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
 import { requireAuth, type AuthRequest } from '../middleware/auth.js'
 import { requireOwnership, mapObjective, userOwnsObjective } from './objectives-helpers.js'
+import { userHasWorkspace } from '../middleware/workspace.js'
+import { cardOwnerBot } from '../services/bots/card-owner.js'
+import { mayPersonCloseLoop } from '../services/loops/lifecycle.js'
+import { loopsEnabled, type LoopActor } from '../services/loops/core.js'
 import { logActivity } from './feed.js'
 import { authenticatedViaCookie, senderFromRequest } from '../lib/message-provenance.js'
 import { sessionTokenFromHeaders, verifySessionToken } from '../lib/session-trust.js'
@@ -35,6 +51,7 @@ import {
   decisionLog,
   getDecision,
   listDecisionsForCard,
+  listDecisionsForLoop,
   raiseDecision,
   recentOwnerQuestions,
   recordChoice,
@@ -42,11 +59,12 @@ import {
   writeDecisionLogToKb,
 } from '../services/decisions.js'
 import { OWN_ANSWER_CHOICE } from '@operationkit/shared'
-import { decisionQueueCount, listDecidedHistory, listDecisionQueue, staleReasonForCard, sweepStaleDecisions, withReopenFlag, deliveryConsumed } from '../services/decision-queue.js'
+import { decisionQueueCount, listDecidedHistory, listDecisionQueue, staleReasonForCard, staleReasonForDecision, sweepStaleDecisions, withReopenFlag, deliveryConsumed } from '../services/decision-queue.js'
 import { listAgents as listChatAgents } from '../services/agent-chat/engine.js'
 import { askAndAnswer } from '../services/decision-answerer.js'
 import { applyDecision, type ApplyDeps } from '../services/decision-apply.js'
-import { consumeDelivery, deliverDecisionToBot, deliverDecisionToChat } from '../services/decision-delivery.js'
+import { consumeDelivery, deliverDecisionToBot, deliverDecisionToChat, deliverDecisionToLoop } from '../services/decision-delivery.js'
+import { enqueueLoopWake } from '../services/agent-chat/loop-wakes.js'
 import { notifyBotMessage } from '../services/agent-chat/sidebar-live.js'
 import { getSessionState } from '../services/session-control.js'
 import { resolveFollowUpSessionId } from '../services/objective-sessions.js'
@@ -57,6 +75,8 @@ import { logObjectiveAudit } from '../services/objective-audit.js'
 import { broadcast } from '../ws/index.js'
 import { workspaceKbRoot } from '../services/doc-ingest/kb-paths.js'
 import { noteKbChanged } from '../services/kb-semantic/service.js'
+import { maybeApplyLoopImport } from '../services/loops/import.js'
+import { keyAnswerTimelineLine, planKeyAnswer } from '../services/decision-key-answer.js'
 
 const router = Router()
 
@@ -95,12 +115,74 @@ function cardAccessError(req: DecisionRequest, objective: Objective): { status: 
 }
 
 /** Questions and choices: a person in the web UI who owns the card, or an admin. */
-function personError(req: DecisionRequest, objective: Objective | undefined): string | null {
+function personError(req: DecisionRequest, objective: Objective | undefined, loop?: LoopRowLite | null): string | null {
+  if (!objective && loop) {
+    // obj 902219: a decision on a loop as a whole is answered by the people who
+    // may close that loop — an admin of its workspace or the person who asked.
+    const deniedLoop = 'Only the person who asked for this loop or an admin of its workspace, signed in to the web UI, can answer a decision on it'
+    if (req.sessionObjectiveId !== undefined || req.agentKey || !req.user || !authenticatedViaCookie(req)) return deniedLoop
+    return mayPersonCloseLoop(getDb(), loop, req.user.id) ? null : deniedLoop
+  }
   const denied = 'Only the card owner or an admin, signed in to the web UI, can answer a decision'
   if (req.sessionObjectiveId !== undefined || req.agentKey || !req.user || !authenticatedViaCookie(req)) return denied
   if (req.user.role === 'admin') return null
   if (!objective) return denied
   return requireOwnership(req, objective) ? denied : null
+}
+
+// ── loops (obj 902219, docs/design/LOOPS.md §7, §10) ───────────────────────
+
+interface LoopRowLite {
+  id: number
+  workspace: string
+  state: string
+  owner_bot: string
+  title: string
+  requested_by_user_id: number | null
+}
+
+function loadLoop(id: number): LoopRowLite | undefined {
+  if (!Number.isInteger(id) || id <= 0) return undefined
+  try {
+    return getDb().prepare('SELECT id, workspace, state, owner_bot, title, requested_by_user_id FROM loops WHERE id = ?').get(id) as LoopRowLite | undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * May this caller see (and raise on) this loop? A loop outside the caller's
+ * view is answered as NOT FOUND, never 403, so its existence does not leak.
+ *   - a card's worker token: its card is in the loop, or its card's owner bot
+ *     owns the loop in the same workspace (a High Agency wake on its own loop);
+ *   - a person or an agent key: an install admin, or a member of the loop's
+ *     workspace; a key with a workspace list must also list it.
+ */
+function loopVisible(req: DecisionRequest, loop: LoopRowLite): boolean {
+  const db = getDb()
+  if (req.sessionObjectiveId !== undefined) {
+    const card = loadObjective(req.sessionObjectiveId)
+    if (!card || card.workspace !== loop.workspace) return false
+    const linked = db.prepare('SELECT 1 FROM loop_cards WHERE objective_id = ? AND loop_id = ?').get(card.id, loop.id)
+    if (linked) return true
+    try {
+      return !!cardOwnerBot(card, db)?.slugs.some(s => s.toLowerCase() === loop.owner_bot.toLowerCase())
+    } catch {
+      return false
+    }
+  }
+  if (!req.user) return false
+  if (req.agentKey?.workspaces && !req.agentKey.workspaces.includes(loop.workspace)) return false
+  if (req.user.role === 'admin') return true
+  return userHasWorkspace(req.user.id, loop.workspace)
+}
+
+const RAISE_STATUS: Record<string, number> = { no_target: 400, loop_not_found: 404, loop_not_active: 409, card_not_in_loop: 409, loop_workspace: 409 }
+
+function raiseActorFor(req: DecisionRequest, agentSlug: string | null): LoopActor | null {
+  if (req.sessionObjectiveId !== undefined) return agentSlug ? { type: 'bot', slug: agentSlug } : { type: 'system', job: 'worker' }
+  if (!req.user) return null
+  return { type: 'person', userId: req.user.id, keyId: req.agentKey?.id ?? null, keyLabel: req.agentKey?.label ?? null }
 }
 
 function fail(res: Response, err: unknown): void {
@@ -121,6 +203,20 @@ function refreshKbLog(workspace: string): void {
 // POST /api/decisions — raise a decision with a briefing.
 router.post('/', workerOrAuth, (req: DecisionRequest, res) => {
   const b = (req.body ?? {}) as Record<string, unknown>
+  const loopIdRaw = b.loop_id == null || b.loop_id === '' ? null : Number(b.loop_id)
+  if (loopIdRaw != null && !(Number.isInteger(loopIdRaw) && loopIdRaw > 0)) {
+    res.status(400).json({ error: 'loop_id must be a positive integer' })
+    return
+  }
+  if (loopIdRaw != null && !loopsEnabled(getDb())) {
+    res.status(403).json({ error: 'Loops are switched off on this install; raise the decision on a card instead.', code: 'loops_disabled' })
+    return
+  }
+  // obj 902219: loop_id with no objective_id = a decision on the loop as a whole.
+  if (loopIdRaw != null && (b.objective_id == null || b.objective_id === '')) {
+    raiseOnLoop(req, res, b, loopIdRaw)
+    return
+  }
   const objectiveId = Number(b.objective_id ?? req.sessionObjectiveId)
   const objective = Number.isInteger(objectiveId) ? loadObjective(objectiveId) : undefined
   if (!objective) {
@@ -139,11 +235,17 @@ router.post('/', workerOrAuth, (req: DecisionRequest, res) => {
     : (objective.owner_bot ?? null)
   const out = raiseDecision(db, {
     objective_id: objective.id,
+    loop_id: loopIdRaw,
     workspace: objective.workspace ?? '',
     source,
     agent_slug: agentSlug,
+    actor: raiseActorFor(req, agentSlug),
     briefing: (b.briefing && typeof b.briefing === 'object' ? b.briefing : b) as Record<string, unknown>,
   })
+  if (!out.ok && out.code) {
+    res.status(RAISE_STATUS[out.code] ?? 400).json({ error: out.errors.join('; '), code: out.code, errors: out.errors })
+    return
+  }
   if (!out.ok) {
     res.status(400).json({
       error: 'A decision needs a briefing: one question, 2-4 options with pros, cons and what happens next, and your recommendation.',
@@ -158,15 +260,67 @@ router.post('/', workerOrAuth, (req: DecisionRequest, res) => {
     event_type: 'decision',
     title: `Decision needed: ${out.decision.briefing.question}`.slice(0, 200),
     detail: out.decision.briefing.options.map(o => `${o.key}) ${o.label}`).join('; '),
-    metadata: { kind: 'decision_raised', decision_id: out.decision.id, source, flags: out.decision.flags },
+    metadata: { kind: 'decision_raised', decision_id: out.decision.id, source, flags: out.decision.flags, ...(out.decision.loop_id != null ? { loop_id: out.decision.loop_id } : {}) },
   })
   broadcast({ type: 'objective_updated', payload: mapObjective(loadObjective(objective.id) as Objective) })
   refreshKbLog(objective.workspace ?? '')
   res.status(201).json({ decision: out.decision, superseded: out.superseded, ...(out.decision.flags.includes('long') ? { warning: 'The briefing is long; aim for under about 200 words.' } : {}) })
 })
 
+/** POST /api/decisions with loop_id and no card (obj 902219). */
+function raiseOnLoop(req: DecisionRequest, res: Response, b: Record<string, unknown>, loopId: number): void {
+  const loop = loadLoop(loopId)
+  if (!loop || !loopVisible(req, loop)) {
+    res.status(404).json({ error: 'Loop not found', code: 'loop_not_found' })
+    return
+  }
+  const db = getDb()
+  const source = req.sessionObjectiveId !== undefined ? 'worker' : req.agentKey ? 'bot' : 'owner'
+  const agentSlug = typeof b.agent_slug === 'string' && b.agent_slug.trim() ? b.agent_slug.trim().slice(0, 80) : loop.owner_bot
+  const out = raiseDecision(db, {
+    loop_id: loop.id,
+    workspace: loop.workspace,
+    source,
+    agent_slug: agentSlug,
+    actor: raiseActorFor(req, agentSlug),
+    briefing: (b.briefing && typeof b.briefing === 'object' ? b.briefing : b) as Record<string, unknown>,
+  })
+  if (!out.ok) {
+    if (out.code) {
+      res.status(RAISE_STATUS[out.code] ?? 400).json({ error: out.errors.join('; '), code: out.code, errors: out.errors })
+      return
+    }
+    res.status(400).json({
+      error: 'A decision needs a briefing: one question, 2-4 options with pros, cons and what happens next, and your recommendation.',
+      errors: out.errors,
+    })
+    return
+  }
+  logActivity({
+    project: 'operationkit',
+    workspace: loop.workspace,
+    objective_id: null,
+    event_type: 'decision',
+    title: `Decision needed on loop L-${loop.id}: ${out.decision.briefing.question}`.slice(0, 200),
+    detail: out.decision.briefing.options.map(o => `${o.key}) ${o.label}`).join('; '),
+    metadata: { kind: 'decision_raised', decision_id: out.decision.id, loop_id: loop.id, source, flags: out.decision.flags },
+  })
+  refreshKbLog(loop.workspace)
+  res.status(201).json({ decision: out.decision, superseded: out.superseded, ...(out.decision.flags.includes('long') ? { warning: 'The briefing is long; aim for under about 200 words.' } : {}) })
+}
+
 // GET /api/decisions?objective_id=N
 router.get('/', workerOrAuth, (req: DecisionRequest, res) => {
+  if (req.query.loop_id != null && req.query.objective_id == null) {
+    const loop = loadLoop(Number(req.query.loop_id))
+    if (!loop || !loopVisible(req, loop)) {
+      res.status(404).json({ error: 'Loop not found', code: 'loop_not_found' })
+      return
+    }
+    const db = getDb()
+    res.json({ loop_id: loop.id, decisions: listDecisionsForLoop(db, loop.id).map(d => withReopenFlag(db, d)) })
+    return
+  }
   const id = Number(req.query.objective_id)
   const objective = Number.isInteger(id) ? loadObjective(id) : undefined
   if (!objective) {
@@ -187,13 +341,30 @@ router.get('/log', requireAuth, (req: AuthRequest, res) => {
   const q = req.query
   const workspace = typeof q.workspace === 'string' && q.workspace ? q.workspace : null
   const objectiveId = q.objective_id ? Number(q.objective_id) : null
+  const loopId = q.loop_id ? Number(q.loop_id) : null
   const since = typeof q.since === 'string' && q.since ? q.since : null
   const limit = q.limit ? Number(q.limit) : 100
   const db = getDb()
-  let entries = decisionLog(db, { workspace, objective_id: Number.isInteger(objectiveId) ? objectiveId : null, since, limit })
+  let entries = decisionLog(db, {
+    workspace,
+    objective_id: Number.isInteger(objectiveId) ? objectiveId : null,
+    loop_id: Number.isInteger(loopId) ? loopId : null,
+    since,
+    limit,
+  })
   if (req.user!.role !== 'admin') {
     const cache = new Map<number, boolean>()
+    const loopCache = new Map<number, boolean>()
     entries = entries.filter(e => {
+      // obj 902219: a loop-only entry is visible to the people who answer it.
+      if (e.objective_id == null) {
+        if (e.loop_id == null) return false
+        if (!loopCache.has(e.loop_id)) {
+          const l = loadLoop(e.loop_id)
+          loopCache.set(e.loop_id, !!l && mayPersonCloseLoop(db, l, req.user!.id))
+        }
+        return loopCache.get(e.loop_id)
+      }
       if (!cache.has(e.objective_id)) {
         const o = loadObjective(e.objective_id)
         cache.set(e.objective_id, !!o && userOwnsObjective(req.user!.id, o))
@@ -214,13 +385,24 @@ router.get('/feedback', requireAuth, (req: AuthRequest, res) => {
   res.json({ workspace, questions: recentOwnerQuestions(getDb(), workspace, 20) })
 })
 
-/** The queue is a person's own: never an agent key or a worker token. */
-function queueViewer(req: DecisionRequest, res: Response): { id: number; role: string } | null {
-  if (req.agentKey || !req.user) {
+/**
+ * The queue is a person's own: never a worker token. The badge count and the
+ * history stay person-only; the queue itself (obj 902336) may also be READ by
+ * a named agent key with board:read, as that key's person, narrowed to the
+ * key's workspace list (MCP list_decisions).
+ */
+function queueViewer(req: DecisionRequest, res: Response, opts: { allowAgentKey?: boolean } = {}): { id: number; role: string } | null {
+  if ((req.agentKey && !opts.allowAgentKey) || !req.user) {
     res.status(403).json({ error: 'The Needs you queue is for a person signed in to the web UI' })
     return null
   }
   return { id: req.user.id, role: req.user.role }
+}
+
+/** obj 902336: a key with a workspace list sees only decisions in those workspaces. */
+function keyAllowsWorkspace(req: DecisionRequest, workspace: string | null | undefined): boolean {
+  const list = req.agentKey?.workspaces
+  return !list || (!!workspace && list.includes(workspace))
 }
 
 function botNames(): Map<string, string> {
@@ -233,7 +415,7 @@ function botNames(): Map<string, string> {
 
 // GET /api/decisions/queue — the "Needs you" stack (obj 901084).
 router.get('/queue', requireAuth, (req: DecisionRequest, res) => {
-  const viewer = queueViewer(req, res)
+  const viewer = queueViewer(req, res, { allowAgentKey: true })
   if (!viewer) return
   const db = getDb()
   let cleared = 0
@@ -244,9 +426,12 @@ router.get('/queue', requireAuth, (req: DecisionRequest, res) => {
   }
   const workspace = typeof req.query.workspace === 'string' && req.query.workspace ? req.query.workspace : null
   const names = botNames()
-  const items = listDecisionQueue(db, viewer, { workspace }).map(i => ({
+  const items = listDecisionQueue(db, viewer, { workspace })
+    .filter(i => keyAllowsWorkspace(req, i.card?.workspace ?? i.loop?.workspace ?? i.decision.workspace))
+    .map(i => ({
     ...i,
-    card: { ...i.card, bot_name: i.card.bot ? (names.get(i.card.bot) ?? null) : null },
+    card: i.card ? { ...i.card, bot_name: i.card.bot ? (names.get(i.card.bot) ?? null) : null } : null,
+    loop: i.loop ? { ...i.loop, owner_bot_name: names.get(i.loop.owner_bot) ?? null } : null,
   }))
   res.json({ items, count: items.length, cleared })
 })
@@ -269,29 +454,45 @@ router.get('/queue/history', requireAuth, (req: DecisionRequest, res) => {
   const names = botNames()
   const items = listDecidedHistory(getDb(), viewer, { workspace, limit: Number.isFinite(limit) ? limit : 30 }).map(i => ({
     ...i,
-    card: { ...i.card, bot_name: i.card.bot ? (names.get(i.card.bot) ?? null) : null },
+    card: i.card ? { ...i.card, bot_name: i.card.bot ? (names.get(i.card.bot) ?? null) : null } : null,
+    loop: i.loop ? { ...i.loop, owner_bot_name: names.get(i.loop.owner_bot) ?? null } : null,
   }))
   res.json({ items, count: items.length })
 })
 
-function loadForPerson(req: DecisionRequest, res: Response): { decision: NonNullable<ReturnType<typeof getDecision>>; objective: Objective | undefined } | null {
+function loadForPerson(req: DecisionRequest, res: Response): { decision: NonNullable<ReturnType<typeof getDecision>>; objective: Objective | undefined; loop: LoopRowLite | null } | null {
   const id = Number(req.params.id)
   const decision = Number.isInteger(id) ? getDecision(getDb(), id) : null
   if (!decision) {
     res.status(404).json({ error: 'Decision not found' })
     return null
   }
-  return { decision, objective: loadObjective(decision.objective_id) }
+  return {
+    decision,
+    objective: decision.objective_id != null ? loadObjective(decision.objective_id) : undefined,
+    // obj 902219: only a loop-only decision is gated by its loop; a card decision by its card.
+    loop: decision.objective_id == null && decision.loop_id != null ? (loadLoop(decision.loop_id) ?? null) : null,
+  }
 }
 
 // GET /api/decisions/:id
 router.get('/:id', workerOrAuth, (req: DecisionRequest, res) => {
   const got = loadForPerson(req, res)
   if (!got) return
+  // obj 902336: a key with a workspace list reads only decisions inside it.
+  if (req.agentKey && !keyAllowsWorkspace(req, got.objective?.workspace ?? got.loop?.workspace ?? got.decision.workspace)) {
+    res.status(404).json({ error: 'Decision not found' })
+    return
+  }
   if (got.objective) {
     const denied = cardAccessError(req, got.objective)
     if (denied) {
       res.status(denied.status).json({ error: denied.error })
+      return
+    }
+  } else if (got.loop) {
+    if (!loopVisible(req, got.loop)) {
+      res.status(404).json({ error: 'Decision not found' })
       return
     }
   } else if (req.user?.role !== 'admin') {
@@ -305,7 +506,7 @@ router.get('/:id', workerOrAuth, (req: DecisionRequest, res) => {
 router.post('/:id/questions', requireAuth, async (req: DecisionRequest, res) => {
   const got = loadForPerson(req, res)
   if (!got) return
-  const denied = personError(req, got.objective)
+  const denied = personError(req, got.objective, got.loop)
   if (denied) {
     res.status(403).json({ error: denied })
     return
@@ -337,6 +538,16 @@ router.post('/:id/questions', requireAuth, async (req: DecisionRequest, res) => 
 /** The real delivery path, wired to the session layer. */
 function liveDeps(userId: number | null = null): ApplyDeps {
   return {
+    // obj 902219: a choice on a loop-only decision goes to the loop's owner bot (no chat post).
+    // obj 902221: and wakes it with the choice (docs/design/LOOPS.md §8.3, `bot_card_wakes.loop_id`);
+    // the wake's answer goes on the loop's timeline, not in the chat.
+    deliverToLoop: (db, d, loop) =>
+      deliverDecisionToLoop(db, d, loop, { userId }, {
+        botName: slug => listChatAgents().agents.find(a => a.slug === slug)?.name ?? null,
+        queueWake: (wdb, dec, l) => {
+          enqueueLoopWake(wdb, { loopId: l.id, kind: 'decision_answered', why: `the person answered decision #${dec.id} on this loop: act on the answer`, userId, sourceId: dec.id })
+        },
+      }),
     // obj 901151: a choice on a finished bot card goes to the bot, not a dead end.
     deliverToBot: (db, d, o) => deliverDecisionToBot(db, d, o, { userId }, { notify: notifyBotMessage }),
     consumeDelivery: (db, id, objectiveId) => consumeDelivery(db, id, objectiveId),
@@ -379,7 +590,13 @@ export function __setDecisionApplyDeps(d: ApplyDeps | null): void {
 router.post('/:id/decide', requireAuth, (req: DecisionRequest, res) => {
   const got = loadForPerson(req, res)
   if (!got) return
-  const denied = personError(req, got.objective)
+  // obj 902336: an API key takes its own, narrower branch (decideAsKey). The
+  // browser path below is unchanged.
+  if (req.agentKey || req.authVia === 'legacy_api_key') {
+    decideAsKey(req, res, got)
+    return
+  }
+  const denied = personError(req, got.objective, got.loop)
   if (denied) {
     res.status(403).json({ error: denied })
     return
@@ -389,10 +606,11 @@ router.post('/:id/decide', requireAuth, (req: DecisionRequest, res) => {
   let decision = got.decision
   try {
     // obj 901084: an ask that outlived its card is cleared, never applied.
+    // obj 902219: an ask on a loop that was closed or dropped likewise.
     if (decision.state === 'open') {
-      const stale = staleReasonForCard(db, decision.objective_id)
+      const stale = staleReasonForDecision(db, decision)
       if (stale) {
-        sweepStaleDecisions(db, { objectiveId: decision.objective_id, adopt: false })
+        sweepStaleDecisions(db, decision.objective_id != null ? { objectiveId: decision.objective_id, adopt: false } : { loopId: decision.loop_id ?? -1, adopt: false })
         res.status(409).json({
           error: `This decision is ${stale}, so nothing was sent and nothing changed.`,
           code: 'decision_stale',
@@ -402,7 +620,12 @@ router.post('/:id/decide', requireAuth, (req: DecisionRequest, res) => {
         return
       }
     }
-    if (decision.state === 'decided' && (decision.outcome === 'card_done' || decision.outcome === 'delivered') && reopen) {
+    if (decision.state === 'decided' && decision.objective_id == null && reopen) {
+      // obj 902219: a loop-only decision has no card to reopen.
+      res.status(409).json({ error: 'This decision is about a loop, not a card, so there is nothing to reopen.', code: 'decision_no_card', decision: withReopenFlag(db, decision) })
+      return
+    }
+    if (decision.state === 'decided' && decision.objective_id != null && (decision.outcome === 'card_done' || decision.outcome === 'delivered') && reopen) {
       // obj 901151: the bot already acted on it (checked first: the next run that
       // picked it up is also what makes the ask "replaced by a newer run").
       if (decision.outcome === 'delivered' && deliveryConsumed(db, decision.id)) {
@@ -441,26 +664,124 @@ router.post('/:id/decide', requireAuth, (req: DecisionRequest, res) => {
       }
       decision = recordChoice(db, decision.id, { choice, by: req.user!.username, note })
     }
-    const applied = applyDecision(db, decision, { sender: senderFromRequest(req), actor: req.user!.username, reopen }, depsOverride ?? liveDeps(req.user!.id))
+    // obj 902225: the loop-import decision (docs/design/LOOPS.md §12.2) is applied by the server itself.
+    const applied = maybeApplyLoopImport(db, decision, { userId: req.user!.id })
+      ?? applyDecision(db, decision, { sender: senderFromRequest(req), actor: req.user!.username, reopen, userId: req.user!.id }, depsOverride ?? liveDeps(req.user!.id))
     logActivity({
       project: got.objective?.project || 'operationkit',
       workspace: got.objective?.workspace ?? decision.workspace,
       objective_id: decision.objective_id,
       event_type: 'decision',
       title: applied.outcome_text.slice(0, 200),
-      metadata: { kind: 'decision_decided', decision_id: decision.id, chosen: decision.chosen, outcome: applied.outcome, by: req.user!.username },
+      metadata: { kind: 'decision_decided', decision_id: decision.id, chosen: decision.chosen, outcome: applied.outcome, by: req.user!.username, ...(decision.loop_id != null ? { loop_id: decision.loop_id } : {}) },
     })
     refreshKbLog(decision.workspace)
     res.json({
       decision: withReopenFlag(db, applied.decision),
       outcome: applied.outcome,
       outcome_text: applied.outcome_text,
-      can_reopen: applied.outcome === 'card_done' || applied.outcome === 'delivered',
+      // obj 902219: a loop-only decision has no card to reopen.
+      can_reopen: decision.objective_id != null && (applied.outcome === 'card_done' || applied.outcome === 'delivered'),
       objective: applied.objective ? mapObjective(applied.objective) : null,
     })
   } catch (err) {
     fail(res, err)
   }
 })
+
+/**
+ * obj 902336 — answer a decision with a named agent key holding board:decide.
+ * Every check lives in services/decision-key-answer.ts (planKeyAnswer); this
+ * applies the plan through the SAME recordChoice + applyDecision the browser
+ * path uses, recorded as `<username> via key <label>`, and leaves a timeline
+ * line + an audit row naming the key and the quoted instruction.
+ */
+function decideAsKey(req: DecisionRequest, res: Response, got: { decision: NonNullable<ReturnType<typeof getDecision>>; objective: Objective | undefined; loop: LoopRowLite | null }): void {
+  const db = getDb()
+  const body = (req.body ?? {}) as Record<string, unknown>
+  const plan = planKeyAnswer(db, {
+    authVia: req.authVia,
+    hasSessionToken: !!sessionTokenFromHeaders(req.headers),
+    key: req.agentKey,
+    user: req.user ? { id: req.user.id, username: req.user.username, role: req.user.role } : undefined,
+    decision: got.decision,
+    objective: got.objective,
+    loop: got.loop,
+    body,
+  })
+  if (!plan.ok) {
+    // Same as the browser path: an ask that outlived its card is cleared, never applied.
+    if (plan.code === 'decision_stale' && body.dry_run !== true) {
+      const d = got.decision
+      sweepStaleDecisions(db, d.objective_id != null ? { objectiveId: d.objective_id, adopt: false } : { loopId: d.loop_id ?? -1, adopt: false })
+    }
+    res.status(plan.status).json({
+      error: plan.error,
+      code: plan.code,
+      ...(plan.extra ?? {}),
+      ...(plan.code === 'decision_stale' || plan.code.startsWith('decision_') ? { decision: getDecision(db, got.decision.id) } : {}),
+      ...(body.dry_run === true ? { dry_run: true, allowed: false } : {}),
+    })
+    return
+  }
+  const timelineLine = keyAnswerTimelineLine(plan.key.label, plan.noteForAudit)
+  if (plan.dryRun) {
+    res.json({
+      dry_run: true,
+      allowed: true,
+      would_record: { choice: plan.choice, by: plan.by, note: plan.note ?? null, timeline: timelineLine },
+      decision: withReopenFlag(db, got.decision),
+    })
+    return
+  }
+  try {
+    const decision = recordChoice(db, got.decision.id, { choice: plan.choice, by: plan.by, note: plan.note })
+    const via = { keyId: plan.key.id, keyLabel: plan.key.label, noteForAudit: plan.noteForAudit, line: timelineLine }
+    const applied = maybeApplyLoopImport(db, decision, { userId: plan.user.id })
+      ?? applyDecision(db, decision, { sender: senderFromRequest(req), actor: plan.by, reopen: false, userId: plan.user.id, via }, depsOverride ?? liveDeps(plan.user.id))
+    const keyMeta = { via_key: { id: plan.key.id, label: plan.key.label }, workspace: plan.workspace, note_for_audit: plan.noteForAudit }
+    logActivity({
+      project: got.objective?.project || 'operationkit',
+      workspace: plan.workspace,
+      objective_id: decision.objective_id,
+      event_type: 'decision',
+      title: applied.outcome_text.slice(0, 200),
+      metadata: { kind: 'decision_decided', decision_id: decision.id, chosen: decision.chosen, outcome: applied.outcome, by: plan.by, ...keyMeta, ...(decision.loop_id != null ? { loop_id: decision.loop_id } : {}) },
+    })
+    // The timeline line on the card (a loop's line is written by applyDecision).
+    logActivity({
+      project: got.objective?.project || 'operationkit',
+      workspace: plan.workspace,
+      objective_id: decision.objective_id,
+      event_type: 'decision',
+      title: `Decision #${decision.id} answered by an assistant key, ${plan.key.label}`.slice(0, 200),
+      detail: timelineLine.slice(0, 1000),
+      metadata: { kind: 'decision_answered_by_key', decision_id: decision.id, chosen: decision.chosen, user_id: plan.user.id, ...keyMeta, ...(decision.loop_id != null ? { loop_id: decision.loop_id } : {}) },
+    })
+    // The audit row: on the card's audit log, as the key (same actor shape as agentKeyGuard).
+    if (decision.objective_id != null) {
+      logObjectiveAudit(db, {
+        objectiveId: decision.objective_id,
+        eventType: 'agent_action',
+        actor: `agent_key:${plan.key.id}:${plan.key.label}`,
+        pathway: `agent_api POST /api/decisions/${decision.id}/decide (choice ${decision.chosen}; authorised: ${plan.noteForAudit})`.slice(0, 900),
+        titleSnapshot: got.objective?.title ?? null,
+        workspace: plan.workspace,
+      })
+    }
+    refreshKbLog(decision.workspace)
+    res.json({
+      decision: withReopenFlag(db, applied.decision),
+      outcome: applied.outcome,
+      outcome_text: applied.outcome_text,
+      answered_by: plan.by,
+      // A key never reopens a card: "Reopen and apply" is the person's click in the web app.
+      can_reopen: false,
+      objective: applied.objective ? mapObjective(applied.objective) : null,
+    })
+  } catch (err) {
+    fail(res, err)
+  }
+}
 
 export default router

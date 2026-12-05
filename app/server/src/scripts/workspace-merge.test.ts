@@ -37,6 +37,18 @@ describe('workspace-merge CLI args', () => {
     expect(parseArgs(['--retire-source-vault']).retireSourceVault).toBe(true)
   })
 
+  it('folds event-log memory unless --skip-memory; the memory folder sits next to the db by default (obj 902185)', () => {
+    const prev = process.env.CC_MEMORY_DIR
+    delete process.env.CC_MEMORY_DIR
+    try {
+      expect(parseArgs(['--db', '/data/x/cc.db'])).toMatchObject({ memoryDir: '/data/x/memory', skipMemory: false })
+      expect(parseArgs(['--skip-memory', '--memory-dir', '/m']).skipMemory).toBe(true)
+      expect(parseArgs(['--memory-dir', '/m']).memoryDir).toBe('/m')
+    } finally {
+      if (prev !== undefined) process.env.CC_MEMORY_DIR = prev
+    }
+  })
+
   it('defaults the db path from DB_PATH', () => {
     const prev = process.env.DB_PATH
     process.env.DB_PATH = '/tmp/x.db'

@@ -60,6 +60,11 @@ export const OUTCOME_TOOLS = ['propose_outcome'] as const
 // obj 901493: where a page, tab or setting is in the app right now, from the
 // generated app map (shared/app-map.generated.json). Read-only and static.
 export const APP_TOOLS = ['app_routes'] as const
+// obj 902221: loops (docs/design/LOOPS.md §5.3): list / read / start a loop, post
+// updates, link cards, add helpers, hand off, mark complete. Implied by
+// create_objective (tools.ts IMPLIED_TOOLS), like raise_decision. Only while
+// settings.loops_enabled = '1'; a bot never closes, drops or reopens a loop.
+export const LOOP_TOOLS = ['loops'] as const
 
 /**
  * Tools "All tools" does NOT grant (obj 900749). A bot gets one only when it is
@@ -83,6 +88,7 @@ export const KNOWN_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ...FOLLOWUP_TOOLS,
   ...OUTCOME_TOOLS,
   ...APP_TOOLS,
+  ...LOOP_TOOLS,
 ])
 
 /** What "All tools" grants: every known tool except the explicit-only ones. */
@@ -130,6 +136,7 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   { name: 'board_briefing', label: 'Board briefing', description: 'What is waiting on the person across their boards.', group: 'board' },
   { name: 'raise_decision', label: 'Ask for decisions', description: 'Ask the person to decide on a card with a short briefing: the question, options with pros and cons, a recommendation and a Q&A thread.', group: 'board' },
   { name: 'propose_outcome', label: 'Propose work for approval', description: 'Turn an outcome you describe into proposed cards with a done-when and acceptance criteria. Nothing is filed until you edit and approve it in the chat.', group: 'board' },
+  { name: 'loops', label: 'Track work in loops', description: 'Start a loop for a piece of work, link its cards, post one update per change, bring in helper bots and mark it complete with evidence. A person closes it. Only while loops are switched on.', group: 'board' },
   { name: 'followups', label: 'Check back later (follow-ups)', description: 'Set itself a one-off follow-up in the chat ("check back in 10 minutes") and answer there when it is due, with its normal permissions. Limits: 5 waiting per chat, 6 in a row without a message from you.', group: 'board' },
   { name: 'attach_image', label: 'Attach images', description: 'Attach a screenshot (a card artifact, a knowledge-base path, or a generated image) so it renders inline in the reply.', group: 'images' },
   { name: 'bot_messages', label: 'Message other bots', description: 'Send another bot a message in the same workspace and get its reply on a shared thread.', group: 'bots' },
@@ -242,6 +249,11 @@ export const TOOL_REACH: readonly ToolReachEntry[] = [
     tools: ['followups'],
     reach: () => 'Sets itself a one-off follow-up in this chat and checks back when it is due',
     about: () => 'Ask it to check back later; it schedules its own follow-up and answers here when it fires.',
+  },
+  {
+    tools: ['loops'],
+    reach: () => 'Tracks the work it starts as loops: links cards, posts updates and marks a loop complete — only a person closes it',
+    about: () => 'When you ask for work, it starts a loop and tracks it there; you review and close the loop when it is done.',
   },
   {
     tools: ['app_routes'],

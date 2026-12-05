@@ -708,6 +708,18 @@ export function resolveSecrets(opts: ResolveOptions = {}): Record<string, string
 }
 
 /**
+ * Every key NAME in the store, any scope (obj 901974). No values, no audit row.
+ * A reviewer session is stripped of all of them. [] when the store cannot be read.
+ */
+export function secretStoreKeyNames(): string[] {
+  try {
+    return (getDb().prepare('SELECT DISTINCT key FROM secrets ORDER BY key').all() as { key: string }[]).map(r => r.key)
+  } catch {
+    return []
+  }
+}
+
+/**
  * NAMES ONLY of the effective secret set `resolveSecrets` would inject for this
  * (workspace, user) — same buckets, no decryption, no audit row (obj 718944).
  * Used to tell a session which names it already holds; never returns a value.

@@ -103,7 +103,13 @@ export interface DecisionThreadMessage {
 
 export interface DecisionView {
   id: number
-  objective_id: number
+  /** The card it is about. Null for a decision on a LOOP as a whole (obj 902219, docs/design/LOOPS.md §7). */
+  objective_id: number | null
+  /**
+   * The loop it belongs to (obj 902219): set for a loop-only decision, and
+   * filled by the server for a decision on a card that is in a loop.
+   */
+  loop_id?: number | null
   workspace: string
   /** The bot that raised it (chat bot slug or the card's agent), if any. */
   agent_slug: string | null
@@ -253,7 +259,10 @@ export function optionFor(b: DecisionBriefing, choice: string | null | undefined
  * was chosen and what happens next — never a dead click.
  */
 export function decisionOutcomeText(p: {
-  objectiveId: number
+  /** The card. Null for a loop-only decision (then `loopId` names the loop). */
+  objectiveId: number | null
+  /** obj 902219: the loop of a loop-only decision. */
+  loopId?: number | null
   briefing: DecisionBriefing
   chosen: string
   outcome: DecisionOutcome
@@ -265,7 +274,7 @@ export function decisionOutcomeText(p: {
   /** For `to_chat`: the chat-only action the option names (deploy / merge). */
   action?: string | null
 }): string {
-  const card = `card #${p.objectiveId}`
+  const card = p.objectiveId != null ? `card #${p.objectiveId}` : `loop L-${p.loopId ?? '?'}`
   const opt = optionFor(p.briefing, p.chosen)
   const own = p.chosen === OWN_ANSWER_CHOICE
   const what = p.chosen === DENY_CHOICE
@@ -293,6 +302,8 @@ export function decisionOutcomeText(p: {
       return `${lead} ${cap(card)} was done, so it was reopened and your choice sent. ${next}`.trim()
     case 'delivered': {
       const bot = p.bot?.trim() || 'the bot'
+      // obj 902219: a loop-only decision goes to the loop's owner bot, not to a chat.
+      if (p.objectiveId == null) return `${lead} Your answer went to ${bot}, which owns ${card}: it is on the loop's timeline and ${bot} acts on it next. ${next}`.trim()
       return `${lead} ${cap(card)} is already finished, so your answer went straight to ${bot}: it is in ${bot}'s chat, and ${bot} acts on it in its next session (no reopen needed). ${next}`.trim()
     }
     case 'to_chat': {
@@ -303,6 +314,7 @@ export function decisionOutcomeText(p: {
     case 'card_done':
       return `${lead} ${cap(card)} is already done, so nothing was sent yet. Press Reopen and apply to act on it.`
     case 'recorded':
+      if (p.objectiveId == null) return `${lead} Recorded on ${card}; the loop is no longer active, so nothing was sent.`
       if (p.chosen === DENY_CHOICE) return `${lead} Recorded on ${card}; it is already finished, so nothing else changes.`
       return `${lead} Recorded on ${card}; there is no worker to restart, so the bot picks it up from here. ${next}`.trim()
     case 'failed':

@@ -408,3 +408,289 @@ describe('off switch — default on, per bot and install-wide', () => {
     expect(seen).toHaveLength(0)
   })
 })
+
+describe('obj 901976 — a wake report says green / mergeable only from a check made now', () => {
+  it('the wake brief carries the rule, and the posted answer is re-checked: ai: fail and BLOCKED are shown', async () => {
+    const id = card({ ownerBot: 'Example CTO' })
+    getDb().prepare("UPDATE objectives SET pr_url = 'https://github.com/your-org/operationkit/pull/4321', ai_review_verdict = 'fail' WHERE id = ?").run(id)
+    setStatus(id, 'review')
+    enqueue()
+    const seen: Seen[] = []
+    const ghCalls: string[][] = []
+    const statusExec = async (_file: string, args: string[]) => {
+      ghCalls.push(args)
+      return JSON.stringify({ state: 'OPEN', mergeStateStatus: 'BLOCKED', statusCheckRollup: [{ name: 'gate', status: 'IN_PROGRESS', conclusion: '' }] })
+    }
+    const outcome = await deliverCardWake(wakesFor(id)[0].id, {
+      env: ENV,
+      host: stubHost,
+      statusExec,
+      deps: { fetch: scripted(seen, [textReply('The PR is green and mergeable.')]) },
+    })
+    expect(outcome).toBe('done')
+    expect(JSON.stringify(seen[0].body.messages)).toContain('THIS turn')
+    expect(ghCalls).toEqual([['pr', 'view', '4321', '--repo', 'your-org/operationkit', '--json', 'state,mergeStateStatus,statusCheckRollup']])
+    const main = listMessages(OPERATOR, 'example-cto')
+    const posted = main[main.length - 1].content
+    expect(posted).toContain('green [not confirmed now: PR #4321: CI: pending (gate) · BLOCKED · ai: fail]')
+    expect(posted).toContain('mergeable [not confirmed now: PR #4321: CI: pending (gate) · BLOCKED · ai: fail]')
+    expect(posted).toMatch(/Checked now \(.* UTC, this turn\):\n- PR #4321: CI: pending \(gate\) · BLOCKED · ai: fail/)
+  })
+})
+
+describe('obj 902258 — a card wake is never lost silently', () => {
+  /** A provider that answers `reply` only after `ms`: with a shorter `timeoutMs` the turn times out. */
+  const slow = (seen: Seen[], ms: number, reply: unknown, first: unknown[] = []) => {
+    let i = 0
+    return (async (_url: string, init: RequestInit) => {
+      seen.push({ body: JSON.parse(String(init.body)) })
+      const r = i < first.length ? first[i] : reply
+      if (i++ >= first.length) await new Promise(res => setTimeout(res, ms))
+      return new Response(JSON.stringify(r), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as unknown as typeof fetch
+  }
+  const failLines = () => listMessages(OPERATOR, 'example-cto').filter(m => m.meta?.kind === 'card_wake_failed')
+  const at = (s: number) => () => new Date(Date.now() + s * 1000)
+  const queued = () => {
+    const id = card({ ownerBot: 'Example CTO' })
+    setStatus(id, 'review')
+    enqueue()
+    return { id, wakeId: wakesFor(id)[0].id as number }
+  }
+
+  it('a timed-out wake retries once: back to pending with no chat line, then it runs', async () => {
+    const { id, wakeId } = queued()
+    const seen: Seen[] = []
+    const hang = { env: ENV, host: stubHost, timeoutMs: 20, deps: { fetch: slow(seen, 120, toolCall('my_card_read', { id })) } }
+    expect(await deliverCardWake(wakeId, hang)).toBe('retry')
+    expect(one('SELECT status, attempts, last_error FROM bot_card_wakes WHERE id = ?', wakeId)).toEqual({ status: 'pending', attempts: 1, last_error: 'the wake timed out' })
+    expect(failLines()).toHaveLength(0)
+    // Not before the backoff; after it, the same wake runs and answers.
+    const ok = { env: ENV, host: stubHost, deps: { fetch: scripted(seen, [textReply('Looked at it.')]) } }
+    expect(await drainCardWakes(ok)).toBe(0)
+    expect(await drainCardWakes({ ...ok, now: at(31) })).toBe(1)
+    expect(seen).toHaveLength(2)
+    expect(wakesFor(id).map(r => r.status)).toEqual(['done'])
+    expect(failLines()).toHaveLength(0)
+    expect(listMessages(OPERATOR, 'example-cto').map(m => m.meta?.kind)).toEqual(['card_wake_reply'])
+  })
+
+  it('a final failure posts exactly one chat line: the second timeout is not retried again', async () => {
+    const { id, wakeId } = queued()
+    const seen: Seen[] = []
+    const hang = { env: ENV, host: stubHost, timeoutMs: 20, deps: { fetch: slow(seen, 120, toolCall('my_card_read', { id })) } }
+    expect(await deliverCardWake(wakeId, hang)).toBe('retry')
+    expect(await deliverCardWake(wakeId, { ...hang, now: at(31) })).toBe('failed')
+    expect(one('SELECT status, last_error FROM bot_card_wakes WHERE id = ?', wakeId)).toEqual({ status: 'failed', last_error: 'the wake timed out twice' })
+    expect(failLines()).toHaveLength(1)
+    expect(failLines()[0]).toMatchObject({ role: 'assistant', meta: expect.objectContaining({ objective_id: id, card_wake_id: wakeId }) })
+    expect(failLines()[0].content).toContain(`My wake for card #${id} failed`)
+    expect(failLines()[0].content).toContain('timed out twice')
+    // Nothing runs it a third time, and no second line appears.
+    expect(await drainCardWakes({ ...hang, now: at(7200) })).toBe(0)
+    expect(seen).toHaveLength(2)
+    expect(failLines()).toHaveLength(1)
+  })
+
+  it('a provider that keeps failing gives up after 3 attempts with one line, not silence', async () => {
+    const { id, wakeId } = queued()
+    const down = { env: ENV, host: stubHost, deps: { fetch: (async () => new Response('{"error":{"message":"boom"}}', { status: 400 })) as unknown as typeof fetch } }
+    expect(await deliverCardWake(wakeId, down)).toBe('retry')
+    expect(await deliverCardWake(wakeId, { ...down, now: at(31) })).toBe('retry')
+    expect(failLines()).toHaveLength(0)
+    expect(await deliverCardWake(wakeId, { ...down, now: at(200) })).toBe('failed')
+    expect(failLines()).toHaveLength(1)
+    expect(failLines()[0].content).toContain(`card #${id}`)
+    expect(failLines()[0].content).toContain('gave up after 3 attempts')
+  })
+
+  it('a wake that timed out after it already acted is NOT run again (no second message to the worker); the person is told', async () => {
+    const { id, wakeId } = queued()
+    const seen: Seen[] = []
+    const f = slow(seen, 400, toolCall('my_card_read', { id }), [toolCall('my_card_message', { id, message: 'Ship the fix.' })])
+    expect(await deliverCardWake(wakeId, { env: ENV, host: stubHost, timeoutMs: 150, deps: { fetch: f } })).toBe('failed')
+    expect(hostCalls.filter(c => c.kind === 'message')).toHaveLength(1)
+    expect(failLines()).toHaveLength(1)
+    expect(failLines()[0].content).toContain('after I had already used my_card_message')
+    expect(await drainCardWakes({ env: ENV, host: stubHost, deps: { fetch: f }, now: at(7200) })).toBe(0)
+    expect(hostCalls.filter(c => c.kind === 'message')).toHaveLength(1)
+  })
+
+  it('a wake that hit the hourly cap runs in the next hour instead of being dropped', async () => {
+    getDb().prepare("INSERT INTO settings (key, value) VALUES (?, '1')").run(routing.CARD_WAKE_HOURLY_CAP_SETTING)
+    try {
+      // The bot's one turn for this hour: started 10 minutes ago.
+      const t0 = new Date()
+      getDb().prepare("INSERT INTO bot_card_wakes (event_id, slug, objective_id, workspace, user_id, need_kind, status, started_at) VALUES ('cc_wake_used', 'example-cto', 999003, 'operationkit', ?, 'review', 'done', datetime(?, '-10 minutes'))")
+        .run(OPERATOR, t0.toISOString().replace('T', ' ').slice(0, 19))
+      const id = card({ ownerBot: 'Example CTO' })
+      setStatus(id, 'review')
+      enqueue()
+      // The cap hit is recorded, the person is told once, and the same need is queued for when the hour is up.
+      const w = wakesFor(id)
+      expect(w.map(r => r.status)).toEqual(['skipped', 'pending'])
+      expect(w[0].skip_reason).toMatch(/^bot_hourly_cap:/)
+      expect(w[1]).toMatchObject({ need_kind: 'review', event_id: expect.stringMatching(/_cap\d+$/) })
+      const waitMin = (Date.parse(`${w[1].next_attempt_at.replace(' ', 'T')}Z`) - t0.getTime()) / 60_000
+      expect(waitMin).toBeGreaterThan(49)
+      expect(waitMin).toBeLessThan(51)
+      const capLines = () => listMessages(OPERATOR, 'example-cto').filter(m => m.meta?.kind === 'card_wake_cap')
+      expect(capLines()).toHaveLength(1)
+      expect(capLines()[0].content).toContain('I will look when the hour is up')
+      // Inside the hour: no turn.
+      const seen: Seen[] = []
+      const ok = { env: ENV, host: stubHost, deps: { fetch: scripted(seen, [textReply('Looked at it.')]) } }
+      expect(await drainCardWakes({ ...ok, now: at(40 * 60) })).toBe(0)
+      expect(seen).toHaveLength(0)
+      // The next hour: it runs, once.
+      expect(await drainCardWakes({ ...ok, now: at(51 * 60) })).toBe(1)
+      expect(await drainCardWakes({ ...ok, now: at(52 * 60) })).toBe(0)
+      expect(seen).toHaveLength(1)
+      expect(wakesFor(id).map(r => r.status)).toEqual(['skipped', 'done'])
+      expect(JSON.stringify(seen[0].body.messages)).toContain(`Card #${id} needs you`)
+    } finally {
+      getDb().prepare('DELETE FROM settings WHERE key = ?').run(routing.CARD_WAKE_HOURLY_CAP_SETTING)
+    }
+  })
+})
+
+describe('obj 902292 — a retried wake does not repeat its trigger line or the tool calls of the first try', () => {
+  const at = (s: number) => () => new Date(Date.now() + s * 1000)
+  const queued = () => {
+    const id = card({ ownerBot: 'Example CTO' })
+    setStatus(id, 'review')
+    enqueue()
+    return { id, wakeId: wakesFor(id)[0].id as number }
+  }
+  const wakeLane = () => {
+    const thread = one("SELECT id FROM agent_chat_threads WHERE user_id = ? AND agent_slug = 'example-cto'", OPERATOR)
+    return listMessages(OPERATOR, 'example-cto', { lane: { kind: 'thread', id: thread.id } })
+  }
+  const triggerLines = () => wakeLane().filter(m => m.tool_name === 'card_wake')
+  const failLines = () => listMessages(OPERATOR, 'example-cto').filter(m => m.meta?.kind === 'card_wake_failed')
+  const json = (r: unknown, status = 200) => new Response(JSON.stringify(r), { status, headers: { 'Content-Type': 'application/json' } })
+  /**
+   * A model that decides from what it is TOLD, like a real one: it messages the
+   * worker unless its brief says that call already completed. After its first tool
+   * call the provider fails once (`failAfterTool`), which sends the wake to a retry.
+   */
+  const briefDriven = (seen: Seen[], target: number, failAfterTool = true) => {
+    let failed = false
+    return (async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      seen.push({ body })
+      const said = JSON.stringify(body.messages)
+      if (said.includes('tool_result')) {
+        if (failAfterTool && !failed) { failed = true; return json({ error: { message: 'boom' } }, 400) }
+        return json(textReply('Steered the worker.'))
+      }
+      if (said.includes('my_card_message — completed')) return json(textReply('The worker was already steered; nothing more to do.'))
+      return json(toolCall('my_card_message', { id: target, message: 'Ship the fix.' }))
+    }) as unknown as typeof fetch
+  }
+
+  it('(a) the provider fails after one tool call: the retry is told about it and does not repeat that tool call', async () => {
+    const { id, wakeId } = queued()
+    const seen: Seen[] = []
+    const opts = { env: ENV, host: stubHost, deps: { fetch: briefDriven(seen, id) } }
+    expect(await deliverCardWake(wakeId, opts)).toBe('retry')
+    expect(hostCalls.filter(c => c.kind === 'message')).toHaveLength(1)
+    // The first try's brief had no retry note.
+    expect(JSON.stringify(seen[0].body.messages)).not.toContain('THIS IS A RETRY')
+
+    expect(await drainCardWakes({ ...opts, now: at(31) })).toBe(1)
+    expect(wakesFor(id).map(r => r.status)).toEqual(['done'])
+    // The retry's brief carries the earlier call (name + short result), inside an untrusted frame.
+    const retryBrief = JSON.stringify(seen[2].body.messages)
+    expect(retryBrief).toContain(`Card #${id} needs you`)
+    expect(retryBrief).toContain('THIS IS A RETRY')
+    expect(retryBrief).toContain('1. my_card_message — completed: ')
+    expect(retryBrief).toContain('UNTRUSTED')
+    // The worker got ONE message: the retry did not run my_card_message again.
+    expect(seen).toHaveLength(3)
+    expect(hostCalls.filter(c => c.kind === 'message')).toHaveLength(1)
+    expect(wakeLane().filter(m => m.tool_name === 'my_card_message')).toHaveLength(1)
+    expect(listMessages(OPERATOR, 'example-cto').map(m => m.meta?.kind)).toEqual(['card_wake_reply'])
+  })
+
+  it('(a) control: the same model with no earlier attempt does make the call (the brief is what stops the repeat)', async () => {
+    const { id, wakeId } = queued()
+    const seen: Seen[] = []
+    expect(await deliverCardWake(wakeId, { env: ENV, host: stubHost, deps: { fetch: briefDriven(seen, id, false) } })).toBe('done')
+    expect(JSON.stringify(seen[0].body.messages)).not.toContain('THIS IS A RETRY')
+    expect(hostCalls.filter(c => c.kind === 'message')).toHaveLength(1)
+  })
+
+  it('(a) a tool call that did NOT complete on the first try is listed as failed, never as done, and the retry runs it', async () => {
+    const { id, wakeId } = queued()
+    const seen: Seen[] = []
+    // First try: the message to the card fails inside the tool (the host is down), then the provider fails.
+    let hostDown = true
+    const flakyHost = {
+      ...stubHost,
+      async messageCard(cardId: number, message: string) {
+        if (hostDown) throw new Error('the card host is down')
+        return stubHost.messageCard(cardId, message)
+      },
+    }
+    const opts = { env: ENV, host: flakyHost, deps: { fetch: briefDriven(seen, id) } }
+    expect(await deliverCardWake(wakeId, opts)).toBe('retry')
+    expect(hostCalls.filter(c => c.kind === 'message')).toHaveLength(0)
+    expect(wakeLane().filter(m => m.tool_name === 'my_card_message').map(m => m.meta?.ok)).toEqual([false])
+
+    hostDown = false
+    expect(await drainCardWakes({ ...opts, now: at(31) })).toBe(1)
+    const retryBrief = JSON.stringify(seen[2].body.messages)
+    expect(retryBrief).toContain('1. my_card_message — FAILED (did not complete): ')
+    expect(retryBrief).not.toContain('my_card_message — completed')
+    // The retry made the call, and this time it went through.
+    expect(hostCalls.filter(c => c.kind === 'message')).toHaveLength(1)
+    expect(wakesFor(id).map(r => r.status)).toEqual(['done'])
+  })
+
+  it('(b) a retried wake leaves exactly one trigger line in the chat, on the provider-failure retry and on the timeout retry', async () => {
+    // Provider failure: three attempts, the last one gives up.
+    const a = queued()
+    const down = { env: ENV, host: stubHost, deps: { fetch: (async () => json({ error: { message: 'boom' } }, 400)) as unknown as typeof fetch } }
+    expect(await deliverCardWake(a.wakeId, down)).toBe('retry')
+    expect(triggerLines()).toHaveLength(1)
+    expect(await deliverCardWake(a.wakeId, { ...down, now: at(31) })).toBe('retry')
+    expect(await deliverCardWake(a.wakeId, { ...down, now: at(200) })).toBe('failed')
+    expect(triggerLines().map(m => m.meta?.card_wake_id)).toEqual([a.wakeId])
+
+    // Timeout (PR 1021's retry): the first try hangs, the second answers.
+    const b = queued()
+    const seen: Seen[] = []
+    const hang = (async (_url: string, init: RequestInit) => {
+      seen.push({ body: JSON.parse(String(init.body)) })
+      await new Promise(res => setTimeout(res, 120))
+      return json(toolCall('my_card_read', { id: b.id }))
+    }) as unknown as typeof fetch
+    expect(await deliverCardWake(b.wakeId, { env: ENV, host: stubHost, timeoutMs: 20, deps: { fetch: hang } })).toBe('retry')
+    expect(await deliverCardWake(b.wakeId, { env: ENV, host: stubHost, now: at(31), deps: { fetch: scripted(seen, [textReply('Looked at it.')]) } })).toBe('done')
+    expect(triggerLines().map(m => m.meta?.card_wake_id)).toEqual([a.wakeId, b.wakeId])
+    expect(triggerLines()[1].content).toContain(`card #${b.id} needs Example CTO`)
+  })
+
+  it('(c) PR 1021 still holds: a wake that timed out after it already acted is not run again, and the person gets the failure line', async () => {
+    const { id, wakeId } = queued()
+    const seen: Seen[] = []
+    let i = 0
+    const f = (async (_url: string, init: RequestInit) => {
+      seen.push({ body: JSON.parse(String(init.body)) })
+      if (i++ === 0) return json(toolCall('my_card_message', { id, message: 'Ship the fix.' }))
+      await new Promise(res => setTimeout(res, 400))
+      return json(toolCall('my_card_read', { id }))
+    }) as unknown as typeof fetch
+    expect(await deliverCardWake(wakeId, { env: ENV, host: stubHost, timeoutMs: 150, deps: { fetch: f } })).toBe('failed')
+    expect(one('SELECT status FROM bot_card_wakes WHERE id = ?', wakeId)).toEqual({ status: 'failed' })
+    expect(failLines()).toHaveLength(1)
+    expect(failLines()[0].content).toContain('after I had already used my_card_message, so I did not run it again')
+    const calls = seen.length
+    expect(await drainCardWakes({ env: ENV, host: stubHost, deps: { fetch: f }, now: at(7200) })).toBe(0)
+    expect(seen).toHaveLength(calls)
+    expect(hostCalls.filter(c => c.kind === 'message')).toHaveLength(1)
+    expect(failLines()).toHaveLength(1)
+    expect(triggerLines()).toHaveLength(1)
+  })
+})

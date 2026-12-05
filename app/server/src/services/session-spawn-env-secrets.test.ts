@@ -274,3 +274,98 @@ describe('buildSpawnEnv — USE_SCOPED_SECRETS ON: scoped set merged', () => {
     ])
   })
 })
+
+// obj 901974 (audit C12 / C13): the AI reviewer's env holds no service secret and
+// no store connection string. Values below are FAKES made up for this test.
+describe('buildSpawnEnv — reviewer gets no service secret or connection string (obj 901974)', () => {
+  let savedFlag: string | undefined
+  let savedSupabase: string | undefined
+  beforeEach(() => {
+    savedFlag = process.env.USE_SCOPED_SECRETS
+    savedSupabase = process.env.SUPABASE_ACCESS_TOKEN
+    process.env.USE_SCOPED_SECRETS = '1'
+    process.env.SUPABASE_ACCESS_TOKEN = 'fake-org-supabase-901974'
+  })
+  afterEach(() => {
+    if (savedFlag === undefined) delete process.env.USE_SCOPED_SECRETS
+    else process.env.USE_SCOPED_SECRETS = savedFlag
+    if (savedSupabase === undefined) delete process.env.SUPABASE_ACCESS_TOKEN
+    else process.env.SUPABASE_ACCESS_TOKEN = savedSupabase
+    vi.resetModules()
+  })
+
+  const SEEDED: Array<[scope: 'global' | 'workspace' | 'user', key: string, value: string]> = [
+    ['workspace', 'DATABASE_URL', 'postgres://fake-db-901974.example.invalid:5432/app'],
+    ['workspace', 'CALCOM_DATABASE_URL', 'postgres://fake-calcom-901974.example.invalid/cal'],
+    ['global', 'REDIS_URL', 'redis://fake-redis-901974.example.invalid:6379'],
+    ['workspace', 'EB_KEY_ACME', 'fake-eb-workspace-key-901974'],
+    ['workspace', 'ACME_EB_WORKSPACE_KEY', 'fake-acme-ws-key-901974'],
+    ['workspace', 'INBOXES_SUPABASE_SERVICE_ROLE_KEY', 'fake-service-role-901974'],
+    ['global', 'OPENAI_API_KEY', 'fake-openai-901974'],
+    ['user', 'GHL_API', 'fake-ghl-api-901974'],
+    ['workspace', 'BOOKING_DOMAIN', 'fake-booking-domain-901974.example.invalid'],
+  ]
+
+  async function seededModules() {
+    for (const [scopeType, key, value] of SEEDED) {
+      const scope = scopeType === 'global' ? { scopeType } : scopeType === 'workspace' ? { scopeType, workspace: 'example' } : { scopeType, userId: 7 }
+      store.setSecret({ scope: scope as never, key, value, actorUserId: 1 })
+    }
+    vi.resetModules()
+    const freshDb = await import('../db/index.js')
+    freshDb.initDb()
+    return {
+      sm: await import('./session-manager.js'),
+      jail: await import('./session-jail.js'),
+    }
+  }
+
+  it('the reviewer env carries none of the store keys, by name or by value; a worker still gets them', async () => {
+    const { sm } = await seededModules()
+    const reviewer = sm.buildSpawnEnv({ objective: fakeObjective(), homeDir: '/home/ccuser-a', sessionKind: 'reviewer' })
+    for (const [, key, value] of SEEDED) {
+      expect(reviewer[key], key).toBeUndefined()
+      expect(JSON.stringify(reviewer)).not.toContain(value)
+    }
+    expect(reviewer.SUPABASE_ACCESS_TOKEN).toBe('')
+    expect(JSON.stringify(reviewer)).not.toContain('fake-org-supabase-901974')
+    // What it still runs on is untouched.
+    expect(reviewer.HOME).toBe('/home/ccuser-a')
+    expect(reviewer.GIT_IDENTITY).toBeDefined()
+    expect(reviewer.GOOGLE_WORKSPACE_CONNECTION).toBe('absent')
+
+    // Unchanged for a worker: the store set is merged as before.
+    const worker = sm.buildSpawnEnv({ objective: fakeObjective(), homeDir: '/home/ccuser-a', sessionKind: 'worker' })
+    expect(worker.DATABASE_URL).toBe(SEEDED[0][2])
+    expect(worker.EB_KEY_ACME).toBe('fake-eb-workspace-key-901974')
+    expect(worker.SUPABASE_ACCESS_TOKEN).toBe('fake-org-supabase-901974')
+  })
+
+  it('the jail --env-file a reviewer would receive holds none of them either', async () => {
+    const { sm, jail } = await seededModules()
+    const file = jail.renderEnvFile(sm.buildSpawnEnv({ objective: fakeObjective(), homeDir: '/home/jailuser', sessionKind: 'reviewer' }))
+    for (const [, key, value] of SEEDED) {
+      expect(file).not.toMatch(new RegExp(`^${key}=`, 'm'))
+      expect(file).not.toContain(value)
+    }
+    expect(file).toMatch(/^SUPABASE_ACCESS_TOKEN=$/m)
+  })
+
+  it('a store GH_TOKEN still switches the reviewer GitHub broker on, and is not in its env', async () => {
+    store.setSecret({ scope: { scopeType: 'workspace', workspace: 'example' }, key: 'GH_TOKEN', value: 'fake-gh-store-901974', actorUserId: 1 })
+    const { sm } = await seededModules()
+    const prevKb = process.env.CC_SESSION_KB_ACCESS
+    process.env.CC_SESSION_KB_ACCESS = '1'
+    process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-only-jwt-secret-901974'
+    try {
+      const reviewer = sm.buildSpawnEnv({ objective: fakeObjective(), homeDir: '/home/ccuser-a', sessionKind: 'reviewer' })
+      expect(reviewer.GH_TOKEN).toBeUndefined()
+      expect(JSON.stringify(reviewer)).not.toContain('fake-gh-store-901974')
+      expect(reviewer.CC_GITHUB_BROKER).toBe('1')
+      expect(reviewer.CC_SESSION_TOKEN).toMatch(/^ccs_/)
+    } finally {
+      if (prevKb === undefined) delete process.env.CC_SESSION_KB_ACCESS
+      else process.env.CC_SESSION_KB_ACCESS = prevKb
+    }
+  })
+})

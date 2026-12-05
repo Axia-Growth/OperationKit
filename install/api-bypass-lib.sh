@@ -24,6 +24,7 @@ OK_API_BYPASS_DENY=(
   /api/costs
   /api/intel
   /api/status
+  /api/home-screen-app
 )
 # The one carve-out: "who am I" for a caller that already holds a valid key.
 # Written as "<mode> <path>" so `prefix /api/auth/me` stays refused.

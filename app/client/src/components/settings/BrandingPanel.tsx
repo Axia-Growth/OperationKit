@@ -1,9 +1,9 @@
 import { useEffect, useId, useState } from 'react'
-import type { CSSProperties } from 'react'
-import { Card, CardHeader, CardBody } from '../ui/Card'
+import type { CSSProperties, ReactNode } from 'react'
+import { Card, CardBody } from '../ui/Card'
 import { Button } from '../ui/Button'
 import { CopyButton } from '../ui/CopyButton'
-import { Alert, Checkbox, Field, Input, SettingsSection, useConfirm } from '../ui'
+import { Alert, Checkbox, Field, Input, NavItem, SettingsSection, StatusChip, useConfirm } from '../ui'
 import type { Branding, BrandTokens } from '../../hooks/useBranding'
 import { invalidateBranding, brandTokenVars } from '../../hooks/useBranding'
 import { deriveAccent } from '@operationkit/shared'
@@ -63,18 +63,57 @@ export function brandingSavePayload(
   return out
 }
 
-const LOGO_SLOTS: Array<{ slot: 'wordmark' | 'wordmark-dark' | 'icon' | 'favicon'; label: string; help: string }> = [
-  { slot: 'wordmark', label: 'Wordmark (light bg)', help: 'Full logo with product name, shown on light surfaces.' },
-  { slot: 'wordmark-dark', label: 'Wordmark (dark bg)', help: 'Optional — falls back to the light-bg wordmark if unset.' },
-  { slot: 'icon', label: 'Icon', help: 'Square mark used for the sign-in page and collapsed nav; also generates app icons.' },
-  { slot: 'favicon', label: 'Favicon', help: 'Browser tab icon (.ico, .svg or .png). Falls back to the icon above if unset.' },
+// The logo kit (obj 902309, Calm layout obj 902315, Figma 36:4246): one mark,
+// four ways. Each row is one orientation with its light-ground file and, where
+// the kit has one, a dark-ground file. BrandLogo's pickLogo chooses per theme
+// and falls back (stacked → horizontal → mark → monogram) when a file is missing.
+type LogoSlot = 'wordmark' | 'wordmark-dark' | 'icon' | 'icon-dark' | 'stacked' | 'stacked-dark' | 'favicon'
+export const LOGO_ROWS: Array<{
+  key: string
+  label: string
+  help: string
+  variants: Array<{ slot: LogoSlot; label: string; ground: 'light' | 'dark' }>
+}> = [
+  {
+    key: 'horizontal',
+    label: 'Horizontal logo',
+    help: 'SVG or PNG, light and dark versions. Shown in the sidebar.',
+    variants: [
+      { slot: 'wordmark', label: 'Horizontal logo (light)', ground: 'light' },
+      { slot: 'wordmark-dark', label: 'Horizontal logo (dark)', ground: 'dark' },
+    ],
+  },
+  {
+    key: 'stacked',
+    label: 'Stacked logo',
+    help: 'Used on sign-in and empty states. Falls back to the horizontal logo.',
+    variants: [
+      { slot: 'stacked', label: 'Stacked logo (light)', ground: 'light' },
+      { slot: 'stacked-dark', label: 'Stacked logo (dark)', ground: 'dark' },
+    ],
+  },
+  {
+    key: 'mark',
+    label: 'Mark',
+    help: 'Square, at least 512 by 512. Also the phone home-screen icon: use a PNG there, iPhone ignores an SVG.',
+    variants: [
+      { slot: 'icon', label: 'Mark (light)', ground: 'light' },
+      { slot: 'icon-dark', label: 'Mark (dark)', ground: 'dark' },
+    ],
+  },
+  {
+    key: 'favicon',
+    label: 'Favicon',
+    help: 'The browser tab icon (.ico, .svg or .png). Falls back to the mark.',
+    variants: [{ slot: 'favicon', label: 'Favicon', ground: 'light' }],
+  },
 ]
 
 function HexInput({ value, onChange, disabled, label }: { value: string; onChange: (v: string) => void; disabled?: boolean; label: string }) {
   const auto = useId()
   const id = `hex${auto.replace(/:/g, '')}`
   return (
-    <div className="flex flex-wrap items-center gap-2 text-sm text-fg-1">
+    <div className="flex flex-wrap items-center gap-2 text-body-sm text-secondary">
       <label htmlFor={id} className="w-36 shrink-0">{label}</label>
       <input
         type="color"
@@ -82,7 +121,7 @@ function HexInput({ value, onChange, disabled, label }: { value: string; onChang
         value={/^#[0-9a-fA-F]{6}$/.test(value) ? value : '#000000'}
         onChange={e => onChange(e.target.value)}
         disabled={disabled}
-        className="h-9 w-10 shrink-0 cursor-pointer rounded-md border border-line bg-surface-1 outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
+        className="h-9 w-9 shrink-0 cursor-pointer rounded-md border border-line-strong bg-field p-0.5 outline-none focus-visible:ring-2 focus-visible:ring-accent-focus disabled:cursor-not-allowed disabled:opacity-50"
       />
       <Input
         id={id}
@@ -139,7 +178,7 @@ export function BrandingPanel() {
     return (
       <Card>
         <CardBody>
-          <p className="text-sm text-fg-2">Only an admin can view or change branding.</p>
+          <p className="text-body-sm text-secondary">Only an admin can view or change branding.</p>
         </CardBody>
       </Card>
     )
@@ -284,160 +323,141 @@ export function BrandingPanel() {
     if (ok) await clearLogo(slot)
   }
 
-  const assetUrl: Record<string, string | null> = {
+  const assetUrl: Record<LogoSlot, string | null> = {
     wordmark: branding?.wordmark_url ?? null,
     'wordmark-dark': branding?.wordmark_dark_url ?? null,
     icon: branding?.icon_url ?? null,
+    'icon-dark': branding?.icon_dark_url ?? null,
+    stacked: branding?.stacked_url ?? null,
+    'stacked-dark': branding?.stacked_dark_url ?? null,
     favicon: branding?.favicon_url ?? null,
   }
 
+  // Calm layout (obj 902315, Figma 36:4246): the form on the left in plain
+  // sections split by grey lines, the live preview beside it (below it on a
+  // phone). Save sits at the end of the form; Reset stays in its own danger
+  // zone, away from Save (polish F5).
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4" data-testid="branding-panel">
       {confirmDialog}
       {error && <Alert tone="alarm" title={error} />}
       {notice && !error && <Alert tone="verify" title={notice} />}
 
-      <Card>
-        <CardHeader
-          title="Brand"
-          actions={<Button size="sm" variant="primary" onClick={save} loading={saving}>Save</Button>}
-        />
-        <CardBody className="flex flex-col gap-4">
-          <Field
-            label="Product name"
-            id="branding-name"
-            hint={locked.has('name') ? 'Set via the OK_BRAND_NAME env var.' : undefined}
-            className="max-w-sm"
-          >
-            <Input
-              value={name}
-              onChange={e => setName(e.target.value)}
-              disabled={locked.has('name')}
-              maxLength={60}
+      <div className="grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(300px,380px)]">
+        <div className="flex min-w-0 flex-col divide-y divide-line-default rounded-xl border border-line-default bg-raised">
+          <BrandSection title="Product name" help="Shown in the sidebar, browser tab and emails.">
+            <div className="flex max-w-sm flex-col gap-1">
+              <Input
+                id="branding-name"
+                aria-label="Product name"
+                value={name}
+                onChange={e => setName(e.target.value)}
+                disabled={locked.has('name')}
+                maxLength={60}
+              />
+              {locked.has('name') && <span className="text-caption text-tertiary">Set via the OK_BRAND_NAME env var.</span>}
+            </div>
+            <Checkbox
+              checked={poweredBy}
+              onChange={e => setPoweredBy(e.target.checked)}
+              disabled={locked.has('powered_by')}
+              label="Show a small “Powered by” credit for the underlying platform on the sign-in page"
+              description="Off by default — leave it off for a fully white-labeled install."
             />
-          </Field>
+          </BrandSection>
 
-          <Checkbox
-            checked={poweredBy}
-            onChange={e => setPoweredBy(e.target.checked)}
-            disabled={locked.has('powered_by')}
-            label="Show a small “Powered by” credit for the underlying platform on the sign-in page"
-            description="Off by default — leave it off for a fully white-labeled install."
-          />
+          <BrandSection title="Logos" help="One mark, four ways. Missing ones fall back to the next one, then to a monogram. SVG, PNG or ICO, 2 MB max.">
+            <ul className="flex flex-col divide-y divide-line-default">
+              {LOGO_ROWS.map(row => (
+                <li key={row.key} className="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-start" data-logo-row={row.key}>
+                  <div className="min-w-0 sm:w-44 sm:shrink-0">
+                    <div className="text-body-strong text-primary">{row.label}</div>
+                    <div className="text-body-sm text-secondary">{row.help}</div>
+                  </div>
+                  <div className="flex min-w-0 flex-1 flex-wrap gap-3">
+                    {row.variants.map(v => (
+                      <LogoSlotTile
+                        key={v.slot}
+                        label={v.label}
+                        ground={v.ground}
+                        url={assetUrl[v.slot]}
+                        busy={uploading === v.slot}
+                        onUpload={file => void uploadLogo(v.slot, file)}
+                        onClear={() => void confirmClearLogo(v.slot, v.label)}
+                      />
+                    ))}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </BrandSection>
 
           {tokens && (
-            <div className="flex flex-col gap-3 border-t border-line-soft pt-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <HexInput label="Accent color" value={tokens.accent} onChange={setAccent} disabled={locked.has('accent')} />
-                  {locked.has('accent') && <span className="text-xs text-fg-3">env-locked</span>}
-                </div>
-                <p className="mt-1.5 text-xs text-fg-3 sm:pl-[9.5rem]">
-                  Your one brand color — primary buttons, links, focus rings and the selected-item marker.
-                  Pages, cards, navigation and text stay neutral in light and dark mode.
-                </p>
+            <BrandSection
+              title="Accent colour"
+              help="One colour drives buttons, links and highlights. Text on it flips to black or white so it stays readable."
+            >
+              <div className="flex items-center gap-2">
+                <HexInput label="Accent color" value={tokens.accent} onChange={setAccent} disabled={locked.has('accent')} />
+                {locked.has('accent') && <span className="text-caption text-tertiary">env-locked</span>}
               </div>
-              <div className="flex flex-col gap-2">
-                {DERIVED_FIELDS.map(f => {
-                  const auto = !pinned.has(f.key) && !locked.has(f.key)
-                  return (
-                    <div key={f.key} className="flex flex-wrap items-center gap-2">
-                      <HexInput
-                        label={f.label}
-                        value={tokens[f.key]}
-                        onChange={v => { if (auto) togglePinned(f.key, true); setToken(f.key, v) }}
-                        disabled={locked.has(f.key)}
-                      />
-                      {locked.has(f.key) ? (
-                        <span className="text-xs text-fg-3">env-locked</span>
-                      ) : (
-                        <Checkbox
-                          checked={auto}
-                          onChange={e => togglePinned(f.key, !e.target.checked)}
-                          aria-label={`${f.label}: auto from accent`}
-                          label={<span className="text-xs text-fg-2">Auto (from accent)</span>}
-                        />
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-              <details className="group rounded-md border border-line-soft bg-surface-0 px-3 py-2">
-                <summary className="cursor-pointer select-none rounded py-1.5 text-sm font-medium text-fg-1 outline-none focus-visible:ring-2 focus-visible:ring-accent/40">
-                  Advanced — status colors
-                  <span className="ml-2 font-normal text-fg-3">semantic, not brand; most installs never change these</span>
+              <p className="text-caption text-tertiary">
+                Pages, cards, navigation and text stay neutral in light and dark mode. “Needs you” stays orange and “Ready for review” stays violet whatever the accent.
+              </p>
+              <details className="group rounded-md border border-line-default bg-canvas px-3 py-2">
+                <summary className="cursor-pointer select-none rounded py-1.5 text-label text-primary outline-none focus-visible:ring-2 focus-visible:ring-accent-focus">
+                  Advanced colours
+                  <span className="ml-2 font-normal text-tertiary">hover, pressed and text shades; status colours</span>
                 </summary>
                 <div className="mt-3 flex flex-col gap-2 pb-1">
+                  {DERIVED_FIELDS.map(f => {
+                    const auto = !pinned.has(f.key) && !locked.has(f.key)
+                    return (
+                      <div key={f.key} className="flex flex-wrap items-center gap-2">
+                        <HexInput
+                          label={f.label}
+                          value={tokens[f.key]}
+                          onChange={v => { if (auto) togglePinned(f.key, true); setToken(f.key, v) }}
+                          disabled={locked.has(f.key)}
+                        />
+                        {locked.has(f.key) ? (
+                          <span className="text-caption text-tertiary">env-locked</span>
+                        ) : (
+                          <Checkbox
+                            checked={auto}
+                            onChange={e => togglePinned(f.key, !e.target.checked)}
+                            aria-label={`${f.label}: auto from accent`}
+                            label={<span className="text-caption text-secondary">Auto (from accent)</span>}
+                          />
+                        )}
+                      </div>
+                    )
+                  })}
+                  <p className="mt-2 text-caption text-tertiary">Status colours are semantic, not brand; most installs never change these.</p>
                   {SEMANTIC_FIELDS.map(f => (
                     <div key={f.key} className="flex items-center gap-2">
                       <HexInput label={f.label} value={tokens[f.key]} onChange={v => setToken(f.key, v)} disabled={locked.has(f.key)} />
-                      {locked.has(f.key) && <span className="text-xs text-fg-3">env-locked</span>}
+                      {locked.has(f.key) && <span className="text-caption text-tertiary">env-locked</span>}
                     </div>
                   ))}
                 </div>
               </details>
-            </div>
+            </BrandSection>
           )}
-        </CardBody>
-      </Card>
 
-      {tokens && branding && <LivePreview tokens={tokens} name={name} branding={branding} />}
+          <div className="flex flex-wrap items-center gap-3 px-5 py-4">
+            <Button variant="primary" onClick={save} loading={saving}>Save branding</Button>
+            <span className="text-caption text-tertiary">Applies everywhere at once; no reload.</span>
+          </div>
+        </div>
 
-      <Card>
-        <CardHeader title="Logos & favicon" eyebrow="SVG, PNG or ICO · 2MB max" />
-        <CardBody className="flex flex-col gap-4">
-          {LOGO_SLOTS.map(({ slot, label, help }) => (
-            <div key={slot} className="flex flex-wrap items-center gap-3">
-              <div
-                className="flex h-12 w-24 shrink-0 items-center justify-center rounded-md border border-line"
-                style={{ background: slot === 'wordmark-dark' ? '#0d1117' : '#ffffff' }}
-              >
-                {assetUrl[slot]
-                  ? <img src={assetUrl[slot]!} alt="" className="max-h-10 max-w-20 object-contain" />
-                  // The tile is a fixed light/dark preview background, so its hint
-                  // text is fixed too (fg-3 vanished on white in dark mode).
-                  : <span className="text-xs" style={{ color: slot === 'wordmark-dark' ? '#8b949e' : '#6b7280' }}>not set</span>}
-              </div>
-              {/* Below sm the label + description take their own full-width line above
-                  the preview and buttons; side by side they shrank to ~40px on a phone
-                  and read one word per line (card #901204). */}
-              <div className="order-first w-full min-w-0 sm:order-none sm:w-auto sm:flex-1">
-                <div className="text-sm text-fg-0">{label}</div>
-                <div className="text-xs text-fg-3">{help}</div>
-              </div>
-              <label className="shrink-0">
-                <input
-                  type="file"
-                  accept=".svg,.png,.ico,image/svg+xml,image/png,image/x-icon"
-                  aria-label={`Upload ${label}`}
-                  className="peer sr-only"
-                  disabled={uploading === slot}
-                  onChange={e => {
-                    const file = e.target.files?.[0]
-                    if (file) void uploadLogo(slot, file)
-                    e.target.value = ''
-                  }}
-                />
-                <span className="inline-flex h-8 cursor-pointer items-center rounded-md border border-line bg-surface-2 px-3 text-sm font-medium text-fg-0 transition-colors duration-fast hover:border-line-strong hover:bg-surface-3 peer-focus-visible:ring-2 peer-focus-visible:ring-accent">
-                  {uploading === slot ? 'Uploading…' : 'Upload'}
-                </span>
-              </label>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => void confirmClearLogo(slot, label)}
-                disabled={uploading === slot}
-              >
-                Clear
-              </Button>
-            </div>
-          ))}
-        </CardBody>
-      </Card>
+        {tokens && branding && <LivePreview tokens={tokens} name={name} branding={branding} />}
+      </div>
 
-      <Card>
-        <CardHeader title="Set this up with your coding agent" eyebrow="Copy-paste prompt" />
-        <CardBody className="flex flex-col gap-3">
+      <section className="rounded-xl border border-line-default bg-raised px-5 py-4" aria-labelledby="branding-agent-title">
+        <h3 id="branding-agent-title" className="text-heading text-primary">Set this up with your coding agent</h3>
+        <p className="mt-0.5 text-body-sm text-secondary">A copy-paste prompt that reads your website and sets the brand for you.</p>
+        <div className="mt-3 flex flex-col gap-3">
           <Field label="Company website" id="branding-website" className="max-w-sm">
             <Input
               type="url"
@@ -447,17 +467,17 @@ export function BrandingPanel() {
             />
           </Field>
           <div className="flex items-start gap-2">
-            <pre className="flex-1 whitespace-pre-wrap rounded-md border border-line bg-surface-1 p-3 font-mono text-xs text-fg-1">
+            <pre className="flex-1 whitespace-pre-wrap rounded-md border border-line-default bg-inset p-3 font-mono text-mono text-primary">
               {brandingAgentPrompt(websiteUrl)}
             </pre>
             <CopyButton size="sm" value={brandingAgentPrompt(websiteUrl)} />
           </div>
-          <p className="text-xs text-fg-3">
+          <p className="text-caption text-tertiary">
             Paste this into Claude Code (or any coding agent) pointed at this repo. Full reference: docs/branding.md.
             Using a custom domain? See docs/custom-domain.md.
           </p>
-        </CardBody>
-      </Card>
+        </div>
+      </section>
 
       {/* Danger zone — kept away from Save (polish F5). */}
       <SettingsSection
@@ -470,19 +490,81 @@ export function BrandingPanel() {
   )
 }
 
-/* Status pills in the live preview. They read the semantic tokens the
-   .brand-scope wrapper re-declares from the DRAFT colours (not the signal-*
-   tokens ui/Badge uses), so the preview shows what Save will produce. */
-const PREVIEW_STATUS_PILLS = [
-  { label: 'Done', tone: 'border-success/30 bg-success/10 text-success' },
-  { label: 'In review', tone: 'border-warning/30 bg-warning/10 text-warning' },
-  { label: 'Blocked', tone: 'border-danger/30 bg-danger/10 text-danger' },
-  { label: 'Working', tone: 'border-info/30 bg-info/10 text-info' },
-] as const
+/** One form section in the Calm layout: a heading, one help line, then the controls. */
+function BrandSection({ title, help, children }: { title: string; help: string; children: ReactNode }) {
+  const id = `branding-${title.toLowerCase().replace(/[^a-z]+/g, '-')}`
+  return (
+    <section aria-labelledby={id} className="flex flex-col gap-3 px-5 py-4">
+      <div>
+        <h3 id={id} className="text-heading text-primary">{title}</h3>
+        <p className="text-body-sm text-secondary">{help}</p>
+      </div>
+      {children}
+    </section>
+  )
+}
 
-/** Scoped live preview — applies the DRAFT tokens only to this subtree via
+/**
+ * One logo file: a preview on the ground it is drawn for (a fixed light or
+ * dark tile, whatever the page theme), Upload / Replace, and Clear once set.
+ */
+function LogoSlotTile({
+  label,
+  ground,
+  url,
+  busy,
+  onUpload,
+  onClear,
+}: {
+  label: string
+  ground: 'light' | 'dark'
+  url: string | null
+  busy: boolean
+  onUpload: (file: File) => void
+  onClear: () => void
+}) {
+  return (
+    <div className="flex items-center gap-2" data-logo-slot={label}>
+      {/* The tile is a fixed light / dark ground, so it paints that theme's own tokens. */}
+      <div className={ground === 'dark' ? 'theme-scope-dark rounded-md' : 'theme-scope-light rounded-md'}>
+        <div className="flex h-12 w-24 shrink-0 items-center justify-center rounded-md border border-line-default bg-canvas">
+          {url
+            ? <img src={url} alt="" className="max-h-10 max-w-20 object-contain" />
+            : <span className="text-caption text-tertiary">{ground === 'dark' ? 'Dark · not set' : 'Not set'}</span>}
+        </div>
+      </div>
+      <div className="flex flex-col items-start gap-1">
+        <label className="shrink-0">
+          <input
+            type="file"
+            accept=".svg,.png,.ico,image/svg+xml,image/png,image/x-icon"
+            aria-label={`Upload ${label}`}
+            className="peer sr-only"
+            disabled={busy}
+            onChange={e => {
+              const file = e.target.files?.[0]
+              if (file) onUpload(file)
+              e.target.value = ''
+            }}
+          />
+          <span className="inline-flex h-8 cursor-pointer items-center rounded-md border border-line-strong bg-raised px-3 text-label text-primary transition-colors duration-fast hover:bg-hover peer-focus-visible:ring-2 peer-focus-visible:ring-accent-focus">
+            {busy ? 'Uploading…' : url ? 'Replace' : 'Upload'}
+          </span>
+        </label>
+        {url && (
+          <Button size="sm" variant="ghost" onClick={onClear} disabled={busy} aria-label={`Clear ${label}`}>
+            Clear
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Scoped live preview — applies the DRAFT tokens only to these frames via
  * inline CSS custom properties, so editing doesn't repaint the whole app
- * until Save. */
+ * until Save. Shown on a light and a dark ground at once (obj 902315), so an
+ * admin sees the one accent work in both themes before saving. */
 function LivePreview({ tokens, name, branding }: { tokens: BrandTokens; name: string; branding: Branding }) {
   // Same variables applyBrandTokens sets on <html>, scoped to this subtree.
   // `.brand-scope` (index.css) re-declares the tokens DERIVED from them
@@ -493,28 +575,39 @@ function LivePreview({ tokens, name, branding }: { tokens: BrandTokens; name: st
   const style = brandTokenVars(safe) as CSSProperties
   const draft: Branding = { ...branding, name: name || branding.name, tokens }
   return (
-    <Card>
-      <CardHeader title="Live preview" eyebrow="Updates as you edit, before you Save" />
-      <CardBody>
-        {/* A picture of the brand, not controls (obj 900807): inert, so the
-            sample "Primary action" is not a second real primary on the page
-            and cannot take focus or clicks. */}
-        <div style={style} className="brand-scope flex flex-col gap-3 rounded-md border border-line bg-surface-0 p-4" inert data-brand-preview="">
-          <div className="flex flex-wrap items-center gap-4">
-            <BrandLogo branding={draft} size="md" />
-            <Button variant="primary" size="sm">Primary action</Button>
-            <Button variant="secondary" size="sm">Secondary</Button>
-            <a href="#preview" onClick={e => e.preventDefault()} className="text-sm font-medium text-accent hover:underline">A link</a>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {PREVIEW_STATUS_PILLS.map(p => (
-              <span key={p.label} className={`rounded-full border px-2 py-0.5 text-xs font-medium ${p.tone}`}>{p.label}</span>
-            ))}
-            <span className="rounded-md border border-line bg-surface-selected px-2 py-0.5 text-xs font-medium text-fg-0 shadow-[inset_2px_0_0_var(--accent-text)]">Selected row</span>
-            <span className="rounded-full border border-[color:var(--accent-line)] bg-[var(--accent-tint)] px-2 py-0.5 text-xs font-medium text-accent">Needs you</span>
+    <section aria-labelledby="branding-preview-title" className="flex flex-col gap-3 lg:sticky lg:top-4">
+      <div>
+        <h3 id="branding-preview-title" className="text-heading text-primary">Live preview</h3>
+        <p className="text-body-sm text-secondary">Updates as you edit, before you save.</p>
+      </div>
+      {(['light', 'dark'] as const).map(theme => (
+        <div key={theme} className={theme === 'dark' ? 'theme-scope-dark rounded-xl' : 'theme-scope-light rounded-xl'}>
+          {/* A picture of the brand, not controls (obj 900807): inert, so the
+              sample "Approve" is not a second real primary on the page and
+              cannot take focus or clicks. */}
+          <div style={style} className="brand-scope flex overflow-hidden rounded-xl border border-line-default bg-canvas" inert data-brand-preview={theme}>
+            <div className="flex w-44 shrink-0 flex-col gap-1 border-r border-line-default bg-sidebar p-2.5">
+              <div className="mb-1.5 min-w-0 overflow-hidden px-1 [&_img]:max-w-full"><BrandLogo branding={draft} theme={theme} size="sm" /></div>
+              <NavItem label="Needs you" icon="needs-you" count={3} countTone="needs" selected />
+              <NavItem label="Loops" icon="loops" />
+              <NavItem label="Bots" icon="bots" />
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col gap-2.5 p-3">
+              <p className="text-caption uppercase tracking-eyebrow text-tertiary">{theme === 'dark' ? 'Dark' : 'Light'}</p>
+              <p className="text-body-strong text-primary">Approve the pricing change?</p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StatusChip tone="needs" size="sm" />
+                <StatusChip tone="review" size="sm" />
+                <StatusChip tone="working" size="sm" />
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="primary" size="sm">Approve</Button>
+                <a href="#preview" onClick={e => e.preventDefault()} className="text-label text-accent-text hover:underline">A link</a>
+              </div>
+            </div>
           </div>
         </div>
-      </CardBody>
-    </Card>
+      ))}
+    </section>
   )
 }

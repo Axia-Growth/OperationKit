@@ -12,6 +12,7 @@ import { registerObjectiveOutputRoutes } from './objectives-output.js'
 import { registerObjectiveDesignRoutes } from './objectives-design.js'
 import { registerObjectiveProgressRoutes } from './objectives-progress.js'
 import { registerObjectiveOwnershipRoutes } from './objectives-ownership.js'
+import { registerObjectiveRequestReviewRoutes } from './objectives-request-review.js'
 import { registerObjectiveSpendRoutes } from './objectives-spend.js'
 
 const router = Router()
@@ -21,6 +22,7 @@ registerObjectiveCrudRoutes(router)
 registerObjectiveGoalDraftRoutes(router)
 registerObjectiveStatusRoutes(router)
 registerObjectiveOwnershipRoutes(router)
+registerObjectiveRequestReviewRoutes(router)
 registerObjectiveOutputRoutes(router)
 registerObjectiveProgressRoutes(router)
 registerObjectiveSpendRoutes(router)

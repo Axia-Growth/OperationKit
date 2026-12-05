@@ -505,7 +505,18 @@ describe('criterion 7 — every internal call the session prompts tell a card to
     'GET /supervisor/flags': 'board read (HA wake — wake-scoped since 901280)',
     'GET /full-access': 'Full access (HA wake)',
     'POST /full-access/cards/1/take-over': 'acts on another card (HA wake)',
+    // obj 902224 (docs/design/LOOPS.md §5.2, §8.5): "Close your loops" / "start one
+    // new loop" in the High Agency brief. Wake-scoped (HIGH_AGENCY_WAKE_ROUTES) to
+    // loops ITS bot owns in its workspace; never on the own-card list.
+    'GET /loops': 'board read of loops (HA wake: owned_by_bot list — wake-scoped since 902224)',
+    'GET /loops/1': 'reads a loop (HA wake: a loop its bot owns — wake-scoped since 902224)',
+    'POST /loops': 'starts a loop (HA wake: owned by its bot, in its workspace — wake-scoped since 902224)',
+    'POST /loops/1/updates': 'writes on a loop (HA wake: a loop its bot owns — wake-scoped since 902224)',
+    'POST /loops/1/cards': 'links cards to a loop (HA wake: its own loop + its own cards — wake-scoped since 902224)',
+    'POST /loops/1/complete': 'marks a loop complete (HA wake: a loop its bot owns — wake-scoped since 902224)',
   }
+  /** The loop calls above, each of which a genuine wake reaches through HIGH_AGENCY_WAKE_ROUTES. */
+  const WAKE_LOOP_CALLS = Object.keys(JAIL_REFUSED_FOLLOW_UP).filter((k) => / \/loops(\/|$)/.test(k))
 
   /** Every `curl … /api/internal/…` in the prompt sources, with method and a concrete path. */
   function promptCalls(): Array<{ file: string; method: string; path: string }> {
@@ -567,6 +578,15 @@ describe('criterion 7 — every internal call the session prompts tell a card to
       expect(seen.has(key), `stale follow-up entry: ${key}`).toBe(true)
       const [method, p] = key.split(' ')
       expect(matchCardSessionRoute(method, p), key).toBeNull()
+    }
+  })
+
+  it('every loop call in the High Agency brief is on the wake allow-list (obj 902224)', async () => {
+    const { matchWakeRoute } = await import('../lib/high-agency-wake-scope.js')
+    expect(WAKE_LOOP_CALLS.length).toBe(6)
+    for (const key of WAKE_LOOP_CALLS) {
+      const [method, p] = key.split(' ')
+      expect(matchWakeRoute(method, p), key).not.toBeNull()
     }
   })
 
@@ -633,6 +653,9 @@ describe('route matcher', () => {
         "POST ^\\/objectives$ create",
         "POST ^\\/pr-created$ pr",
         "GET ^\\/objectives\\/(\\d{1,12})$ own",
+        "GET ^\\/objectives\\/(\\d{1,12})\\/memory-log\\/(?:search|schema|rules|events\\/r?\\d{1,15}|calls\\/r?\\d{1,15}|cards\\/\\d{1,12}\\/timeline|entities\\/(?:person|company|decision|rule|card|pr)\\/[^/]{1,300}|digests\\/(?:card|session|call)\\/[^/]{1,120})$ own",
+        "POST ^\\/objectives\\/(\\d{1,12})\\/memory-log\\/sql$ own",
+        "GET ^\\/objectives\\/(\\d{1,12})\\/loop$ own",
       ]
     `)
   })

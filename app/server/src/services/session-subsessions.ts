@@ -275,6 +275,8 @@ export async function spawnReviewerSession(objective: Objective): Promise<string
     // Reviewer keeps the per-objective TESTCRED_* spread AFTER the consolidated base
     // env (unchanged order) — those are objective-scoped, orthogonal to secret tiering.
     env: { ...buildSpawnEnv({ objective, homeDir: account.homeDir, sessionKind: 'reviewer' }), ...credEnv },
+    // obj 901974: no service secret or store connection string reaches the reviewer.
+    reviewerEnv: true,
     seatEnv: seatCredentialEnv(account),
   })
 

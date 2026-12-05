@@ -96,15 +96,39 @@ export function captureSubdir(date: Date | string = new Date(), layout: CaptureL
   return captureDir('personal', date, layout).slice(workspaceDir('personal').length + 1)
 }
 
+/** The name the knowledge base root folder had when this pattern was a hard-coded literal. */
+export const LEGACY_KB_ROOT_NAME = 'second-brain'
+
+const CAPTURE_FOLDERS: Record<CaptureLayout, string> = {
+  decisions: 'decisions',
+  'log-by-month': '(?:decisions|log\\/\\d{4}-\\d{2})',
+}
+
 /**
  * Matches a touched file that is a capture doc in the vault. `log-by-month`
  * also keeps accepting `decisions/`, so docs written before (or during) a
  * layout switch are not reported as a capture gap.
+ *
+ * `kbRoot` (obj 902290) is the knowledge base root, as a path or a bare folder
+ * name; pass `knowledgeBaseRoot()`. Only its last segment is used, so a path
+ * reached through `~` or a symlink still matches. Left out, it is the legacy
+ * name, and the pattern is the literal this function returned before.
  */
-export function captureDocPattern(layout: CaptureLayout = captureLayout()): RegExp {
-  return layout === 'log-by-month'
-    ? /(?:^|\/)second-brain\/.*\/(?:decisions|log\/\d{4}-\d{2})\/[^/]+\.md$/
-    : /(?:^|\/)second-brain\/.*\/decisions\/[^/]+\.md$/
+export function captureDocPattern(layout: CaptureLayout = captureLayout(), kbRoot: string = LEGACY_KB_ROOT_NAME): RegExp {
+  const name = kbRoot.replace(/\/+$/, '').split('/').pop() || LEGACY_KB_ROOT_NAME
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?:^|\\/)${escaped}\\/.*\\/${CAPTURE_FOLDERS[layout]}\\/[^/]+\\.md$`)
+}
+
+/**
+ * Is `filePath` a capture doc inside the folder `root` (a workspace's own
+ * knowledge folder, whatever it is called and wherever it lives)? Same folders
+ * as `captureDocPattern`: `decisions/`, plus `log/YYYY-MM/` under `log-by-month`.
+ */
+export function isCaptureDocUnder(filePath: string, root: string, layout: CaptureLayout = captureLayout()): boolean {
+  const base = root.replace(/\/+$/, '')
+  if (!base || !filePath.startsWith(`${base}/`)) return false
+  return new RegExp(`(?:^|\\/)${CAPTURE_FOLDERS[layout]}\\/[^/]+\\.md$`).test(filePath.slice(base.length + 1))
 }
 
 /** Path fragments that mark a file write as a knowledge write (live poller scan). */

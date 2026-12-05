@@ -39,7 +39,6 @@ const KB_WRITE_MODULES: Record<string, number> = {
   'routes/docs.ts': 1, // PUT /api/docs/file (editor, MCP write_doc, card sessions)
   'routes/internal-vault.ts': 4, // append-note, append-touchpoint, update-field, create-contact
   'services/contacts.ts': 2, // createContact, patchContact
-  'services/loops.ts': 6, // migrate, create, body, status, meta, archive (a move)
   'services/granola-content.ts': 3, // draft status, draft body, hook videos
   'services/agent-chat/tools.ts': 1, // chat write_doc
   'services/kb-wiki/wiki.ts': 1,
@@ -52,6 +51,7 @@ const KB_WRITE_MODULES: Record<string, number> = {
   'services/doc-ingest/notes.ts': 2,
   'routes/decisions.ts': 1, // decisions/decision-log.md, through the injected noteWrite
   'services/agent-chat/bot-memory.ts': 2, // journal roll-over: archive month files, kept journal
+  'services/memory-log/backfill/cite-backfill.ts': 1, // §13 step 4: cites appended to a bot memory file (obj 902189)
 }
 
 /**
@@ -65,7 +65,6 @@ const STRICT_MODULES = [
   'routes/internal-vault.ts',
   'routes/kb-wiki.ts',
   'services/contacts.ts',
-  'services/loops.ts',
   'services/granola-content.ts',
 ]
 

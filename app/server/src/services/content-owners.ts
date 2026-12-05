@@ -36,7 +36,6 @@ export interface OwnerPaths {
   draftsDir: string
   hooksDir: string
   granolaDir: string
-  loopsDir: string
   ideasFile: string
   /** li-post-writer founder pack — the voice profile the drafts are written in. */
   founderPackDir: string
@@ -53,7 +52,6 @@ export function ownerPaths(owner: ContentOwner): OwnerPaths {
     draftsDir: path.join(wsRoot, 'content', 'drafts'),
     hooksDir: path.join(wsRoot, 'content', 'hooks'),
     granolaDir: path.join(wsRoot, 'content', 'granola'),
-    loopsDir: path.join(wsRoot, 'loops'),
     ideasFile: path.join(wsRoot, 'inbox', 'ideas.md'),
     founderPackDir,
     voicePatternsFile: path.join(founderPackDir, 'voice_patterns.md'),
@@ -133,13 +131,14 @@ export function clearGranolaKey(owner: ContentOwner): boolean {
 // ── Provisioning ─────────────────────────────────────────────────────────────
 
 /**
- * Create the owner's four content stream directories (plus the ideas inbox) if
- * absent, chowned to the vault user so Claude sessions can write them. Idempotent.
+ * Create the owner's three content stream directories (plus the ideas inbox) if
+ * absent (the old `loops/` folder is no longer created: loops live in the
+ * database since obj 902226, docs/design/LOOPS.md), chowned to the vault user so Claude sessions can write them. Idempotent.
  */
 export function ensureVaultDirs(owner: ContentOwner): string[] {
   const p = ownerPaths(owner)
   const created: string[] = []
-  for (const dir of [p.granolaDir, p.draftsDir, p.hooksDir, p.loopsDir, path.dirname(p.ideasFile)]) {
+  for (const dir of [p.granolaDir, p.draftsDir, p.hooksDir, path.dirname(p.ideasFile)]) {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true })
       created.push(dir)
@@ -167,8 +166,10 @@ export function routineTemplate(owner: ContentOwner): string {
       `For each NEW meeting write the content streams into\n` +
       `${vaultBase()}/workspaces/${owner.vault_workspace}/ exactly per the skill:\n` +
       `raw meeting note (content/granola/), LinkedIn draft(s) = the posting queue\n` +
-      `(content/drafts/), short-form hooks (content/hooks/), ideas (inbox/ideas.md) and\n` +
-      `open loops (loops/). Idempotency lives in content/granola/.processed.json.\n\n` +
+      `(content/drafts/), short-form hooks (content/hooks/) and ideas (inbox/ideas.md).\n` +
+      `Idempotency lives in content/granola/.processed.json.\n\n` +
+      `Action items are NOT written to a loops/ folder any more: hand each one to the owner's\n` +
+      `bot, which starts or updates a loop for it (Loops, docs/design/LOOPS.md §8.1).\n\n` +
       `Before drafting, run the voice-profile step: if the founder pack\n` +
       `skills/li-post-writer/references/founders/${owner.founder_slug}/voice_patterns.md is\n` +
       `missing or stale, build it from THIS owner's own speech in their transcripts first —\n` +
@@ -182,7 +183,7 @@ export function routineTemplate(owner: ContentOwner): string {
     category: 'content',
     completion_goal:
       `For every new Granola meeting in the lookback window, ${owner.vault_workspace}'s content ` +
-      `streams are written (raw note, LinkedIn draft(s), hooks, ideas, loops), each draft is ` +
+      `streams are written (raw note, LinkedIn draft(s), hooks, ideas), each draft is ` +
       `written against the ${owner.founder_slug} founder voice pack, and each meeting is ` +
       `recorded in the engine JSON processed store. No rows written to ` +
       `granola_processed_meetings or granola_action_items.`,

@@ -22,6 +22,13 @@
  *        --skip-vault  (DB only; the vault fold is run separately)
  *        --retire-source-vault  (rename the source tree to _archived-<slug>
  *                                once every file is accounted for)
+ *        --memory-dir  (default $CC_MEMORY_DIR, else memory/ next to --db)
+ *        --skip-memory (leave the event-log memory files alone)
+ *
+ * Event-log memory (obj 902185, EVENT-LOG-MEMORY.md §12): unless --skip-memory, the
+ * source workspace's memory files are folded into the target's (new uids, meta.from)
+ * and then PURGED from the source (reason workspace_removed, recorded in the ledger).
+ * The memory folder is backed up into --backup-dir first; that copy is the undo.
  *
  * Exit 0 = done (or a clean dry-run). Exit 1 = refused or rolled back.
  * Conflicts are printed and written to <backup-dir>/conflicts-<ts>.json as
@@ -33,6 +40,9 @@ import { execFileSync } from 'child_process'
 import Database from 'better-sqlite3'
 import { backupDatabase } from './db-backup.js'
 import { planMerge, applyMerge, unarchiveWorkspace } from '../services/workspace-merge.js'
+import { backupMemoryDir } from './db-backup.js'
+import { initMemoryPurgeLedgerSchema } from '../db/schema/memory-purge-ledger.js'
+import { mergeWorkspaceMemory } from '../services/memory-log/privacy.js'
 import { inventoryWorkspace, formatInventory } from '../services/workspace-leftovers.js'
 import {
   moveVaultTree,
@@ -52,6 +62,8 @@ export interface Args {
   backupDir: string
   skipVault: boolean
   retireSourceVault: boolean
+  memoryDir: string
+  skipMemory: boolean
 }
 
 export function parseArgs(argv: string[]): Args {
@@ -70,6 +82,8 @@ export function parseArgs(argv: string[]): Args {
     backupDir: get('--backup-dir') || '/tmp/ws-merge-backups',
     skipVault: argv.includes('--skip-vault'),
     retireSourceVault: argv.includes('--retire-source-vault'),
+    memoryDir: get('--memory-dir') || process.env.CC_MEMORY_DIR || path.join(path.dirname(get('--db') || process.env.DB_PATH || '/app/data/command-center.db'), 'memory'),
+    skipMemory: argv.includes('--skip-memory'),
   }
 }
 
@@ -166,6 +180,16 @@ async function main(): Promise<number> {
   } else if (!a.skipVault) {
     line('  vault: SKIPPED — pass --vault-root to include the KB fold (or --skip-vault to silence this)')
   }
+  // Event-log memory: the memory store reads its folder from the environment.
+  process.env.CC_MEMORY_DIR = a.memoryDir
+  const hasMemory = !a.skipMemory && fs.existsSync(a.memoryDir)
+  if (hasMemory) {
+    const mem = mergeWorkspaceMemory(a.from, a.to, { requestedBy: 'workspace-merge' })
+    line(`  memory: ${mem.files.map(f => `${f.file} ${f.events} event(s) / ${f.calls} call(s)`).join(', ') || 'no memory files for this workspace'}` +
+      ' — copied to the target, then purged from the source (workspace_removed)')
+  } else {
+    line(`  memory: SKIPPED${a.skipMemory ? ' (--skip-memory)' : ` — no memory folder at ${a.memoryDir}`}`)
+  }
   for (const w of plan.warnings) line(`  WARN  ${w}`)
 
   if (!a.apply) {
@@ -191,6 +215,16 @@ async function main(): Promise<number> {
     return 1
   }
 
+  if (hasMemory) {
+    const memSnap = path.join(a.backupDir, `memory-${stamp}`)
+    const m = await backupMemoryDir(a.memoryDir, memSnap)
+    if (!m.ok) {
+      console.error('REFUSING: the memory folder backup failed its integrity check. Nothing was changed.')
+      return 1
+    }
+    line(`  backup(memory): ${memSnap}  (${m.files.length} file(s), ${m.bytes} bytes)`)
+  }
+
   // ---- mutate --------------------------------------------------------------
   const db = new Database(a.db)
   let report
@@ -203,6 +237,20 @@ async function main(): Promise<number> {
     db.close()
   }
   line(`  merged. ${a.from}=${report.verified.from}, ${a.to}=${report.verified.to}; '${a.from}' archived (row kept).`)
+
+  if (hasMemory) {
+    const mdb = new Database(a.db)
+    try {
+      initMemoryPurgeLedgerSchema(mdb)
+      const mem = mergeWorkspaceMemory(a.from, a.to, { apply: true, requestedBy: 'workspace-merge', db: mdb })
+      for (const f of mem.files) line(`  memory folded: ${f.file} events=${f.copied_events ?? 0} calls=${f.copied_calls ?? 0} (dup ${f.duplicate_calls ?? 0}); purged ${f.purged ?? 0} row(s) from the source`)
+    } catch (err) {
+      console.error(`MEMORY FOLD FAILED: ${(err as Error).message}. The board merge stands; the memory backup above is intact.`)
+      return 1
+    } finally {
+      mdb.close()
+    }
+  }
 
   if (vaultPlan && a.vaultRoot) {
     vaultPlan = moveVaultTree(path.join(a.vaultRoot, a.from), path.join(a.vaultRoot, a.to), a.from, { apply: true })
@@ -242,7 +290,7 @@ async function main(): Promise<number> {
   )
   line(`  conflict log:  ${conflictLog}`)
   line()
-  line('Reverse: restore the DB snapshot above and un-tar the vault archive. Nothing was deleted.')
+  line(`Reverse: restore the DB snapshot above and un-tar the vault archive${hasMemory ? ', and copy the memory backup folder back (the source memory was purged)' : '. Nothing was deleted'}.`)
   return 0
 }
 

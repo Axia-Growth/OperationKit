@@ -2,6 +2,9 @@ import { Router } from 'express'
 import { registerInternalDeployRoutes } from './internal-deploy.js'
 import { registerInternalProgressRoutes } from './internal-progress.js'
 import { registerInternalMemoryRoutes } from './internal-memory.js'
+import { registerInternalLoopRoutes } from './internal-loop.js'
+import { registerInternalLoopWakeRoutes } from './internal-loop-wake.js'
+import { registerInternalMemoryLogRoutes } from './memory.js'
 import { registerInternalHermesRoutes } from './internal-hermes.js'
 import { registerInternalCreateRoutes } from './internal-create.js'
 import { registerInternalPreviewRoutes } from './internal-preview.js'
@@ -20,6 +23,9 @@ registerInternalProgressRoutes(router)
 registerInternalGmailRoutes(router)
 // obj 900955: a sandboxed card writes ARTIFACT.md / scratch / live files here (own session token only).
 registerInternalMemoryRoutes(router)
+registerInternalLoopRoutes(router) // obj 902221: a worker reads its card's loop
+registerInternalLoopWakeRoutes(router) // obj 902224: a High Agency wake works the loops its bot owns
+registerInternalMemoryLogRoutes(router)
 registerInternalHermesRoutes(router)
 registerInternalReposRoutes(router)
 // obj 900972: what a card session of a Full access bot may do (session token only).

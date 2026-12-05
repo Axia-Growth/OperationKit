@@ -12,9 +12,11 @@ import { startPoller } from './services/state-poller.js'
 import { logPreviewSpoolHealth } from './services/preview-spool.js'
 import authRouter from './routes/auth.js'
 import brandingRouter, { renderBrandedIndex } from './routes/branding.js'
+import { pwaPublicRouter, homeScreenAppRouter } from './routes/home-screen-app.js'
 import { mountSpaFallback } from './lib/spa-fallback.js'
 import agentKeyWebhooksRouter from './routes/agent-key-webhooks.js'
 import { startAgentWebhooks } from './services/agent-webhooks.js'
+import loopsRouter from './routes/loops.js'
 import { agentKeyGuard } from './middleware/agent-key-guard.js'
 import objectivesRouter from './routes/objectives.js'
 import boardTriageRouter from './routes/board-triage.js'
@@ -27,6 +29,9 @@ import feedRouter from './routes/feed.js'
 import shellRouter from './routes/shell.js'
 import docsRouter from './routes/docs.js'
 import filesRouter from './routes/files.js'
+import memoryRouter from './routes/memory.js'
+import memoryCallsRouter from './routes/memory-calls.js'
+import memoryPrivacyRouter from './routes/memory-privacy.js'
 import cardBrowserSessionRouter from './routes/card-browser-session.js'
 import secretsBrokerRouter from './routes/secrets-broker.js'
 import sessionBrokerRouter from './routes/session-broker.js'
@@ -118,8 +123,12 @@ import { notifyBotMessage } from './services/agent-chat/sidebar-live.js'
 import { recoverInterruptedTurns } from './services/agent-chat/long-turns.js'
 import { startFollowupDelivery } from './services/agent-chat/followup-wake.js'
 import { startDevOpsTicks } from './services/dev-ops/tick.js'
-import { startOpenLoopsDigestHook } from './services/agent-chat/open-loops-hook.js'
+import { startBotJournalRollHook } from './services/agent-chat/bot-memory-hook.js'
 import { startChatDeployReconciler } from './services/agent-chat/chat-deploy-report.js'
+import { startMemoryIngest } from './services/memory-log/ingest/tick.js'
+import { startLoopSweep } from './services/loops/sweep-host.js'
+import { startMemoryConsolidate } from './services/memory-log/consolidate.js'
+import { startMemoryRetention } from './services/memory-log/retention.js'
 
 import { startStandingMergeSweeper } from './services/standing-merge.js'
 import { startHighAgencySupervisor } from './services/high-agency-supervisor-scheduler.js'
@@ -128,7 +137,6 @@ import { listAgents } from './services/agent-chat/engine.js'
 import { startFlowEngine } from './services/flow-engine.js'
 import { startCanaryHarnessScheduler } from './services/canary-harness.js'
 import { startKitchenLoop } from './services/kitchen-loop.js'
-import { startBriefingNudgeScheduler } from './services/briefing-nudge.js'
 import { startPostHogHotOwnerScheduler } from './services/posthog-hot-owner-scheduler.js'
 import { startCiFeedbackBridge } from './services/ci-feedback-bridge.js'
 import { startDevFeedbackBridge } from './services/dev-feedback-bridge.js'
@@ -286,11 +294,15 @@ app.use('/api/objectives', needsSecretRouter)  // obj 718944: /:id/needs-secret 
 app.use('/api/objectives', objectivesRouter)
 app.use('/api/sessions', sessionsRouter)  // obj 901867: Running work — a person's sessions in ONE workspace (read-only)
 app.use('/api/decisions', decisionsRouter)  // obj 901059: decision briefings, Q&A threads, outcome, learning log (worker CC_SESSION_TOKEN or login)
+app.use('/api/loops', loopsRouter)  // obj 902218: loops (bot-owned projects a person signs off): feed, summary, detail, owner-bot writes, browser-only close; off until settings.loops_enabled='1'
 app.use('/api/board-triage', boardTriageRouter)  // Needs You bulk triage: people in the browser only, audited per batch + per card (obj 900869)
 app.use('/api/costs', costsRouter)  // /api/costs/summary, /daily, /by-objective, /by-account
 app.use('/api', feedRouter)  // /api/projects/:project/feed, /api/feed/all
 app.use('/api/docs', docsRouter)  // /api/docs/tree, /api/docs/file
 app.use('/api/files', filesRouter)  // read-only workspace-scoped search/stat/download of non-markdown files (obj 715485)
+app.use('/api/memory', memoryCallsRouter)  // call intake for the event log: mci_ token or a member in the browser; Granola/Supercut/phone/upload (obj 902184; writes off until settings.memory_call_ingest_enabled='1')
+app.use('/api/memory', memoryPrivacyRouter)  // forget a person / company / my messages, call visibility moves, retention: recorded purges that really remove bytes (obj 902185; admin in the browser)
+app.use('/api/memory', memoryRouter)  // read-only event-log search: FTS + read + constrained SQL, workspace from the caller (obj 902183; off until settings.memory_tools_enabled='1')
 app.use('/api/card-browser', cardBrowserSessionRouter)  // POST /session: a card's browser gets a short-lived, read-only sign-in to the public site (CC_SESSION_TOKEN only; obj 901106)
 app.use('/api/secrets-broker', secretsBrokerRouter)  // use-without-reveal: list secret names + host-allowlisted HTTPS proxy (obj 715532)
 app.use('/api/session-broker', sessionBrokerRouter)  // card sessions reach GitHub / Google / workspace MCP without holding the credential (obj 901743)
@@ -383,6 +395,8 @@ app.use('/api/dev-changelog', devChangelogRouter)          // A12-A16: internal 
 
 // Product name + logo for the sign-in page (no auth; obj 719935)
 app.use('/api/branding', brandingRouter)
+app.use('/api/pwa', pwaPublicRouter)  // obj 902333: PUBLIC (Access bypass): Home Screen app start_url, pairing, Access-session refresh. Needs the device's pass cookie; same-origin redirects only
+app.use('/api/home-screen-app', homeScreenAppRouter)  // obj 902333: signed in + behind Access: pairing codes, this-device enrol, list/revoke passes
 
 // Health check
 app.get('/api/health', (_req, res) => {
@@ -579,14 +593,30 @@ if (scratchVerdict.scratch) {
   // Operation Kit Dev operator tools (obj 901424): merge updated branches once CI is
   // green, and settle update.sh deploys after the restart they cause. Host only.
   startDevOpsTicks()
-  // Open-loop tracking (obj 901382): when a High Agency wake of a bot that tracks
-  // loops ends, post its waiting-on-owner list into the bot's chat thread. Host
-  // only. Off: settings.open_loops_bots = '0'.
-  startOpenLoopsDigestHook()
+  // Bot memory (obj 901500): when a High Agency wake ends, archive the oldest
+  // journal entries. Host only. (The open-loops digest that shared this hook was
+  // removed in obj 902226.)
+  startBotJournalRollHook()
   // Deploy on your word (obj 901393): after a chat deploy restarts the server,
   // settle it (live / rolled back / failed) and post the outcome into the same
   // chat thread, plus a card line on each card it made live. Host only.
   startChatDeployReconciler()
+  // Event-log ingest (obj 902181, docs/design/EVENT-LOG-MEMORY.md §5): tails the
+  // board, audit, run, transcript and chat tables into the append-only memory
+  // files every 15s. Host only. OFF until settings.memory_log_enabled = '1'.
+  startMemoryIngest()
+  // Nightly pointer pass over the event log (obj 902188, EVENT-LOG-MEMORY.md §11):
+  // incremental, cited journal updates from a per-bot cursor, no model.
+  // Host only. OFF until settings.memory_consolidate_enabled = '1', and writes only
+  // for bots on memory_derived_notes_bots. Never starts or edits a routine.
+  startMemoryConsolidate()
+  startMemoryRetention()  // nightly retention purges (obj 902185); a no-op while every memory_retention_days:* setting is empty
+  // Loop sweep (obj 902224, docs/design/LOOPS.md §8.6): every 5 minutes, no model —
+  // mirror linked cards' moves onto their loop, mark loops stuck / unstuck and wake
+  // the owner, idle nudges for High Agency bots, withdraw loop-only decisions on
+  // closed loops, and the loops:* bell alerts. Host only. A no-op until
+  // settings.loops_enabled = '1'.
+  startLoopSweep()
 
   // Standing merge (obj 901388): a bot's own passed PR is merged under the owner's
   // merge grant without being asked, ONLY when that grant has "Merge without asking
@@ -611,9 +641,6 @@ if (scratchVerdict.scratch) {
   // six-phase machine in SHADOW only — dry-run ideate, read-only oracle, drift
   // snapshots, logged-only pause gates. Nothing emits to the board.
   startKitchenLoop()
-
-  // Start Assistant morning-nudge scheduler (daily 07:00 America/New_York Telegram digest)
-  startBriefingNudgeScheduler()
 
   // Start the PostHog hot_owner sync schedule (obj 900091) — weekdays 08:00-19:30
   // America/New_York, every 30 min. Deterministic, no LLM spawn. Gated independently

@@ -9,6 +9,7 @@ import {
   type ToastRegionProps,
 } from '@ui-sdk/react/toast'
 import { cn } from './cn'
+import { TOAST_PANEL } from './Alert'
 
 /* Toaster — transient feedback ("Started", "Blocked: …") on the UI SDK toast
    (obj 900819). Every toast is announced once through the SDK's shared live
@@ -28,7 +29,7 @@ export const toast = createToaster()
 
 /** Dot colour per SDK toast type (data-type on the toast). */
 const DOT =
-  'bg-status-working group-data-[type=success]:bg-success group-data-[type=warning]:bg-warning group-data-[type=error]:bg-danger group-data-[type=loading]:bg-fg-3'
+  'bg-accent-solid group-data-[type=success]:bg-sig-ok group-data-[type=warning]:bg-sig-warn group-data-[type=error]:bg-sig-bad group-data-[type=loading]:bg-[color:var(--text-tertiary)]'
 
 export function Toaster({
   toaster = toast,
@@ -49,15 +50,15 @@ export function Toaster({
       className="fixed inset-auto bottom-4 right-4 m-0 w-[320px] max-w-[calc(100vw-2rem)] overflow-visible border-0 bg-transparent p-0 [&>ol]:flex [&>ol]:flex-col [&>ol]:gap-2"
     >
       {() => (
-        <SdkToast className="group pointer-events-auto flex gap-2.5 rounded-lg border border-line bg-surface-3 p-3 shadow-float data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 transition-opacity duration-fast ease-out">
-          <span className={cn('mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full', DOT)} aria-hidden="true" />
-          <div className="min-w-0 flex-1 text-sm leading-relaxed">
-            <ToastTitle className="break-words font-medium text-fg-0" />
-            <ToastDescription className="break-words text-fg-2" />
+        <SdkToast className={cn('group', TOAST_PANEL, 'w-full data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 transition-opacity duration-fast ease-out')}>
+          <span className={cn('mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full', DOT)} aria-hidden="true" />
+          <div className="min-w-0 flex-1 text-body-sm">
+            <ToastTitle className="break-words font-medium text-on-inverse" />
+            <ToastDescription className="break-words text-on-inverse/70" />
           </div>
           <ToastClose
             aria-label="Dismiss"
-            className="-mr-1 -mt-1 grid h-6 w-6 shrink-0 place-items-center rounded text-fg-3 transition-colors duration-fast hover:bg-surface-4 hover:text-fg-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
+            className="-mr-1 grid h-6 w-6 shrink-0 place-items-center rounded text-on-inverse/70 transition-colors duration-fast hover:text-on-inverse focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus"
           >
             <X aria-hidden="true" className="h-3.5 w-3.5" />
           </ToastClose>

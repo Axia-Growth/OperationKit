@@ -67,6 +67,36 @@ export function useConfirm() {
   return { confirm, confirmDialog }
 }
 
+/** The confirm modal's look without the dialog (Figma 32:1509): title,
+ *  message, Cancel (secondary) and the confirm (primary, or the solid
+ *  destructive button when `danger`). The components preview draws this;
+ *  ConfirmDialog below renders the same layout inside the alert dialog. */
+export function ConfirmPanel({
+  title,
+  message,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  danger,
+  onConfirm,
+  onCancel,
+}: ConfirmOptions & { onConfirm?: () => void; onCancel?: () => void }) {
+  return (
+    <div className={CONFIRM_PANEL}>
+      <h2 className={CONFIRM_TITLE}>{title}</h2>
+      {message && <div className={CONFIRM_MESSAGE}>{message}</div>}
+      <div className={CONFIRM_ACTIONS}>
+        <Button variant="secondary" size="sm" onClick={onCancel}>{cancelLabel}</Button>
+        <Button variant={danger ? 'destructive' : 'primary'} size="sm" onClick={onConfirm}>{confirmLabel}</Button>
+      </div>
+    </div>
+  )
+}
+
+const CONFIRM_PANEL = 'w-full max-w-sm rounded-xl border border-line-default bg-raised p-5 text-primary shadow-modal'
+const CONFIRM_TITLE = 'text-heading text-primary'
+const CONFIRM_MESSAGE = 'mt-2 text-body-sm text-secondary'
+const CONFIRM_ACTIONS = 'mt-5 flex justify-end gap-2'
+
 export function ConfirmDialog({
   open,
   title,
@@ -88,15 +118,15 @@ export function ConfirmDialog({
         else onCancel()
       }}
     >
-      <AlertDialogBackdrop className="cc-backdrop-in fixed inset-0 z-50 bg-[var(--scrim)]" />
-      <AlertDialogContent className="cc-pop-in fixed inset-0 z-50 m-auto h-fit w-[calc(100%-2rem)] max-w-sm rounded-xl border border-line bg-surface-1 p-5 text-fg-0 shadow-float outline-none">
-        <AlertDialogTitle className="font-display text-lg font-semibold tracking-tight text-fg-0">{title}</AlertDialogTitle>
-        {message && <AlertDialogDescription className="mt-2 text-sm leading-relaxed text-fg-2">{message}</AlertDialogDescription>}
-        <div className="mt-5 flex justify-end gap-2">
-          <AlertDialogClose value="cancel" render={<Button variant="ghost" size="sm" />}>
+      <AlertDialogBackdrop className="cc-backdrop-in fixed inset-0 z-50 bg-scrim" />
+      <AlertDialogContent className={`cc-pop-in fixed inset-0 z-50 m-auto h-fit w-[calc(100%-2rem)] outline-none ${CONFIRM_PANEL}`}>
+        <AlertDialogTitle className={CONFIRM_TITLE}>{title}</AlertDialogTitle>
+        {message && <AlertDialogDescription className={CONFIRM_MESSAGE}>{message}</AlertDialogDescription>}
+        <div className={CONFIRM_ACTIONS}>
+          <AlertDialogClose value="cancel" render={<Button variant="secondary" size="sm" />}>
             {cancelLabel}
           </AlertDialogClose>
-          <AlertDialogClose value="confirm" render={<Button variant={danger ? 'danger' : 'primary'} size="sm" />}>
+          <AlertDialogClose value="confirm" render={<Button variant={danger ? 'destructive' : 'primary'} size="sm" />}>
             {confirmLabel}
           </AlertDialogClose>
         </div>

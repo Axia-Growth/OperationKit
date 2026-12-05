@@ -45,6 +45,8 @@ describe('legacy redirects (obj 900495)', () => {
     ['/settings/agents', '/agents?tab=registry'],
     ['/settings/agents-skills', '/agents?tab=registry'],
     ['/settings/platform', '/jobs#host-cron'],
+    // obj 902316: the org-wide Loops list became the Feed.
+    ['/loops', '/feed'],
   ])('%s → %s', async (from, to) => {
     expect(await landOn(from)).toBe(to)
   })
@@ -60,7 +62,7 @@ describe('legacy redirects (obj 900495)', () => {
 
 describe('removed unfinished surfaces redirect to the board (obj 900543)', () => {
   it.each([
-    '/loops', '/feed', '/strategies', '/strategy', '/strategy/12',
+    '/strategies', '/strategy', '/strategy/12',
     '/development', '/development/DEV-4', '/feedback', '/status', '/contacts',
   ])('%s → /', async (from) => {
     expect(await landOn(from)).toBe('/')
@@ -68,6 +70,9 @@ describe('removed unfinished surfaces redirect to the board (obj 900543)', () =>
 
   it('does not swallow live routes that share a prefix', async () => {
     expect(await landOn('/knowledge/setup')).toBe('/knowledge/setup')
+    // obj 902316: /feed is the loops Feed, and a loop's own page /loops/<id> is not redirected.
+    expect(await landOn('/feed')).toBe('/feed')
+    expect(await landOn('/loops/12')).toBe('/loops/12')
     expect(await landOn('/jobs')).toBe('/jobs')
   })
 })

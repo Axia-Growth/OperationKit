@@ -91,10 +91,9 @@ describe('Board card never grows past its lane (obj 901131)', () => {
       expect(title.className).toMatch(/\[overflow-wrap:anywhere\]/)
       expect(title.className).toMatch(/\bmin-w-0\b/)
 
-      const summary = container.querySelector('[data-testid="card-summary"]')!
-      expect(summary.textContent).toContain(LONG_URL)
-      expect(summary.className).toMatch(/\[overflow-wrap:anywhere\]/)
-      expect(summary.className).toMatch(/\bline-clamp-2\b/)
+      // obj 902312: the Calm board card carries no summary (it lives in the
+      // card drawer), so a long summary cannot widen the tile either.
+      expect(container.querySelector('[data-testid="card-summary"]')).toBeNull()
 
       // Single-token chips: each long label sits in a truncating box that may shrink.
       const project = Array.from(container.querySelectorAll('span')).find(s => s.getAttribute('title') === LONG_TOKEN)!

@@ -35,6 +35,7 @@
 import type { Database } from 'better-sqlite3'
 import { getInitialStatus } from '@operationkit/shared'
 import { depthForParent } from '../../lib/objective-depth.js'
+import { linkInheritedLoop } from '../loops/cards.js'
 import { findOpenDuplicate, isDuplicateGuardEnabled, recordDedupe } from '../../lib/objective-dedupe.js'
 import { authorizeBotJob, type AuthorizeRefusal, type BotJobPrincipal } from './bot-authorization.js'
 import { claimBotJobSession, decideBotJobStart, type StartDecision } from './bot-job-start.js'
@@ -95,6 +96,11 @@ export interface CreateBotJobInput {
   /** Skip the title duplicate guard (never skips idempotency). */
   force?: boolean
   now?: Date
+  /**
+   * obj 902221: run inside the filing transaction, right after the insert (chat
+   * create_objective links the card to its loop here). A throw rolls the card back.
+   */
+  afterInsert?: (db: Database, objectiveId: number) => void
 }
 
 export type CreateBotJobResult =
@@ -219,6 +225,8 @@ export function createBotJob(db: Database, input: CreateBotJobInput): CreateBotJ
         trimmed(input.completionGoal, 2000) || null,
       )
     const id = Number(info.lastInsertRowid)
+    linkInheritedLoop(db, id) // obj 902217: a child of a loop card joins its loop
+    input.afterInsert?.(db, id)
     // The thread linkage the existing chat UI already reads.
     db.prepare('INSERT OR IGNORE INTO agent_chat_cards (objective_id, user_id, agent_slug) VALUES (?, ?, ?)').run(id, principal.userId, principal.agentSlug)
     // owner_bot is NOT NULL on this table: '' = a chat bot outside the registry

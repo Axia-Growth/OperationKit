@@ -64,6 +64,17 @@ export function initBotCardWakesSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_bot_card_wake_self_actions ON bot_card_wake_self_actions(slug, objective_id, from_event_id);
   `)
+  // obj 902221 (docs/design/LOOPS.md §8.3): a wake about a LOOP carries its id.
+  // Additive and nullable: a card wake outside any loop keeps NULL. A wake about
+  // the loop as a whole (a loop-only decision answered, a send-back, a helper's
+  // reply, the sweep's stuck / idle nudges) has no card: objective_id = 0.
+  try {
+    const cols = db.prepare('PRAGMA table_info(bot_card_wakes)').all() as Array<{ name: string }>
+    if (!cols.some(c => c.name === 'loop_id')) db.exec('ALTER TABLE bot_card_wakes ADD COLUMN loop_id INTEGER')
+    db.exec('CREATE INDEX IF NOT EXISTS idx_bot_card_wakes_loop ON bot_card_wakes(slug, loop_id, created_at)')
+  } catch (err) {
+    console.error('[card-wakes] loop_id column failed:', (err as Error).message)
+  }
   try {
     db.prepare("DELETE FROM bot_card_wake_self_actions WHERE created_at < datetime('now', '-7 days')").run()
   } catch (err) {

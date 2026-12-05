@@ -413,7 +413,9 @@ router.get('/me', requireAuth, async (req: AuthRequest, res) => {
       kind: 'legacy',
       id: null,
       label: 'Legacy API key (full access)',
-      scopes: [...AGENT_SCOPES],
+      // obj 902337: agents:admin is named-key only; the legacy key cannot change High Agency.
+      // obj 902336: the legacy key can never answer a decision (named key + board:decide only).
+      scopes: AGENT_SCOPES.filter(s => s !== 'agents:admin' && s !== 'board:decide'),
       workspaces: null,
       connectors: [LEGACY_ALL_CONNECTORS],
     }

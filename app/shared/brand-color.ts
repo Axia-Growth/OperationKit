@@ -1,7 +1,7 @@
 /**
  * Accent derivation for white-labeling (obj 900750).
  *
- * The UI is neutral (GitHub-style greys) in both themes; the install's brand
+ * The UI is neutral (the Calm greys, obj 902309) in both themes; the install's brand
  * is ONE accent colour. Everything else an accent needs — hover / pressed
  * shades, a readable text-on-accent colour, and an accent TEXT colour that
  * stays legible on the light and dark neutral grounds — is derived from that
@@ -14,14 +14,15 @@
 
 type RGB = [number, number, number]
 
-/** Neutral grounds the accent has to read on (mirror index.css). Every
- * surface an accent-coloured link, icon or selected-row marker can sit on is
- * listed — page/card grounds, hover (surface-3), pressed (surface-4) and the
- * selected row (surface-selected) — so the derived accent text clears 4.5:1
- * on all of them. `ink` is the text colour (the lift target), not a ground. */
+/** Neutral grounds the accent has to read on (mirror the Calm tokens in
+ * index.css, obj 902309). Every surface an accent-coloured link, icon or
+ * selected-row marker can sit on is listed — canvas, sidebar, raised, inset,
+ * hover, pressed and the selected row — so the derived accent text clears
+ * 4.5:1 on all of them. `ink` is the text colour (the lift target), not a
+ * ground. */
 export const NEUTRAL_GROUNDS = {
-  light: { canvas: '#ffffff', subtle: '#f6f8fa', hover: '#eef1f4', pressed: '#e6eaef', selected: '#e1e6eb', ink: '#1f2328' },
-  dark: { canvas: '#0d1117', subtle: '#151b23', raised: '#181f28', hover: '#212830', pressed: '#2a313c', selected: '#2d3540', ink: '#f0f6fc' },
+  light: { canvas: '#ffffff', subtle: '#f7f7f5', inset: '#f4f4f2', hover: '#efefed', pressed: '#e8e8e5', selected: '#e3e3e0', ink: '#2c2c2b' },
+  dark: { canvas: '#191919', subtle: '#202020', field: '#1c1c1c', inset: '#2a2a2a', hover: '#2f2f2f', pressed: '#353533', selected: '#383836', ink: '#ebebea' },
 } as const
 
 /** The grounds of a theme the derived accent text must clear 4.5:1 on. */
@@ -79,31 +80,110 @@ export interface DerivedAccent {
   hover: string
   /** Pressed fill: darker again. */
   press: string
-  /** Text/icon colour ON the accent fill — white or near-black, whichever reads. */
+  /** Text/icon colour ON the accent fill (accent-on-solid): white or black. */
   fg: string
   /** Accent-coloured text/links/icons on the LIGHT neutral grounds (≥ 4.5:1). */
   textLight: string
   /** Accent-coloured text/links/icons on the DARK neutral grounds (≥ 4.5:1). */
   textDark: string
+  /** Focus ring on the light grounds: the accent itself when it clears 3:1
+   * (WCAG non-text contrast) on the canvas and sidebar, else the readable
+   * accent text. */
+  focusLight: string
+  /** Focus ring on the dark grounds (same rule). */
+  focusDark: string
 }
 
-const WHITE = '#FFFFFF'
-const NEAR_BLACK = '#1F2328'
+export const ON_SOLID_WHITE = '#FFFFFF'
+export const ON_SOLID_BLACK = '#191919'
+
+/** The minimum contrast white text needs on a solid accent to be used
+ * (WCAG AA for large text and UI components). Calm buttons are medium
+ * weight; Operator's rule is white text on accent buttons, so white wins
+ * whenever it is readable, and black only on light accents (yellow, lime,
+ * pale pastels) where white would wash out. */
+export const ON_SOLID_WHITE_MIN = 3
+
+/** accent-on-solid: white or black text on a solid accent fill, by contrast. */
+export function onSolidFor(accent: string): string {
+  const base = parseHex(accent) ? toHex(parseHex(accent)!) : DEFAULT_ACCENT
+  const white = contrastRatio(ON_SOLID_WHITE, base)
+  return white >= ON_SOLID_WHITE_MIN || white >= contrastRatio(ON_SOLID_BLACK, base) ? ON_SOLID_WHITE : ON_SOLID_BLACK
+}
+
+/** The shipped accent: the Calm "Blue" brand (Figma node 40:508). */
+export const DEFAULT_ACCENT = '#1084FE'
 
 /** Everything an install's single accent needs, derived from that one hex. */
 export function deriveAccent(accent: string): DerivedAccent {
-  const base = parseHex(accent) ? toHex(parseHex(accent)!) : '#2B2BE8'
+  const base = parseHex(accent) ? toHex(parseHex(accent)!) : DEFAULT_ACCENT
   const L = NEUTRAL_GROUNDS.light
-  // Pick the on-accent foreground with the higher contrast; prefer white when
-  // it clears 4.5:1 (it reads crisper on saturated fills, like GitHub's buttons).
-  const fg = contrastRatio(WHITE, base) >= 4.5 || contrastRatio(WHITE, base) >= contrastRatio(NEAR_BLACK, base)
-    ? WHITE
-    : NEAR_BLACK
+  const textLight = liftUntil(base, L.ink, neutralGroundsFor('light'), 4.5)
+  const textDark = liftUntil(base, '#ffffff', neutralGroundsFor('dark'), 4.5, 0.8)
+  // A focus ring is drawn around a control on the page / sidebar ground.
+  const clears = (c: string, theme: 'light' | 'dark') =>
+    [NEUTRAL_GROUNDS[theme].canvas, NEUTRAL_GROUNDS[theme].subtle].every(g => contrastRatio(c, g) >= 3)
   return {
     hover: mixHex(base, '#000000', 0.88),
     press: mixHex(base, '#000000', 0.78),
-    fg,
-    textLight: liftUntil(base, L.ink, neutralGroundsFor('light'), 4.5),
-    textDark: liftUntil(base, '#ffffff', neutralGroundsFor('dark'), 4.5, 0.8),
+    fg: onSolidFor(base),
+    textLight,
+    textDark,
+    focusLight: clears(base, 'light') ? base : textLight,
+    focusDark: clears(base, 'dark') ? base : textDark,
+  }
+}
+
+/** The eight saved branding tokens (server branding-config / client useBranding). */
+export interface BrandTokenInput {
+  accent: string
+  accentHover: string
+  accentPress: string
+  accentFg: string
+  verify: string
+  verifyOnDark: string
+  caution: string
+  cautionOnDark: string
+  /** Optional exact values from a designed brand kit (e.g. the Calm "Clay"
+   * brand, Figma 40:532). When absent — the normal case: Settings › Branding
+   * saves only the eight tokens above — they are derived from the accent. */
+  accentTint?: string
+  accentText?: string
+  accentTextDark?: string
+}
+
+/** The CSS custom properties one branding token set publishes (obj 902309).
+ * ONE function for both the server's first-paint `<style id="brand-tokens">`
+ * (routes/branding.ts) and the client's applyBrandTokens / live preview
+ * (hooks/useBranding.ts), so the two can never disagree.
+ *
+ * Carries the Calm accent set (accent-solid, -solid-hover, -solid-press,
+ * -on-solid) directly, plus the legacy inputs (--accent, --accent-hover, …)
+ * and the per-theme derived text / focus colours index.css reads
+ * (--brand-accent-text[-dark], --brand-accent-focus[-dark]). accent-tint is
+ * computed in CSS from accent-solid unless a brand kit gives it exactly
+ * (--brand-accent-tint). */
+export function brandCssVars(tokens: BrandTokenInput): Record<string, string> {
+  const d = deriveAccent(tokens.accent)
+  const kit: Record<string, string> = {}
+  if (tokens.accentTint) kit['--brand-accent-tint'] = tokens.accentTint
+  return {
+    ...kit,
+    '--accent': tokens.accent,
+    '--accent-hover': tokens.accentHover,
+    '--accent-press': tokens.accentPress,
+    '--accent-fg': tokens.accentFg,
+    '--accent-solid': tokens.accent,
+    '--accent-solid-hover': tokens.accentHover,
+    '--accent-solid-press': tokens.accentPress,
+    '--accent-on-solid': tokens.accentFg,
+    '--brand-accent-text': tokens.accentText || d.textLight,
+    '--brand-accent-text-dark': tokens.accentTextDark || d.textDark,
+    '--brand-accent-focus': d.focusLight,
+    '--brand-accent-focus-dark': d.focusDark,
+    '--brand-verify': tokens.verify,
+    '--brand-verify-on-dark': tokens.verifyOnDark,
+    '--brand-caution': tokens.caution,
+    '--brand-caution-on-dark': tokens.cautionOnDark,
   }
 }

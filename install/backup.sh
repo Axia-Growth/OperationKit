@@ -15,6 +15,10 @@
 #                      app runs, then checked with PRAGMA integrity_check
 #   data.tar.gz        the rest of state/data: Claude/Codex seat logins
 #                      (cc-accounts), uploads, branding
+#   memory.tar.gz      state/data/memory: the event-log memory files (one SQLite
+#                      file per workspace / restricted calls / person), each
+#                      copied with SQLite's online backup while the app runs
+#                      (not in data.tar.gz, which would copy them mid-write)
 #   home.tar.gz        state/home: projects, notes, agent memory (not for
 #                      --label pre-update, which only needs what an update can break,
 #                      and not with BACKUP_HOME="offsite" when the run sends off-site:
@@ -23,7 +27,13 @@
 #                      secrets stored in the database — a restore needs both)
 #   client.conf, install.env, MANIFEST (commit, image, sizes, sha256)
 # Only the newest BACKUP_KEEP_LOCAL (default 7) nightly folders are kept, and 5
-# pre-update ones. When BACKUP_TARGET is set, a nightly folder is also sent OFF
+# pre-update ones. memory.tar.gz is kept for MEMORY_BACKUP_KEEP_DAYS (default 30)
+# and no longer (docs/design/EVENT-LOG-MEMORY.md §12 "Backups"): an older folder
+# loses it (its MANIFEST then says memory=expired), and off the server it goes in
+# its own restic snapshot (tag operationkit-memory) that restic forgets after the
+# same number of days. A folder restored without its memory keeps the install's
+# current memory files; the app replays every recorded purge into a restored
+# memory file before reading it. When BACKUP_TARGET is set, a nightly folder is also sent OFF
 # the server with restic (encrypted with OK_BACKUP_PASSWORD from stack.env)
 # to any S3-compatible bucket (Backblaze B2, AWS S3, Wasabi…), keeping
 # BACKUP_KEEP_DAILY daily, BACKUP_KEEP_WEEKLY weekly and BACKUP_KEEP_MONTHLY
@@ -88,6 +98,7 @@ DB=$OK_STATE/data/command-center.db
 TARGET=$(conf BACKUP_TARGET)
 KEEP_DAILY=$(conf BACKUP_KEEP_DAILY 7); KEEP_WEEKLY=$(conf BACKUP_KEEP_WEEKLY 4); KEEP_MONTHLY=$(conf BACKUP_KEEP_MONTHLY 6)
 HOME_MODE=$(conf BACKUP_HOME archive)
+MEMORY_KEEP_DAYS=$(conf MEMORY_BACKUP_KEEP_DAYS 30)
 # restic's `forget` groups by host AND paths unless told otherwise. Every nightly
 # folder has its own path (nightly-<time>), so each snapshot was a group of one
 # and the keep-daily/weekly/monthly policy never removed anything: the repository
@@ -142,6 +153,25 @@ snapshot_db() { # DEST — consistent copy of the live database, integrity-check
   fi
 }
 
+snapshot_memory() { # OUT.tar.gz — the event-log memory files (obj 902180), each a consistent copy
+  local out=$1 src=$OK_STATE/data/memory tmp=$OK_STATE/data/.backup-tmp/memory res script=server/src/scripts/db-backup.ts
+  if [ ! -d "$src" ]; then log "  memory: none yet"; return 0; fi
+  if [ "$(docker inspect -f '{{.State.Running}}' command-center 2>/dev/null)" = true ]; then
+    # An image built before the memory log existed has a db-backup.ts without --memory.
+    docker exec command-center grep -q -- '--memory' "/app/$script" 2>/dev/null \
+      || docker cp "$OK_REPO_DIR/app/$script" "command-center:/app/$script" >/dev/null
+    res=$(docker exec command-center tsx "$script" --memory /app/data/memory /app/data/.backup-tmp/memory 2>&1) \
+      || die "memory backup failed: $res"
+    tar_dir "$tmp" "$out"
+    rm -rf --one-file-system "$tmp"; rmdir "$OK_STATE/data/.backup-tmp" 2>/dev/null || true
+    log "  memory: $(jq -r '"\(.files | length) files, \(.bytes) bytes, all integrity ok"' <<<"$res" 2>/dev/null || echo ok)"
+  else
+    # App stopped: the files (with their -wal) are at rest, so a plain archive is consistent.
+    tar_dir "$src" "$out"
+    log "  memory: archived as files (app not running)"
+  fi
+}
+
 tar_dir() { # SRC_DIR OUT.tar.gz [tar options…] — a live folder: files changing
   local src=$1 out=$2 rc=0; shift 2  # mid-read (exit 1) are fine, real errors (2) are not
   tar -C "$src" --warning=no-file-changed --warning=no-file-removed "$@" -czf "$out" . || rc=$?
@@ -154,6 +184,27 @@ prune_local() { # LABEL KEEP
   find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -name "$label-*" | sort | head -n "-$keep" | while read -r old; do
     rm -rf --one-file-system "$old"; log "  removed old backup $(basename "$old")"
   done
+}
+
+prune_memory_local() { # DAYS — memory.tar.gz older than DAYS leaves every local folder (§12 "Backups")
+  local days=$1 f d
+  find "$BACKUPS" -mindepth 2 -maxdepth 2 -type f -name memory.tar.gz -mmin "+$((days * 1440))" 2>/dev/null | while read -r f; do
+    d=$(dirname "$f"); rm -f "$f"
+    if [ -f "$d/MANIFEST" ]; then
+      sed -i '/  memory\.tar\.gz$/d' "$d/MANIFEST"
+      grep -qx 'memory=expired' "$d/MANIFEST" || echo 'memory=expired' >> "$d/MANIFEST"
+    fi
+    log "  memory backup expired from $(basename "$d") (older than $days days)"
+  done
+}
+
+manifest_sums() { # — checksum lines of a backup folder (run inside it). memory.tar.gz may
+  # legitimately be absent: expired, or sent in its own off-site snapshot and not fetched.
+  if [ ! -f memory.tar.gz ] && grep -qE '^(memory_snapshot=|memory=expired$)' MANIFEST; then
+    grep -E '^[0-9a-f]{64}  ' MANIFEST | grep -v '  memory\.tar\.gz$' || true
+  else
+    grep -E '^[0-9a-f]{64}  ' MANIFEST
+  fi
 }
 
 do_run() {
@@ -180,14 +231,15 @@ do_run() {
     warn "no database at $DB yet (fine for a dry run)"
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "  [dry-run] would write database, data$([ "$home_how" = archive ] && echo ', home'), secrets and config into $dir"
+    log "  [dry-run] would write database, memory, data$([ "$home_how" = archive ] && echo ', home'), secrets and config into $dir"
     [ "$sends" -eq 0 ] || log "  [dry-run] would send it to $TARGET with restic"
     [ "$home_how" != offsite ] || log "  [dry-run] would send $OK_STATE/home to $TARGET as its own restic snapshot (BACKUP_HOME=offsite)"
     return 0
   fi
   install -d -m 700 "$BACKUPS"; install -d -m 700 "$dir"
   snapshot_db "$dir/command-center.db"
-  tar_dir "$OK_STATE/data" "$dir/data.tar.gz" --exclude='./command-center.db' --exclude='./command-center.db-*' --exclude='./.backup-tmp'
+  snapshot_memory "$dir/memory.tar.gz"
+  tar_dir "$OK_STATE/data" "$dir/data.tar.gz" --exclude='./command-center.db' --exclude='./command-center.db-*' --exclude='./.backup-tmp' --exclude='./memory'
   log "  data (seat logins, uploads, branding): $(du -h "$dir/data.tar.gz" | cut -f1)"
   if [ "$home_how" = archive ]; then
     tar_dir "$OK_STATE/home" "$dir/home.tar.gz"
@@ -209,6 +261,7 @@ do_run() {
     nightly) prune_local nightly "$(conf BACKUP_KEEP_LOCAL 7)" ;;
     pre-update) prune_local pre-update 5 ;;
   esac
+  prune_memory_local "$MEMORY_KEEP_DAYS"
 
   if [ "$sends" -eq 1 ]; then
     step "Off-server copy → $TARGET"
@@ -227,7 +280,18 @@ do_run() {
       log "  home sent (restic snapshot ${home_snap:0:8}; only what changed since the last one is uploaded)"
       restic forget --quiet --host "$host" --tag operationkit-home "${FORGET_GROUP[@]}" "${keep[@]}"
     fi
-    restic backup --quiet --host "$host" --tag operationkit --tag "$LABEL" "$dir"
+    # Event-log memory goes in its own snapshot, forgotten after MEMORY_BACKUP_KEEP_DAYS
+    # (§12 "Backups"), so the monthly copies of the folder never keep it for months.
+    if [ -f "$dir/memory.tar.gz" ]; then
+      local mem_snap
+      restic backup --quiet --host "$host" --tag operationkit-memory --tag "$LABEL" "$dir/memory.tar.gz"
+      mem_snap=$(restic snapshots --json --latest 1 --host "$host" --tag operationkit-memory | jq -r '.[-1].id // empty')
+      [ -n "$mem_snap" ] || die "the memory snapshot was sent but restic does not list it — run: sudo bash $OK_LIB_DIR/backup.sh list --config $CONFIG"
+      echo "memory_snapshot=$mem_snap" >> "$dir/MANIFEST"
+      log "  memory sent (restic snapshot ${mem_snap:0:8}; kept $MEMORY_KEEP_DAYS days)"
+    fi
+    restic forget --quiet --host "$host" --tag operationkit-memory "${FORGET_GROUP[@]}" --keep-within "${MEMORY_KEEP_DAYS}d"
+    restic backup --quiet --host "$host" --tag operationkit --tag "$LABEL" --exclude=memory.tar.gz "$dir"
     restic forget --quiet --host "$host" --tag operationkit "${FORGET_GROUP[@]}" "${keep[@]}" "${prune[@]+"${prune[@]}"}"
     log "  sent (restic snapshot $(restic snapshots --json --latest 1 --host "$host" --tag operationkit | jq -r '.[-1].short_id // "?"'))"
   elif [ -z "$TARGET" ] && [ "$LABEL" = nightly ]; then
@@ -243,7 +307,7 @@ do_restore() {
   [ -f "$src/command-center.db" ] && [ -f "$src/data.tar.gz" ] && [ -f "$src/secrets.tar.gz" ] \
     || die "$src is not a backup folder (needs command-center.db, data.tar.gz, secrets.tar.gz)"
   if [ -f "$src/MANIFEST" ] && command -v sha256sum >/dev/null; then
-    (cd "$src" && grep -E '^[0-9a-f]{64}  ' MANIFEST | sha256sum -c --quiet -) || die "$src does not match its MANIFEST checksums — damaged or incomplete"
+    (cd "$src" && manifest_sums | sha256sum -c --quiet -) || die "$src does not match its MANIFEST checksums — damaged or incomplete"
   fi
   step "Restore from $src"
   sed -n 's/^\(label\|created\|commit\)=/  \1: /p' "$src/MANIFEST" 2>/dev/null || true
@@ -266,6 +330,13 @@ do_restore() {
 
   install -d -m 755 "$OK_STATE/data"; install -d -m 700 "$OK_SECRETS"
   tar -C "$OK_STATE/data" -xzf "$src/data.tar.gz"
+  # Event-log purges (obj 902185): the CURRENT purge key and journal win over the backup's.
+  # The journal only grows, so the current one holds every purge the older one does plus
+  # the ones since; the app puts those back into the restored database and replays them
+  # into every memory file. The key must match the one the journal's hashes were made with.
+  for f in memory-purge.key memory-purge-ledger.jsonl; do
+    [ ! -f "$aside/data/$f" ] || install -m 600 "$aside/data/$f" "$OK_STATE/data/$f"
+  done
   # A -wal/-shm that landed from data.tar.gz (an older backup taken before that tarball
   # excluded them) must never survive to be paired with the database below — clear them
   # first, so a backup with no -wal of its own never restores over a stale one.
@@ -274,6 +345,16 @@ do_restore() {
   # A backup taken with the app stopped and no sqlite3 on the host is a file copy
   # (snapshot_db): its newest committed changes are still in the -wal file.
   [ ! -f "$src/command-center.db-wal" ] || install -m 644 "$src/command-center.db-wal" "$DB-wal"
+  # Event-log memory files (obj 902180). An older backup has none here: its
+  # data.tar.gz carried state/data/memory, if there was one, and put it back above.
+  if [ -f "$src/memory.tar.gz" ]; then
+    rm -rf --one-file-system "$OK_STATE/data/memory"; mkdir -p "$OK_STATE/data/memory"
+    tar -C "$OK_STATE/data/memory" -xzf "$src/memory.tar.gz"
+  elif grep -qE '^(memory_snapshot=|memory=expired$)' "$src/MANIFEST" 2>/dev/null && [ -d "$aside/data/memory" ]; then
+    # Its memory aged out (MEMORY_BACKUP_KEEP_DAYS) or was not fetched: keep the current files.
+    rm -rf --one-file-system "$OK_STATE/data/memory"; mv "$aside/data/memory" "$OK_STATE/data/memory"
+    log "  memory: not in this backup (kept $MEMORY_KEEP_DAYS days) — the current memory files are kept"
+  fi
   tar -C "$OK_SECRETS" -xzf "$src/secrets.tar.gz"; chmod 700 "$OK_SECRETS"; chmod 600 "$OK_SECRETS"/* 2>/dev/null || true
   case "$home_src" in
     archive) install -d -m 777 "$OK_STATE/home"; tar -C "$OK_STATE/home" -xzf "$src/home.tar.gz" ;;
@@ -316,6 +397,21 @@ do_fetch() {
     log "  home: $(du -sh "$found/home" | cut -f1) in $found/home"
   elif grep -q '^home=offsite$' "$found/MANIFEST" 2>/dev/null; then
     die "$found/MANIFEST says home was sent off-site but names no home snapshot — that night's home upload did not finish; fetch an older one: backup.sh list, then fetch --snapshot <id>"
+  fi
+  # Event-log memory travels in its own snapshot (§12 "Backups"); after MEMORY_BACKUP_KEEP_DAYS it is gone.
+  local mem_snap mtmp mf
+  mem_snap=$(sed -n 's/^memory_snapshot=//p' "$found/MANIFEST" 2>/dev/null | head -1)
+  if [ -n "$mem_snap" ] && [ ! -f "$found/memory.tar.gz" ]; then
+    mtmp=$(mktemp -d "$BACKUPS/.memory-XXXXXX")
+    mf=
+    if restic restore "$mem_snap" --target "$mtmp" >/dev/null 2>&1; then mf=$(find "$mtmp" -type f -name memory.tar.gz | head -1); fi
+    if [ -n "$mf" ]; then
+      mv "$mf" "$found/memory.tar.gz"; log "  memory: downloaded (restic snapshot ${mem_snap:0:8})"
+    else
+      echo 'memory=expired' >> "$found/MANIFEST"
+      log "  memory: its snapshot has aged out (MEMORY_BACKUP_KEEP_DAYS) — a restore keeps the current memory files"
+    fi
+    rm -rf --one-file-system "$mtmp"
   fi
   log "  downloaded. Put it back with:"
   log "    sudo bash $OK_LIB_DIR/backup.sh restore $found --config $CONFIG --yes"
@@ -366,7 +462,7 @@ do_verify() {
   else
     log "  checking $(basename "$src")"
     if [ -f "$src/MANIFEST" ]; then
-      if (cd "$src" && grep -E '^[0-9a-f]{64}  ' MANIFEST | sha256sum -c --quiet - >/dev/null 2>&1); then pass "files match their MANIFEST checksums"
+      if (cd "$src" && manifest_sums | sha256sum -c --quiet - >/dev/null 2>&1); then pass "files match their MANIFEST checksums"
       else fail "files do not match their MANIFEST checksums (damaged or incomplete)"; fi
     else
       fail "no MANIFEST in the backup"

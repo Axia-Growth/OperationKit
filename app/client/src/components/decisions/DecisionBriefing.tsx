@@ -210,7 +210,8 @@ export function DecisionBriefing({
         <span className={cn('h-1.5 w-1.5 rounded-full', open ? 'bg-status-human' : 'bg-fg-3')} aria-hidden="true" />
         <span className={cn('text-xs font-semibold uppercase tracking-eyebrow', open ? 'text-status-human' : 'text-fg-3')}>{eyebrow}</span>
         <span className="ml-auto min-w-0">
-          <CardThreadLink objectiveId={decision.objective_id} />
+          {/* obj 902219: a decision on a loop as a whole has no card thread. */}
+          {decision.objective_id != null && <CardThreadLink objectiveId={decision.objective_id} />}
         </span>
       </div>
 

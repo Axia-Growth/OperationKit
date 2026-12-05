@@ -11,6 +11,7 @@ import { isUiInjectionActive, repoHasE2eSuite } from './design-context.js'
 import { resolveWriteWorkspace } from './workspaces.js'
 import { resolveOwnerName } from '../lib/install-defaults.js'
 import { jailEnabled } from './session-jail.js'
+import { frameAndScan } from './injection-telemetry.js'
 
 /**
  * Delegator playbook — injected into the prompt for objectives whose
@@ -127,6 +128,22 @@ export function normalizeAcceptanceCriteria(value: unknown): AcceptanceCriterion
   return Array.isArray(parsed) ? (parsed as AcceptanceCriterion[]) : []
 }
 
+/** Cap on the ARTIFACT.md text inlined into a jailed reviewer's prompt. */
+export const REVIEWER_ARTIFACT_MAX_CHARS = 60_000
+
+function readArtifactForReviewer(artifactPath: string): string | null {
+  try {
+    const st = fs.lstatSync(artifactPath)
+    if (!st.isFile()) return null
+    const text = fs.readFileSync(artifactPath, 'utf8')
+    return text.length > REVIEWER_ARTIFACT_MAX_CHARS
+      ? `${text.slice(0, REVIEWER_ARTIFACT_MAX_CHARS)}\n[… truncated at ${REVIEWER_ARTIFACT_MAX_CHARS} characters]`
+      : text
+  } catch {
+    return null
+  }
+}
+
 /**
  * The REVIEWER's causal mask (P1-1). Injected into `buildReviewerPrompt`
  * (session-manager.ts) — it lives here because this module owns prompt context
@@ -177,6 +194,26 @@ export function buildReviewerArtifactBlock(objective: Objective): string {
       'Read that file. It is the worker\'s own statement of what it delivered — treat it as a',
       'CLAIM to be verified against the code and the criteria, never as evidence on its own.',
     )
+    // obj 901973: a jailed reviewer has no objective-memory folder on disk, so the
+    // path above reads as "No such file or directory" (#901888). Hand it the text.
+    const inlined = jailEnabled() ? readArtifactForReviewer(artifactPath) : null
+    if (inlined !== null) {
+      lines.push(
+        '',
+        'Your session is sandboxed and cannot open that path. The file\'s full text, read by the',
+        'server, is below — this IS the artifact; do not report it missing:',
+        '',
+        frameAndScan({
+          source: 'worker-artifact',
+          scope: objective.workspace ?? null,
+          label: `card #${id} ARTIFACT.md`,
+          // The artifact may name the worker's scratch; the mask holds for inlined text too.
+          text: maskWorkerScratch(inlined),
+          maxChars: REVIEWER_ARTIFACT_MAX_CHARS + 200, // room for the truncation line
+          origin: 'This is the ARTIFACT.md written by the worker whose work you are grading.',
+        }, { objectiveId: id, workspace: objective.workspace ?? null, reader: 'reviewer' }),
+      )
+    }
   } else {
     lines.push(
       `The worker published no final artifact at \`${artifactPath}\`. Its deliverable is therefore`,

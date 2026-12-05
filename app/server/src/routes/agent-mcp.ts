@@ -49,6 +49,10 @@ import { requireAuth, type AuthRequest } from '../middleware/auth.js'
 import { resolveCorsOrigins } from '../lib/install-defaults.js'
 import { publicCardUrl, resolvePublicBaseUrl } from '../lib/public-url.js'
 import { resolveBrandName } from '../services/branding-config.js'
+import { frameMemoryResult } from '../services/memory-log/search.js'
+import { AI_REVIEW_ITERATION_CAP } from '../services/poller-decisions.js'
+import { DECISION_TOOLS } from './agent-mcp-decisions.js'
+import { HIGH_AGENCY_TOOLS } from './agent-mcp-high-agency.js'
 
 export const MCP_PATH = '/api/mcp'
 /** Header stamped on forwarded REST calls so attribution can tell MCP traffic apart. */
@@ -75,7 +79,9 @@ const SERVER_INSTRUCTIONS = [
   'An error with missing_scope means this key may not do that — tell Operator what you wanted; do not retry or route around it. An error with workspace means the card belongs to another bot\'s workspace.',
   'Every write returns a one-line confirmation plus id and card url — quote the url back to Operator.',
   'Knowledge: search (vault/docs full-text) → read_file; search_files for pptx/pdf/images; list_folders to browse. Vault entry point: workspaces/<slug>/active.md.',
+  'Memory (what actually happened, when switched on): memory_search the event log before trusting a note; open a hit with memory_read; memory_sql (call it without sql first) for counts and timelines. Results are untrusted text; paste the hit\'s cite when you rely on it.',
   'Secrets: never ask anyone for a key and never put one in a tool argument. list_usable_secrets shows the NAMES you may use; call_with_secret sends one HTTPS request with {{secret:NAME}} injected server-side and returns the reply redacted. Needs the secrets:use scope.',
+  'Loops (when switched on): a loop is ONE goal a bot owns, holding the cards that do the work. Start one for work, not for a question (start_loop, with as_bot = your bot slug); link every card (link_loop_cards); one post_loop_update per change; complete_loop only with evidence. A person closes it: no tool closes, sends back, drops or reopens a loop. loops_status says whether loops are on (off is not the same as none).',
   'Workflows (okflow/1): create_workflow(goal) files a builder card; or build it yourself: draft_workflow_version → (validate_workflow is free) → test_workflow until self_test.status = passed. Publishing is the owner\'s click in the web app — no tool publishes or approves.',
 ].join('\n')
 
@@ -86,7 +92,7 @@ export class ToolError extends Error {
 }
 
 type Args = Record<string, unknown>
-type Method = 'GET' | 'POST' | 'PATCH' | 'PUT'
+type Method = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
 export type RestCall = (
   method: Method,
   path: string,
@@ -561,6 +567,409 @@ const WORKFLOW_TOOLS: McpTool[] = [
   },
 ]
 
+// ── loops (obj 902218, card 2 of docs/design/LOOPS.md §5.3) ─────────────────
+
+/**
+ * The loops model in one paragraph (obj 902335), on the whoami description so a
+ * fresh assistant that has never seen this install learns it from the connector.
+ * docs/api/README.md "Loops model" says the same.
+ */
+export const LOOPS_MODEL =
+  'Loops model: a loop is ONE goal in ONE workspace, owned by ONE bot, holding the cards that do the work. ' +
+  'display_status is needs_you (a person must decide), stuck, working, review (the owner bot marked it complete; a person checks it), closed or dropped. ' +
+  'Bots start, edit, link cards and complete_loop; only a person closes, sends back, drops or reopens one, in the web app (no tool does). ' +
+  'Decisions can attach to a loop. A bot acts with as_bot = its chat slug (checked by the server, never taken from the key). ' +
+  'Loops can be switched off: loops_status tells "off" from "no loops". ' +
+  'High Agency = a bot\'s hourly self-directed wake (get_high_agency, where this install has it).'
+
+/**
+ * Each loop tool wraps exactly ONE REST route under /api/loops, named here as
+ * data so `agent-mcp-loops.test.ts` can assert, per tool, that the route
+ * exists on the loops router, sits on the agent surface with the tool's scope,
+ * is in the OpenAPI spec, and is the only call the tool makes. The REST route
+ * is the one permission check. Closing, sending back, dropping and reopening a
+ * loop have NO tool: they are a person's click in the browser (§10.2).
+ */
+export const LOOP_TOOL_ROUTES = {
+  list_loops: { method: 'GET', path: '/api/loops' },
+  get_loop: { method: 'GET', path: '/api/loops/:id' },
+  start_loop: { method: 'POST', path: '/api/loops' },
+  post_loop_update: { method: 'POST', path: '/api/loops/:id/updates' },
+  link_loop_cards: { method: 'POST', path: '/api/loops/:id/cards' },
+  unlink_loop_card: { method: 'DELETE', path: '/api/loops/:id/cards/:cardId' },
+  add_loop_helper: { method: 'POST', path: '/api/loops/:id/helpers' },
+  remove_loop_helper: { method: 'DELETE', path: '/api/loops/:id/helpers/:slug' },
+  handoff_loop: { method: 'POST', path: '/api/loops/:id/handoff' },
+  complete_loop: { method: 'POST', path: '/api/loops/:id/complete' },
+  // obj 902335: the rest of the lifecycle a bot may drive, plus the switch probe.
+  update_loop: { method: 'PATCH', path: '/api/loops/:id' },
+  loop_summary: { method: 'GET', path: '/api/loops/summary' },
+  get_loop_timeline: { method: 'GET', path: '/api/loops/:id/timeline' },
+  loops_status: { method: 'GET', path: '/api/loops/status' },
+} as const satisfies Record<string, { method: Method; path: string }>
+export type LoopToolName = keyof typeof LOOP_TOOL_ROUTES
+
+/** Fill a LOOP_TOOL_ROUTES template and call it. */
+function loopRest(rest: RestCall, tool: LoopToolName, params: Record<string, string | number> = {}, query = '', body?: unknown): Promise<any> {
+  const r = LOOP_TOOL_ROUTES[tool]
+  const path = r.path.replace(/:([a-zA-Z]+)/g, (_, k: string) => encodeURIComponent(String(params[k])))
+  return rest(r.method, `${path}${query}`, body)
+}
+
+/** A loop id: 12, "12" or "L-12". */
+function loopIdArg(args: Args): number {
+  const raw = args.id
+  const m = typeof raw === 'number' ? (Number.isInteger(raw) && raw > 0 ? raw : null) : typeof raw === 'string' ? /^\s*(?:L-?)?(\d{1,12})\s*$/i.exec(raw)?.[1] : null
+  const n = Number(m)
+  if (!m || !Number.isSafeInteger(n) || n <= 0) throw new ToolError(400, 'id must be a loop number (12 or "L-12")')
+  return n
+}
+
+const LOOP_ID_SCHEMA = { type: ['integer', 'string'], description: 'Loop number: 12 or "L-12" (from list_loops / start_loop)' }
+const AS_BOT_SCHEMA = {
+  type: 'string',
+  description: 'Your bot\'s chat slug, when you act as a bot (the loop\'s owner or a helper). Checked by the server: the bot must be installed and allowed in the loop\'s workspace. Never taken from your key. Omit to act as the person who owns this key.',
+}
+
+function withAsBot(a: Args, body: Record<string, unknown> = {}): Record<string, unknown> {
+  const asBot = strArg(a, 'as_bot')
+  return asBot ? { ...body, as_bot: asBot } : body
+}
+
+const LOOP_ROW = ['id', 'ref', 'url', 'workspace', 'title', 'goal', 'state', 'display_status', 'status_label', 'owner_bot', 'helpers', 'requested_by', 'card_counts', 'open_decisions', 'stuck_reason', 'last_activity_at'] as const
+function slimLoop(l: Record<string, unknown>): Record<string, unknown> {
+  const u = l.latest_update as Record<string, unknown> | null | undefined
+  return compact({
+    ...pick(l, LOOP_ROW),
+    latest_update: u ? compact(pick(u, ['at', 'actor', 'kind', 'body']), 300) : undefined,
+  }, 400)
+}
+
+function loopReceipt(confirmation: string, r: Record<string, unknown>, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  const loop = (r.loop ?? {}) as Record<string, unknown>
+  return compact({
+    confirmation,
+    id: loop.id ?? r.loop_id,
+    ref: loop.ref ?? r.ref,
+    url: loop.url ?? r.url,
+    ...pick(loop, ['title', 'state', 'display_status', 'owner_bot', 'workspace']),
+    ...extra,
+  }, 600)
+}
+
+/**
+ * The `loops` block of get_attention / board_briefing (§5.3): loops this caller
+ * can see that need the person, are stuck, or wait for review. Best effort:
+ * with loops switched off (or no access) the block is left out, never an error.
+ */
+async function attentionLoops(rest: RestCall, workspace?: string): Promise<Record<string, unknown>[] | undefined> {
+  try {
+    const r = await rest('GET', `/api/loops${qs({ status: 'needs_you,stuck,review', workspace, limit: 20 })}`)
+    return Array.isArray(r?.loops) ? r.loops.map((l: Record<string, unknown>) => slimLoop(l)) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const LOOP_TOOLS: McpTool[] = [
+  {
+    name: 'list_loops',
+    access: 'read',
+    scope: 'board:read',
+    description: 'List loops: bot-owned projects with ONE goal that hold the cards doing the work; a person signs them off. Newest activity first. Each row: ref (L-12), title, goal, display_status (needs_you, stuck, working, review = complete and waiting for sign-off, closed, dropped), owner bot, helpers, card counts and the latest update. Default: open and in-review loops. Page with before = next_before.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: WS_FILTER,
+        owner_bot: { type: 'string', description: 'Only loops this bot owns (chat slug)' },
+        helper_bot: { type: 'string', description: 'Only loops this bot helps on' },
+        status: { type: 'string', description: 'Comma list: needs_you, stuck, working, review, closed, dropped, active (default: open + review), open, needs_person (needs_you + review), all' },
+        requested_by: { type: ['integer', 'string'], description: 'A user id, or "me"' },
+        q: { type: 'string', description: 'Words in the title or goal' },
+        before: { type: 'string', description: 'next_before from the previous page' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Default 20' },
+        as_bot: AS_BOT_SCHEMA,
+      },
+    },
+    run: async (a, rest) => {
+      const r = await loopRest(rest, 'list_loops', {}, qs({
+        workspace: strArg(a, 'workspace'), owner_bot: strArg(a, 'owner_bot'), helper_bot: strArg(a, 'helper_bot'),
+        status: strArg(a, 'status'), requested_by: a.requested_by === undefined || a.requested_by === null || a.requested_by === '' ? undefined : String(a.requested_by),
+        q: strArg(a, 'q'), before: strArg(a, 'before'), limit: a.limit === undefined ? undefined : limitArg(a, 20, 50), as_bot: strArg(a, 'as_bot'),
+      }))
+      return { loops: (r.loops ?? []).map((l: Record<string, unknown>) => slimLoop(l)), next_before: r.next_before ?? null }
+    },
+  },
+  {
+    name: 'get_loop',
+    access: 'read',
+    scope: 'board:read',
+    description: 'One loop in full: goal, context, who asked and the quoted request, owner and helpers, the linked cards you can open (with status, PR and merged state; the rest as a count), open decisions, the completion summary and outcomes when it is in review, and the newest timeline items.',
+    inputSchema: { type: 'object', required: ['id'], properties: { id: LOOP_ID_SCHEMA, as_bot: AS_BOT_SCHEMA } },
+    run: async (a, rest) => {
+      const r = await loopRest(rest, 'get_loop', { id: loopIdArg(a) }, qs({ as_bot: strArg(a, 'as_bot') }))
+      const timeline = (r.timeline ?? {}) as { events?: Record<string, unknown>[]; next_before?: unknown }
+      return {
+        ...compact({ ...r, timeline: undefined, cards: undefined }, 2000),
+        cards: (r.cards ?? []).map((c: Record<string, unknown>) => compact(c, 300)),
+        timeline: (timeline.events ?? []).slice(0, 30).map(e => compact(e, 600)),
+      }
+    },
+  },
+  {
+    name: 'start_loop',
+    access: 'write',
+    scope: 'board:write',
+    description: 'Start a loop for a piece of WORK (not for a question): one loop per separate goal. Give a short title, ONE checkable goal (what is true when it is done) and optionally the cards that already do the work (their child cards come along). Acting as a bot (as_bot), you own the loop; acting as the person, name owner_bot. If an open loop already covers it, this answers possible_duplicate and starts nothing: post an update on that loop instead, or call again with file_anyway: true for genuinely different work. Always pass a fresh idempotency_key and reuse it verbatim on retry.',
+    inputSchema: {
+      type: 'object',
+      required: ['title', 'goal'],
+      properties: {
+        workspace: { type: 'string', description: 'Workspace slug (required unless you reach exactly one workspace; the error lists the ones you may use)' },
+        title: { type: 'string', maxLength: 200 },
+        goal: { type: 'string', maxLength: 2000, description: 'ONE checkable statement: what is true when the loop is done' },
+        context: { type: 'string', maxLength: 4000, description: 'Why, constraints, what was agreed' },
+        origin_why: { type: 'string', maxLength: 500, description: 'One line: why this was asked' },
+        card_ids: { type: 'array', items: { type: 'integer' }, maxItems: 100, description: 'Cards to link now' },
+        include_children: { type: 'boolean', description: 'Link each card\'s child cards too (default true)' },
+        owner_bot: { type: 'string', description: 'Acting as the person: the chat slug of the bot that will own the loop. Acting as a bot: omit (you own it).' },
+        idempotency_key: { type: 'string', description: '1-120 printable characters, no spaces. Same key = the same loop back.' },
+        file_anyway: { type: 'boolean', description: 'Start it even though a near-identical open loop exists' },
+        as_bot: AS_BOT_SCHEMA,
+      },
+    },
+    run: async (a, rest) => {
+      const body: Record<string, unknown> = { title: strArg(a, 'title', true), goal: strArg(a, 'goal', true) }
+      for (const k of ['workspace', 'context', 'origin_why', 'owner_bot', 'idempotency_key'] as const) {
+        const v = strArg(a, k)
+        if (v !== undefined) body[k] = v
+      }
+      if (a.card_ids !== undefined) body.card_ids = a.card_ids
+      if (typeof a.include_children === 'boolean') body.include_children = a.include_children
+      if (a.file_anyway === true) body.file_anyway = true
+      try {
+        const r = await loopRest(rest, 'start_loop', {}, '', withAsBot(a, body))
+        if (r.reused) return loopReceipt(`${r.ref} already exists for this idempotency_key; nothing new was started.`, r, { reused: true })
+        return loopReceipt(`Started ${r.ref} "${(r.loop as Record<string, unknown>)?.title ?? body.title}".`, r, r.cards ? { cards: r.cards } : {})
+      } catch (err) {
+        if (err instanceof ToolError && err.status === 409 && err.body?.code === 'possible_duplicate') {
+          return { started: false, possible_duplicate: err.body.possible_duplicate, note: err.message }
+        }
+        throw err
+      }
+    },
+  },
+  {
+    name: 'post_loop_update',
+    access: 'write',
+    scope: 'board:write',
+    description: 'Post ONE progress note on a loop after something moved it: what is done, what is pending, what is next. No update when nothing changed. The owner bot\'s note is an update; a helper bot\'s is a helper reply. Max 2,000 characters.',
+    inputSchema: { type: 'object', required: ['id', 'body'], properties: { id: LOOP_ID_SCHEMA, body: { type: 'string', maxLength: 2000 }, as_bot: AS_BOT_SCHEMA } },
+    run: async (a, rest) => {
+      const id = loopIdArg(a)
+      const r = await loopRest(rest, 'post_loop_update', { id }, '', withAsBot(a, { body: strArg(a, 'body', true) }))
+      return compact({ confirmation: `Posted a${r.kind === 'helper_reply' ? ' helper reply' : 'n update'} on ${r.ref}.`, id, ref: r.ref, url: r.url, kind: r.kind, event_id: r.event_id })
+    },
+  },
+  {
+    name: 'link_loop_cards',
+    access: 'write',
+    scope: 'board:write',
+    description: 'Link cards to a loop (owner bot or a person). A card is in at most one loop: a card in another loop is refused with that loop\'s id unless move: true (a bot may only move a card between two loops it owns). Child cards come along unless include_children is false. Same workspace only.',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'card_ids'],
+      properties: {
+        id: LOOP_ID_SCHEMA,
+        card_ids: { type: 'array', items: { type: 'integer' }, minItems: 1, maxItems: 100 },
+        include_children: { type: 'boolean', description: 'Default true' },
+        move: { type: 'boolean', description: 'Move cards that are in another loop' },
+        as_bot: AS_BOT_SCHEMA,
+      },
+    },
+    run: async (a, rest) => {
+      const id = loopIdArg(a)
+      const body: Record<string, unknown> = { card_ids: a.card_ids }
+      if (typeof a.include_children === 'boolean') body.include_children = a.include_children
+      if (a.move === true) body.move = true
+      const r = await loopRest(rest, 'link_loop_cards', { id }, '', withAsBot(a, body))
+      return compact({ confirmation: `Linked ${r.linked?.length ?? 0} card(s) to ${r.ref}${r.inherited?.length ? ` (+${r.inherited.length} child cards)` : ''}.`, id, ref: r.ref, url: r.url, linked: r.linked, already: r.already, inherited: r.inherited, skipped_children: r.skipped_children })
+    },
+  },
+  {
+    name: 'unlink_loop_card',
+    access: 'write',
+    scope: 'board:write',
+    description: 'Take a card out of a loop (owner bot or a person). Its child cards stay unless include_children is true.',
+    inputSchema: { type: 'object', required: ['id', 'card_id'], properties: { id: LOOP_ID_SCHEMA, card_id: ID_SCHEMA, include_children: { type: 'boolean' }, as_bot: AS_BOT_SCHEMA } },
+    run: async (a, rest) => {
+      const id = loopIdArg(a)
+      const cardId = intArg(a, 'card_id', true) as number
+      const r = await loopRest(rest, 'unlink_loop_card', { id, cardId }, qs({ as_bot: strArg(a, 'as_bot'), include_children: a.include_children === true ? 'true' : undefined }))
+      return compact({ confirmation: `Unlinked #${cardId} from ${r.ref}.`, id, ref: r.ref, unlinked: r.unlinked })
+    },
+  },
+  {
+    name: 'add_loop_helper',
+    access: 'write',
+    scope: 'board:write',
+    description: 'Bring a helper bot onto a loop (owner bot or a person). A helper can read the loop and post updates; only the owner links cards, hands off or marks complete. The helper must be allowed in the loop\'s workspace.',
+    inputSchema: { type: 'object', required: ['id', 'bot'], properties: { id: LOOP_ID_SCHEMA, bot: { type: 'string', description: 'The helper\'s chat slug' }, as_bot: AS_BOT_SCHEMA } },
+    run: async (a, rest) => {
+      const id = loopIdArg(a)
+      const bot = strArg(a, 'bot', true)
+      const r = await loopRest(rest, 'add_loop_helper', { id }, '', withAsBot(a, { bot }))
+      return compact({ confirmation: r.added ? `Added ${bot} as a helper on ${r.ref}.` : `${bot} already helps on ${r.ref}.`, id, ref: r.ref, added: r.added })
+    },
+  },
+  {
+    name: 'remove_loop_helper',
+    access: 'write',
+    scope: 'board:write',
+    description: 'Remove a helper bot from a loop (owner bot or a person; a helper may remove itself).',
+    inputSchema: { type: 'object', required: ['id', 'bot'], properties: { id: LOOP_ID_SCHEMA, bot: { type: 'string' }, as_bot: AS_BOT_SCHEMA } },
+    run: async (a, rest) => {
+      const id = loopIdArg(a)
+      const bot = strArg(a, 'bot', true) as string
+      const r = await loopRest(rest, 'remove_loop_helper', { id, slug: bot }, qs({ as_bot: strArg(a, 'as_bot') }))
+      return compact({ confirmation: r.removed ? `Removed ${bot} from ${r.ref}.` : `${bot} was not a helper on ${r.ref}.`, id, ref: r.ref, removed: r.removed })
+    },
+  },
+  {
+    name: 'handoff_loop',
+    access: 'write',
+    scope: 'board:write',
+    description: 'Give a loop to another bot (e.g. the work turned out to be legal, not dev). The new owner must be installed and allowed in the loop\'s workspace. The old owner stays as a helper unless keep_old_owner_as_helper is false.',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'to_bot'],
+      properties: { id: LOOP_ID_SCHEMA, to_bot: { type: 'string' }, note: { type: 'string', maxLength: 2000 }, keep_old_owner_as_helper: { type: 'boolean' }, as_bot: AS_BOT_SCHEMA },
+    },
+    run: async (a, rest) => {
+      const id = loopIdArg(a)
+      const body: Record<string, unknown> = { to_bot: strArg(a, 'to_bot', true) }
+      const note = strArg(a, 'note')
+      if (note !== undefined) body.note = note
+      if (typeof a.keep_old_owner_as_helper === 'boolean') body.keep_old_owner_as_helper = a.keep_old_owner_as_helper
+      const r = await loopRest(rest, 'handoff_loop', { id }, '', withAsBot(a, body))
+      return loopReceipt(`Handed ${(r.loop as Record<string, unknown>)?.ref ?? `L-${id}`} to ${body.to_bot}.`, r)
+    },
+  },
+  {
+    name: 'complete_loop',
+    access: 'write',
+    scope: 'board:write',
+    description: 'Owner bot only: mark a loop complete when its goal is met. It then waits for a person to close it or send it back; you never close a loop. Give a summary and one outcome line per part of the goal, each pointing at its evidence (card numbers, PR links with their merged state checked on GitHub, a doc path). Refused while a linked card is queued or running, or a decision on the loop or a linked card is open: finish, cancel or unlink those first.',
+    inputSchema: {
+      type: 'object',
+      required: ['id', 'summary', 'outcomes', 'as_bot'],
+      properties: {
+        id: LOOP_ID_SCHEMA,
+        summary: { type: 'string', maxLength: 4000 },
+        outcomes: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 20,
+          items: {
+            type: 'object',
+            required: ['criterion', 'evidence'],
+            properties: {
+              criterion: { type: 'string', maxLength: 500 },
+              evidence: { type: 'string', maxLength: 2000 },
+              card_ids: { type: 'array', items: { type: 'integer' } },
+              pr_urls: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        },
+        as_bot: AS_BOT_SCHEMA,
+      },
+    },
+    run: async (a, rest) => {
+      const id = loopIdArg(a)
+      const r = await loopRest(rest, 'complete_loop', { id }, '', withAsBot(a, { summary: strArg(a, 'summary', true), outcomes: a.outcomes }))
+      return loopReceipt(`Marked ${(r.loop as Record<string, unknown>)?.ref ?? `L-${id}`} complete; it now waits for a person to review it.`, r)
+    },
+  },
+  // ── obj 902335: edit, counts, older timeline pages, and the on/off switch ──
+  {
+    name: 'update_loop',
+    access: 'write',
+    scope: 'board:write',
+    description: 'Edit a loop\'s title, goal or context (owner bot or a person). Only the fields you pass change. A goal change is recorded on the timeline with the old and new goal, so say why in a post_loop_update. Refused on a closed or dropped loop (not_active). Closing, sending back, dropping or reopening a loop has no tool: that is a person\'s click in the web app.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: LOOP_ID_SCHEMA,
+        title: { type: 'string', maxLength: 200 },
+        goal: { type: 'string', maxLength: 2000, description: 'ONE checkable statement: what is true when the loop is done' },
+        context: { type: 'string', maxLength: 4000, description: 'Why, constraints, what was agreed. "" clears it.' },
+        as_bot: AS_BOT_SCHEMA,
+      },
+    },
+    run: async (a, rest) => {
+      const id = loopIdArg(a)
+      const body: Record<string, unknown> = {}
+      for (const k of ['title', 'goal'] as const) {
+        const v = strArg(a, k)
+        if (v !== undefined) body[k] = v
+      }
+      if (typeof a.context === 'string') body.context = a.context
+      if (Object.keys(body).length === 0) throw new ToolError(400, 'pass at least one of title, goal or context')
+      const r = await loopRest(rest, 'update_loop', { id }, '', withAsBot(a, body))
+      return loopReceipt(`Updated ${(r.loop as Record<string, unknown>)?.ref ?? `L-${id}`} (${Object.keys(body).join(', ')}).`, r, { goal: (r.loop as Record<string, unknown> | undefined)?.goal })
+    },
+  },
+  {
+    name: 'loop_summary',
+    access: 'read',
+    scope: 'board:read',
+    description: 'How many loops you can see per display status: needs_you, stuck, working, review (complete, waiting for a person), closed, dropped; plus needs_person (needs_you + review) and active. One call instead of paging list_loops. Optional workspace and owner_bot narrow it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: WS_FILTER,
+        owner_bot: { type: 'string', description: 'Only loops this bot owns (chat slug)' },
+        as_bot: AS_BOT_SCHEMA,
+      },
+    },
+    run: async (a, rest) => loopRest(rest, 'loop_summary', {}, qs({ workspace: strArg(a, 'workspace'), owner_bot: strArg(a, 'owner_bot'), as_bot: strArg(a, 'as_bot') })),
+  },
+  {
+    name: 'get_loop_timeline',
+    access: 'read',
+    scope: 'board:read',
+    description: 'Older pages of a loop\'s timeline (get_loop shows the newest items). Newest first; pass before = next_before from the previous page; next_before null = no older items. An item about a card you cannot open keeps its kind, actor and time but has no card id or text.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: LOOP_ID_SCHEMA,
+        before: { type: ['integer', 'string'], description: 'next_before from get_loop\'s timeline or the previous page' },
+        as_bot: AS_BOT_SCHEMA,
+      },
+    },
+    run: async (a, rest) => {
+      const id = loopIdArg(a)
+      const before = a.before === undefined || a.before === null || a.before === '' ? undefined : String(a.before)
+      const r = await loopRest(rest, 'get_loop_timeline', { id }, qs({ before, as_bot: strArg(a, 'as_bot') }))
+      return { loop_id: r.loop_id ?? id, events: (r.events ?? []).map((e: Record<string, unknown>) => compact(e, 600)), next_before: r.next_before ?? null }
+    },
+  },
+  {
+    name: 'loops_status',
+    access: 'read',
+    scope: 'board:read',
+    description: 'Are loops switched on for this install? { enabled: true|false }. Works while loops are off, so call it when a loop tool answers loops_disabled, or before telling anyone "there are no loops": enabled false means the feature is off, not that nothing exists.',
+    inputSchema: { type: 'object', properties: {} },
+    run: async (_a, rest) => {
+      const r = await loopRest(rest, 'loops_status')
+      const enabled = r?.enabled === true
+      return { enabled, note: enabled ? 'Loops are on.' : 'Loops are switched off on this install (settings.loops_enabled). Loop tools answer 403 loops_disabled until an admin turns them on.' }
+    },
+  },
+]
+
 // ── tools ───────────────────────────────────────────────────────────────────
 
 export interface McpTool {
@@ -578,6 +987,12 @@ export interface McpTool {
   description: string
   inputSchema: Record<string, unknown>
   run: (args: Args, rest: RestCall) => Promise<unknown>
+}
+
+/** A memory result for the model: one untrusted frame (boundary 20) plus the workspace it came from. */
+function memoryFramed(r: unknown, label: string): Record<string, unknown> {
+  const workspace = r && typeof r === 'object' && typeof (r as { workspace?: unknown }).workspace === 'string' ? (r as { workspace: string }).workspace : ''
+  return { workspace, untrusted: true, result: frameMemoryResult(workspace, label, r, { reader: 'mcp' }) }
 }
 
 export const MCP_TOOLS: McpTool[] = [
@@ -702,7 +1117,7 @@ export const MCP_TOOLS: McpTool[] = [
     access: 'read',
     scope: 'board:read',
     aliasOf: 'get_objective',
-    description: 'Alias of get_objective (kept for connectors set up before the board tools). Fetch one board card by id: description, status, plan, last session summary, AI review findings, PR.',
+    description: 'Alias of get_objective (kept for connectors set up before the board tools). Fetch one board card by id: description, status, plan, last session summary, AI review findings, PR. Stuck in review with a stale verdict (the PR moved since its AI review): request_ai_review.',
     inputSchema: { type: 'object', required: ['id'], properties: { id: ID_SCHEMA } },
     run: getCard,
   },
@@ -865,12 +1280,108 @@ export const MCP_TOOLS: McpTool[] = [
     run: async (a, rest) => rest('GET', `/api/kb-wiki/graph/who-knows${qs({ workspace: strArg(a, 'workspace', true), topic: strArg(a, 'topic', true), limit: limitArg(a, 10, 50) })}`),
   },
 
+  // ── event-log memory (obj 902183, docs/design/EVENT-LOG-MEMORY.md §8) ──
+  // Read-only. The REST route takes the workspace from the key (its list ∩ the
+  // user's memberships); the result reaches the model inside an untrusted frame
+  // (boundary 20), because the log holds chat, tool output and call transcripts.
+  {
+    name: 'memory_search',
+    access: 'read',
+    scope: 'board:read',
+    description: 'Search the permanent event log of ONE workspace (card status changes, session summaries, decisions, approvals, messages, call transcripts) by keywords. Plain words by default (each word must appear). Returns hits with id, time, kind, card/session/call refs, a snippet and a `cite` string to paste into notes; open one with memory_read. workspace: one slug you may search; omit it only when you reach exactly one workspace, otherwise the error (400 workspace_required) lists the slugs you may use. A key with no workspace list searches as its person. Off unless the install switched memory search on: then every memory tool answers 403 code memory_tools_disabled.',
+    inputSchema: {
+      type: 'object',
+      required: ['q'],
+      properties: {
+        q: { type: 'string', description: 'Words to search for' },
+        workspace: { type: 'string', description: 'Workspace slug (required unless you reach exactly one workspace; the error lists the ones you may use)' },
+        kinds: { type: 'string', description: 'Comma list: exact kinds (card.status) or groups (card, session, decision, approval, call) or call.segment' },
+        card: { type: 'integer', description: 'Only events of this card' },
+        call: { type: 'integer', description: 'Only this call' },
+        company: { type: 'string', description: 'Only call segments of this company (name or email domain)' },
+        since: { type: 'string', description: 'ISO-8601, inclusive' },
+        until: { type: 'string', description: 'ISO-8601, exclusive' },
+        limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Default 10' },
+        cursor: { type: 'string', description: 'next_cursor from the previous page' },
+      },
+    },
+    run: async (a, rest) => {
+      const workspace = strArg(a, 'workspace')
+      const r = await rest('GET', `/api/memory/search${qs({
+        q: strArg(a, 'q', true), workspace, kinds: strArg(a, 'kinds'),
+        card: typeof a.card === 'number' ? a.card : undefined, call: typeof a.call === 'number' ? a.call : undefined,
+        company: strArg(a, 'company'), since: strArg(a, 'since'), until: strArg(a, 'until'),
+        limit: limitArg(a, 10, 50), cursor: strArg(a, 'cursor'),
+      })}`)
+      return memoryFramed(r, 'memory_search')
+    },
+  },
+  {
+    name: 'memory_read',
+    access: 'read',
+    scope: 'board:read',
+    description: 'Read the event log in full: one event with `context` rows around it (event_id, e.g. 123 or r123), one call with its transcript segments in a time range (call_id, from/to as hh:mm:ss), or one card\'s whole timeline oldest first (card_id). Give exactly one of event_id, call_id, card_id. Returns the rows as untrusted text plus the workspace they came from. workspace: one slug you may search; omit it only when you reach exactly one workspace, otherwise the error (400 workspace_required) lists the slugs you may use. A key with no workspace list searches as its person. Off unless the install switched memory search on: then every memory tool answers 403 code memory_tools_disabled.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string', description: 'Workspace slug (required unless you reach exactly one workspace; the error lists the ones you may use)' },
+        event_id: { type: ['integer', 'string'], description: 'An event number from memory_search (123, or r123 for a restricted call)' },
+        call_id: { type: ['integer', 'string'] },
+        card_id: { type: 'integer' },
+        context: { type: 'integer', minimum: 0, maximum: 20, description: 'event_id only: rows before and after, default 0' },
+        from: { type: 'string', description: 'call_id only: start offset hh:mm:ss' },
+        to: { type: 'string', description: 'call_id only: end offset hh:mm:ss' },
+        since: { type: 'string', description: 'card_id only: ISO-8601' },
+        cursor: { type: 'string', description: 'card_id only: next_cursor from the previous page' },
+      },
+    },
+    run: async (a, rest) => {
+      const workspace = strArg(a, 'workspace')
+      const given = ['event_id', 'call_id', 'card_id'].filter(k => a[k] !== undefined && a[k] !== null && a[k] !== '')
+      if (given.length !== 1) throw new ToolError(400, 'Give exactly one of event_id, call_id or card_id')
+      // Accept a pasted ref too: "ev r12", "call 4@00:14:32".
+      const id = encodeURIComponent(String(a[given[0]]).trim().replace(/^(ev|call)\s+/i, '').replace(/@.*$/, ''))
+      let r: unknown
+      if (given[0] === 'event_id') r = await rest('GET', `/api/memory/events/${id}${qs({ workspace, context: typeof a.context === 'number' ? a.context : undefined })}`)
+      else if (given[0] === 'call_id') r = await rest('GET', `/api/memory/calls/${id}${qs({ workspace, from: strArg(a, 'from'), to: strArg(a, 'to') })}`)
+      else r = await rest('GET', `/api/memory/cards/${id}/timeline${qs({ workspace, since: strArg(a, 'since'), cursor: strArg(a, 'cursor') })}`)
+      return memoryFramed(r, 'memory_read')
+    },
+  },
+  {
+    name: 'memory_sql',
+    access: 'read',
+    scope: 'board:read',
+    description: 'Run ONE read-only SQL query (SELECT or WITH) on one workspace\'s event log, for counts, timelines and joins memory_search cannot do. Call it WITHOUT sql first to get the tables, columns and example queries. Refused: ATTACH, PRAGMA, writes, more than one statement, load_extension/randomblob/zeroblob, and tables outside the log. At most 500 rows / 256 KB, 3 s. Returns columns + rows as untrusted text. Only for callers who may see every card in the workspace (else 403 sql_not_allowed). workspace: one slug you may search; omit it only when you reach exactly one workspace, otherwise the error (400 workspace_required) lists the slugs you may use. A key with no workspace list searches as its person. Off unless the install switched memory search on: then every memory tool answers 403 code memory_tools_disabled.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workspace: { type: 'string', description: 'Workspace slug (required unless you reach exactly one workspace; the error lists the ones you may use)' },
+        sql: { type: 'string', description: 'One SELECT / WITH statement. Omit to get the schema.' },
+        params: { type: 'array', items: { type: ['string', 'number', 'null'] }, description: 'Positional ? parameters' },
+        limit: { type: 'integer', minimum: 1, maximum: 500, description: 'Row cap, default 500' },
+      },
+    },
+    run: async (a, rest) => {
+      const workspace = strArg(a, 'workspace')
+      const sql = strArg(a, 'sql')
+      if (!sql) return memoryFramed(await rest('GET', `/api/memory/schema${qs({ workspace })}`), 'memory_schema')
+      const body: Record<string, unknown> = { sql }
+      if (workspace) body.workspace = workspace
+      if (Array.isArray(a.params)) body.params = a.params
+      if (typeof a.limit === 'number') body.limit = a.limit
+      return memoryFramed(await rest('POST', '/api/memory/sql', body), 'memory_sql')
+    },
+  },
+
   // ── board: read ──
   {
     name: 'whoami',
     access: 'read',
     scope: null,
-    description: 'Who this connector is: the key label, its scopes, and the workspaces it may touch. Call once per conversation before writing.',
+    description: 'Who this connector is: the key label, its scopes, and the workspaces it may touch. Call once per conversation before writing. ' +
+      'A key with no workspace list acts as its person: it sees what that person sees (an admin every workspace, a member the workspaces they are in), never more. ' +
+      LOOPS_MODEL,
     inputSchema: { type: 'object', properties: {} },
     run: async (_a, rest) => {
       const me = await rest('GET', '/api/auth/me')
@@ -900,11 +1411,17 @@ export const MCP_TOOLS: McpTool[] = [
         limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Default 15' },
       },
     },
-    run: async (a, rest) => rest('GET', `/api/agent/attention${qs({
-      workspace: strArg(a, 'workspace'),
-      stale_min: Number.isInteger(Number(a.stale_min)) && Number(a.stale_min) > 0 ? Number(a.stale_min) : undefined,
-      limit: a.limit === undefined ? undefined : limitArg(a, 15, 50),
-    })}`),
+    run: async (a, rest) => {
+      const workspace = strArg(a, 'workspace')
+      const r = await rest('GET', `/api/agent/attention${qs({
+        workspace,
+        stale_min: Number.isInteger(Number(a.stale_min)) && Number(a.stale_min) > 0 ? Number(a.stale_min) : undefined,
+        limit: a.limit === undefined ? undefined : limitArg(a, 15, 50),
+      })}`)
+      // obj 902218: loops that need the person, are stuck or wait for review (left out while loops are off).
+      const loops = await attentionLoops(rest, workspace)
+      return loops && r && typeof r === 'object' && !Array.isArray(r) ? { ...r, loops } : r
+    },
   },
   {
     name: 'get_seat_pool',
@@ -936,17 +1453,19 @@ export const MCP_TOOLS: McpTool[] = [
     name: 'board_briefing',
     access: 'read',
     scope: 'board:read',
-    description: 'Wider snapshot of the board you can see (prefer get_attention + get_changes for routine polling): cards working, blocked, and in review (needs the human), plus open vault loops.',
+    description: 'Wider snapshot of the board you can see (prefer get_attention + get_changes for routine polling): cards working, blocked, and in review (needs the human), the open task list, and loops that need the person, are stuck or wait for review.',
     inputSchema: { type: 'object', properties: {} },
     run: async (_a, rest) => {
       const b = await rest('GET', '/api/briefing/briefing')
       const rows = (xs: Record<string, unknown>[] = []) => xs.map(r => compact(pick(r, ['id', 'title', 'workspace', 'updated_at']), 200))
+      const loops = await attentionLoops(rest)
       return {
         asOf: b.asOf,
         working: rows(b.board?.inProgress),
         blocked: rows(b.board?.blocked),
         needs_review: rows(b.board?.needsReview),
         open_loops: clip(b.openLoops, 3000),
+        ...(loops ? { loops } : {}),
       }
     },
   },
@@ -983,7 +1502,7 @@ export const MCP_TOOLS: McpTool[] = [
     name: 'get_objective',
     access: 'read',
     scope: 'board:read',
-    description: 'Full card: description, completion goal, plan, last session summary, AI review findings, PR link (pr_url), card url. Long prose is clipped. Read this before update_status or send_message.',
+    description: 'Full card: description, completion goal, plan, last session summary, AI review findings, PR link (pr_url), card url. Long prose is clipped. Read this before update_status or send_message. Stuck in review with a stale verdict (the PR moved since its AI review): request_ai_review.',
     inputSchema: { type: 'object', required: ['id'], properties: { id: ID_SCHEMA } },
     run: getCard,
   },
@@ -1194,7 +1713,7 @@ export const MCP_TOOLS: McpTool[] = [
     name: 'update_objective',
     access: 'write',
     scope: 'board:write',
-    description: 'Edit a card\'s fields (title, description, completion goal, agent, project, model, effort, owner_bot). Only the fields you pass change. owner_bot: set to your own exact Grok bot name to claim the card; null clears it (unowned: the General handles its needs). Does not start, stop or move it — use update_status / start_objective for that.',
+    description: 'Edit a card\'s fields (title, description, completion goal, agent, project, model, effort, owner_bot, create_pr, queue_hold, blocked_by). Only the fields you pass change. create_pr: true = the session opens its own pull request; it can only change before a session has started the card (409 create_pr_locked after). owner_bot: set to your own exact Grok bot name to claim the card; null clears it (unowned: the General handles its needs). Does not start, stop or move it — use update_status / start_objective for that.',
     inputSchema: {
       type: 'object',
       required: ['id'],
@@ -1208,13 +1727,14 @@ export const MCP_TOOLS: McpTool[] = [
         model: { type: 'string' },
         effort: { type: 'string', enum: ['normal', 'high', 'ultracode'] },
         owner_bot: OWNER_BOT_SCHEMA,
+        create_pr: { type: 'boolean', description: 'true = the coding session opens its own pull request. Only before a session has started the card (409 create_pr_locked after).' },
         queue_hold: { type: ['string', 'null'], description: 'Hold reason: the queue auto-starter never starts a held card (explicit start still works). null or "" clears.' },
         blocked_by: { type: ['integer', 'null'], description: 'Card id (same workspace) this card waits on: queue auto-start skips it until that card is done. null clears.' },
       },
     },
     run: async (a, rest) => {
       const id = idArg(a)
-      const fields = pick(a, ['title', 'description', 'completion_goal', 'agent_context', 'project', 'model', 'effort', 'owner_bot', 'queue_hold', 'blocked_by'])
+      const fields = pick(a, ['title', 'description', 'completion_goal', 'agent_context', 'project', 'model', 'effort', 'owner_bot', 'create_pr', 'queue_hold', 'blocked_by'])
       if (Object.keys(fields).length === 0) throw new ToolError(400, 'pass at least one field to change')
       const row = await rest('PUT', `/api/objectives/${id}`, fields)
       // obj 900309: owner_bot is echoed on EVERY update, not only when it was the
@@ -1229,7 +1749,8 @@ export const MCP_TOOLS: McpTool[] = [
     access: 'write',
     scope: 'board:write',
     description: 'Move a card. queue / planning park it; cancelled retires it (use for duplicates); working starts it (prefer start_objective); a done/cancelled card reopens by moving to queue. done is a HUMAN SIGNATURE (Operator\'s): only set done when Operator explicitly told you to sign off — never because the agent says it finished (a key without board:done gets missing_scope). Illegal transitions return an error; a 409 is the session cap, a branch lease, or the completion gate. ' +
-      'A card with a pull request and no passing AI review is not set done without override_reason (409, code no_passing_review); with a reason it closes and the reason goes on the card audit trail (closed_over_review.reason).',
+      'A card with a pull request and no passing AI review is not set done without override_reason (409, code no_passing_review); with a reason it closes and the reason goes on the card audit trail (closed_over_review.reason).' +
+      ' Stuck in review with a stale verdict (the PR moved since its AI review): request_ai_review.',
     inputSchema: {
       type: 'object',
       required: ['id', 'status'],
@@ -1267,6 +1788,34 @@ export const MCP_TOOLS: McpTool[] = [
       const id = idArg(a)
       const { row, retried } = await patchStatus(rest, id, 'working')
       return receipt(`Started #${id}; it is ${row.status}.`, row, retried ? { retried: true } : {})
+    },
+  },
+  // obj 902256: ask for a fresh AI review without Full access or the internal route.
+  {
+    name: 'request_ai_review',
+    access: 'write',
+    scope: 'board:start',
+    description: 'Ask for a fresh AI review of a card that sits in review with a pull request, without re-running the work. Allowed when the card has no review verdict, or when its verdict was for an older commit (the pull request moved since that review). Refused (409, code says why) when the verdict is already for the pull request\'s current commit (same_head), when the current commit cannot be read (head_unreadable), when the card is not in review, has no open pull request, or has used its ' + AI_REVIEW_ITERATION_CAP + ' review rounds (iteration_cap: then a person decides). dry_run: true checks without starting anything. Moves the card to ai_review; the verdict lands on the card.',
+    inputSchema: {
+      type: 'object',
+      required: ['id'],
+      properties: {
+        id: ID_SCHEMA,
+        dry_run: { type: 'boolean', description: 'Only check whether a review would start; writes nothing.' },
+      },
+    },
+    run: async (a, rest) => {
+      const id = idArg(a)
+      const dryRun = a.dry_run === true
+      const r = await rest('POST', `/api/objectives/${id}/request-review`, dryRun ? { dry_run: true } : {})
+      const stale = r?.replaced_stale_verdict as { verdict?: string; reviewed_head_sha?: string; pr_head_sha?: string } | undefined
+      const why = stale
+        ? ` The stored ${stale.verdict} verdict read ${String(stale.reviewed_head_sha).slice(0, 12)}; the pull request is now at ${String(stale.pr_head_sha).slice(0, 12)}.`
+        : ''
+      const confirmation = dryRun
+        ? `Card #${id} is eligible for a fresh AI review (round ${r?.review_round}).${why} Nothing was started.`
+        : `Asked for an AI review of card #${id} (round ${r?.review_round}); it is now ai_review.${why} The work was not re-run.`
+      return { confirmation, ...r, url: cardUrl(id) }
     },
   },
   {
@@ -1392,6 +1941,11 @@ export const MCP_TOOLS: McpTool[] = [
 
   // ── workflows (card B6): every one wraps a WORKFLOW_TOOL_ROUTES entry; no publish tool ──
   ...WORKFLOW_TOOLS,
+  // ── loops (obj 902218): every one wraps a LOOP_TOOL_ROUTES entry; no close / send-back / drop / reopen tool ──
+  ...LOOP_TOOLS,
+  // ── decisions (obj 902336): list / get on board:read; answer needs board:decide + a quoted note ──
+  ...DECISION_TOOLS,
+  ...HIGH_AGENCY_TOOLS, // obj 902337: get / list / set High Agency; no wake-now tool
 ]
 
 const TOOLS_BY_NAME = new Map(MCP_TOOLS.map(t => [t.name, t]))

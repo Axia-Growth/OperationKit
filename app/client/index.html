@@ -2,8 +2,14 @@
 <html lang="en" class="h-full bg-surface" data-theme="light">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f6f8fa" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" />
+    <!-- Installable app (obj 901869): opens full screen from the home screen on
+         iPhone and Android. The manifest + touch icon links are added server-side
+         from branding (routes/branding.ts renderBrandedIndex). -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <!-- Replaced server-side with the install's own favicon + name (routes/branding.ts renderBrandedIndex). -->
     <link rel="icon" href="/api/branding/favicon" />
     <title>Operation Kit</title>
@@ -18,19 +24,19 @@
       no Tailwind runtime; they mirror tailwind.config.ts exactly.
     -->
     <style>
-      /* Colors mirror the neutral LIGHT defaults (obj 900750) (index.css / tailwind.config.ts)
+      /* Colors mirror the Calm LIGHT tokens (obj 902309) (index.css / tailwind.config.ts)
          hard-coded here because this paints before Tailwind/CSS vars are ready. */
-      #app-shell { height: 100%; display: flex; flex-direction: column; background: #f6f8fa; }
+      #app-shell { height: 100%; display: flex; flex-direction: column; background: #ffffff; }
       #app-shell * { box-sizing: border-box; }
       .as-topbar {
         height: 48px; flex: 0 0 auto; display: flex; align-items: center; gap: 14px;
-        padding: 0 16px; border-bottom: 1px solid #d1d9e0; background: #f6f8fa;
+        padding: 0 16px; border-bottom: 1px solid #edece9; background: #ffffff;
       }
       /* Neutral logo placeholder — never a brand glyph (white-label, obj 900543). */
       .as-mark {
-        width: 28px; height: 28px; border-radius: 6px; background: #e6eaef; flex: 0 0 auto;
+        width: 28px; height: 28px; border-radius: 6px; background: #efefed; flex: 0 0 auto;
       }
-      .as-pill { height: 12px; border-radius: 4px; background: #e6eaef; }
+      .as-pill { height: 12px; border-radius: 4px; background: #efefed; }
       .as-avatar { width: 28px; height: 28px; border-radius: 999px; margin-left: auto; flex: 0 0 auto; }
       .as-page {
         flex: 1 1 auto; width: 100%; max-width: 1024px; margin: 0 auto; display: flex;
@@ -39,32 +45,32 @@
       .as-head { display: flex; flex-direction: column; gap: 8px; }
       .as-card {
         display: flex; flex-direction: column; gap: 9px; padding: 16px; border-radius: 6px;
-        border: 1px solid #d1d9e0; background: #ffffff;
+        border: 1px solid #edece9; background: #ffffff;
       }
-      .as-line { height: 11px; border-radius: 3px; background: #e6eaef; }
+      .as-line { height: 11px; border-radius: 3px; background: #efefed; }
       .as-shimmer {
         position: relative; overflow: hidden;
-        background: linear-gradient(90deg, #e6eaef 0%, #d1d9e0 50%, #e6eaef 100%);
+        background: linear-gradient(90deg, #efefed 0%, #e3e3e0 50%, #efefed 100%);
         background-size: 200% 100%; animation: as-pulse 1.4s ease-in-out infinite;
       }
       @keyframes as-pulse { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
       @media (prefers-reduced-motion: reduce) { .as-shimmer { animation: none; } }
       @media (max-width: 640px) { .as-page { padding: 16px; } }
       /* Dark-theme skeleton (localStorage 'ok-theme'='dark', read inline below). */
-      html[data-theme="dark"] #app-shell { background: #0d1117; }
-      html[data-theme="dark"] .as-topbar { background: #0d1117; border-bottom-color: #3d444d; }
-      html[data-theme="dark"] .as-mark { background: #212830; }
+      html[data-theme="dark"] #app-shell { background: #191919; }
+      html[data-theme="dark"] .as-topbar { background: #191919; border-bottom-color: #2f2f2f; }
+      html[data-theme="dark"] .as-mark { background: #2f2f2f; }
       html[data-theme="dark"] .as-pill,
-      html[data-theme="dark"] .as-line { background: #212830; }
-      html[data-theme="dark"] .as-card { background: #151b23; border-color: #3d444d; }
-      html[data-theme="dark"] .as-shimmer { background: linear-gradient(90deg, #212830 0%, #3d444d 50%, #212830 100%); background-size: 200% 100%; }
+      html[data-theme="dark"] .as-line { background: #2f2f2f; }
+      html[data-theme="dark"] .as-card { background: #202020; border-color: #2f2f2f; }
+      html[data-theme="dark"] .as-shimmer { background: linear-gradient(90deg, #2f2f2f 0%, #454541 50%, #2f2f2f 100%); background-size: 200% 100%; }
       @media (prefers-color-scheme: dark) {
-        html[data-theme="auto"] #app-shell { background: #0d1117; }
-        html[data-theme="auto"] .as-topbar { background: #0d1117; border-bottom-color: #3d444d; }
-        html[data-theme="auto"] .as-mark { background: #212830; }
+        html[data-theme="auto"] #app-shell { background: #191919; }
+        html[data-theme="auto"] .as-topbar { background: #191919; border-bottom-color: #2f2f2f; }
+        html[data-theme="auto"] .as-mark { background: #2f2f2f; }
         html[data-theme="auto"] .as-pill,
-        html[data-theme="auto"] .as-line { background: #212830; }
-        html[data-theme="auto"] .as-card { background: #151b23; border-color: #3d444d; }
+        html[data-theme="auto"] .as-line { background: #2f2f2f; }
+        html[data-theme="auto"] .as-card { background: #202020; border-color: #2f2f2f; }
       }
     </style>
     <!-- Pre-paint theme (see public/theme-init.js). A same-origin file, never an

@@ -45,12 +45,21 @@ export const SCRUBBED_TABLES = [
   // and the model's answers, so a key echoed or pasted into either is redacted.
   'decisions',
   'decision_messages',
+  // obj 902184: an unsorted call waiting for a workspace holds transcript text
+  // (already redacted by the event-log redactor; this is the second boundary).
+  'memory_call_inbox',
   // obj 901764: a proposed breakdown and a standing rule are bot/person-written text.
   'outcome_proposals',
   'outcome_rules',
   // obj 901771: a production signal is an outside monitor's payload or a pasted
   // log, the likeliest place for a connection string or token to arrive.
   'production_signals',
+  // obj 902217: a loop's goal, context and quoted request, and every timeline
+  // update / helper reply, are person- or bot-written text.
+  'loops',
+  'loop_events',
+  // obj 902225: an import proposal quotes lines of the bots' old open-loops files.
+  'loop_import_runs',
 ] as const
 
 const WRITE_SQL_RE = new RegExp(

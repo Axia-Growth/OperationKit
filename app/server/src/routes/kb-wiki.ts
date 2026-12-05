@@ -27,6 +27,8 @@
  *   GET  /api/kb-wiki/graph/related?workspace=&page=&depth=   pages connected to one page (link graph, obj 720162)
  *   GET  /api/kb-wiki/graph/who-knows?workspace=&topic=      people linked to a topic, best-sourced first
  *   GET  /api/kb-wiki/graph/unresolved?workspace=&limit=     links that point at no indexed page (obj 900815)
+ *   GET  /api/kb-wiki/graph/access?workspace=          who can see what: roles + the folders each reaches (Memory page, obj 902314)
+ *   GET  /api/kb-wiki/notes?workspace=&q=&offset=&limit=   one page of notes from the graph index, newest first (obj 902314)
  *
  * Internal (localhost only), for board-card sessions filing answers with curl:
  *   POST /api/internal/kb-wiki/answers {workspace, question, answer, sources, filed_by}
@@ -50,6 +52,7 @@ import { generatedPagePath, onWikiCompiled, readPage, scanWiki } from '../servic
 import { MAX_RELATED_DEPTH, MAX_WORKSPACE_GRAPH_NODES, kbRelated, kbWhoKnows, kbWorkspaceGraph, readUnresolved, syncGraph } from '../services/kb-wiki/graph.js'
 import { graphScanOptions, syncWorkspaceGraph, workspaceForKbRoot } from '../services/kb-wiki/graph-sync.js'
 import { workspaceGraphLayout } from '../services/kb-wiki/graph-layout.js'
+import { MAX_NOTES_PAGE, memoryAccess, memoryNotesPage } from '../services/kb-wiki/memory-access.js'
 import { checkAndFileAnswer } from '../services/kb-wiki/answers.js'
 import { listHeldAnswers, reviewAnswer, type ReviewDecision } from '../services/kb-wiki/answer-check.js'
 import { wikiLlm } from '../services/kb-wiki/llm.js'
@@ -206,6 +209,30 @@ router.get('/graph/unresolved', (req: AuthRequest, res) => {
   try {
     syncWorkspaceGraph(ws)
     res.json(readUnresolved(getDb(), ws, { limit: intArg(req.query.limit, 200, 1, 1000) }))
+  } catch (err) { fail(res, err, 500) }
+})
+
+// ── Memory page (obj 902314): who can see what, and the notes list ─────────
+// Both read-only and bounded. Access follows folders: there is no per-note tag rule on the server.
+
+router.get('/graph/access', (req: AuthRequest, res) => {
+  const ws = resolveWorkspace(req, res); if (!ws) return
+  try {
+    syncWorkspaceGraph(ws)
+    res.setHeader('Cache-Control', 'private, no-cache')
+    res.json({ root: workspaceKbRoot(ws), ...memoryAccess(getDb(), ws, workspaceKbRoot(ws)) })
+  } catch (err) { fail(res, err, 500) }
+})
+
+router.get('/notes', (req: AuthRequest, res) => {
+  const ws = resolveWorkspace(req, res); if (!ws) return
+  try {
+    syncWorkspaceGraph(ws)
+    const q = typeof req.query.q === 'string' ? req.query.q : ''
+    res.json({
+      root: workspaceKbRoot(ws),
+      ...memoryNotesPage(getDb(), ws, { q, offset: intArg(req.query.offset, 0, 0, 1_000_000), limit: intArg(req.query.limit, 50, 1, MAX_NOTES_PAGE) }),
+    })
   } catch (err) { fail(res, err, 500) }
 })
 

@@ -585,6 +585,8 @@ export const AGENT_SCOPES = [
   'vault:write',
   'board:secrets_request',
   'secrets:use',
+  'agents:admin',
+  'board:decide',
 ] as const
 export type AgentScope = (typeof AGENT_SCOPES)[number]
 
@@ -616,7 +618,30 @@ export const AGENT_SCOPE_DESCRIPTIONS: Record<AgentScope, string> = {
   // value server-side, only to hosts that secret's bot-access policy allows, and
   // redacts the reply. No route on this scope returns a value.
   'secrets:use': 'Use named secrets in outbound HTTPS calls via the broker (injected server-side, never returned)',
+  // obj 902337: never in the default set, never granted by a migration. Only
+  // useful when the key's person is an install admin. It changes a bot's High
+  // Agency on/off, level and filing — never its workspace, permissions,
+  // secrets, repo rights or Full access, and never Wake now.
+  'agents:admin': 'Lets this key turn bots\' self-directed wakes on, off and change their level (High Agency). Works only for an admin\'s key.',
+  // obj 902336: a decision is the person's signature. Never in the default set,
+  // never granted by a migration: a person ticks it per key in Settings.
+  'board:decide': 'Lets this key answer decisions as you (Needs you). Each answer must quote what you said, and is recorded as this key',
 }
+
+/**
+ * obj 902336: scopes that act AS the person. Shown with a plain-language
+ * warning in Settings → Agent keys. Never in DEFAULT_AGENT_SCOPES.
+ */
+export const AGENT_SCOPE_WARNINGS: Partial<Record<AgentScope, string>> = {
+  'board:decide': 'Lets this key answer decisions as you. Only tick it for an assistant you trust to quote your instruction every time.',
+}
+
+/**
+ * Scopes a new key never gets unless someone ticks them, and that Settings
+ * marks with a warning (obj 902337). agents:admin changes how bots run on
+ * their own, so it is called out next to the human signatures.
+ */
+export const BOT_CONTROL_SCOPES: AgentScope[] = ['agents:admin']
 
 /** GET /api/auth/agent-keys row. Never carries the secret. */
 /**

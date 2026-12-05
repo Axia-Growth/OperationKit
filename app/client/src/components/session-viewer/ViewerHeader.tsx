@@ -10,6 +10,7 @@ import { formatCost } from '../../lib/format'
 import { actionStatusOf, statusActionsFor } from '../../lib/statusActions'
 import { OwnerTag } from '../OwnerTag'
 import { CardNumber } from '../CardNumber'
+import { CardLoopChip } from '../loop-page/LoopChip'
 
 export function ViewerHeader({
   objective,
@@ -151,6 +152,8 @@ export function ViewerHeader({
               {isActive && <ConnStatusPill state={connState} />}
               {/* obj 900869: who owns it now (bot while it works, person in Needs You). */}
               <OwnerTag objective={objective} showHandoff />
+              {/* obj 902223: "Part of loop L-12" when the card is in a loop (nothing while loops are off). */}
+              <CardLoopChip cardId={objective.id} />
               {objective.project && <span>{objective.project}</span>}
               {Number(objective.session_count) > 0 && (
                 <span>{objective.session_count} session{objective.session_count !== 1 ? 's' : ''}</span>

@@ -33,6 +33,7 @@
  */
 import type Database from 'better-sqlite3'
 import { depthForParent } from '../lib/objective-depth.js'
+import { linkInheritedLoop } from './loops/cards.js'
 import { getSpend, setObjectiveCeiling } from './job-accounting.js'
 import { defaultModelIdIn } from './model-registry.js'
 
@@ -123,6 +124,7 @@ export function createFlowAgentCard(db: Database.Database, req: FlowAgentCardReq
     createdBy,
   )
   const id = Number(r.lastInsertRowid)
+  linkInheritedLoop(db, id) // obj 902217: a child of a loop card joins its loop
   if (req.budgetUsd !== null && req.budgetUsd > 0) {
     setObjectiveCeiling(db, id, { costUsd: req.budgetUsd, source: `flow_agent:run${req.runId}:${req.nodeId}` })
   }

@@ -139,7 +139,7 @@ describe('ensureReviewRubric (real DB)', () => {
   })
 
   it('an existing lock is returned untouched', () => {
-    const lock = '[{"id":"mine","criterion":"the delegator bar","type":"functional","method":"api"}]'
+    const lock = '[{"id":"mine","criterion":"A card with no locked criteria gets a rubric derived from its title","type":"functional","method":"api"}]'
     insert(3, { title: CARD.title, description: CARD.description, acceptance_criteria: lock })
     const r = ensureReviewRubric(getDb(), 3)!
     expect(r.source).toBe('locked')
@@ -158,5 +158,50 @@ describe('ensureReviewRubric (real DB)', () => {
 
   it('a missing objective is null', () => {
     expect(ensureReviewRubric(getDb(), 999)).toBeNull()
+  })
+})
+
+describe('rubricQuality — placeholder / near-empty rubrics (obj 901972)', () => {
+  it('flags the incident rubric {test1: "simple test"}', async () => {
+    const { rubricQuality } = await import('./review-rubric.js')
+    const q = rubricQuality([{ id: 'test1', criterion: 'simple test', type: 'functional', method: 'doc' }], CARD)
+    expect(q.ok).toBe(false)
+    expect(q.problems[0]).toMatchObject({ id: 'test1' })
+  })
+
+  it.each(['test', 'Test 2', 'TODO', 'tbd', '...', 'n/a', 'placeholder', 'lorem ipsum dolor', 'works', 'ok', ''])(
+    'flags the stand-in criterion %j', async (text) => {
+      const { rubricQuality } = await import('./review-rubric.js')
+      expect(rubricQuality([{ id: 'c', criterion: text, type: 'functional', method: 'doc' }]).ok).toBe(false)
+    })
+
+  it('flags a duplicated criterion and an empty rubric', async () => {
+    const { rubricQuality } = await import('./review-rubric.js')
+    const c = { id: 'a', criterion: 'The rubric is derived from the card title', type: 'functional' as const, method: 'doc' as const }
+    expect(rubricQuality([c, { ...c, id: 'b' }]).problems[0]).toMatchObject({ id: 'b' })
+    expect(rubricQuality([]).ok).toBe(false)
+  })
+
+  it('accepts a real reviewer rubric that mentions the word "placeholder" in a sentence', async () => {
+    const { rubricQuality } = await import('./review-rubric.js')
+    const q = rubricQuality([
+      { id: 'refuse-placeholder', criterion: 'POST /criteria refuses a placeholder rubric with a 400 listing the problems', type: 'functional', method: 'api' },
+      { id: 'derive-locked', criterion: 'A card with no locked criteria gets a rubric derived from its description', type: 'functional', method: 'static' },
+    ], CARD)
+    expect(q).toEqual({ ok: true, problems: [] })
+  })
+
+  it('every rubric deriveRubricFromCard produces passes the check (the server never locks its own placeholder)', async () => {
+    const { rubricQuality } = await import('./review-rubric.js')
+    for (const card of [CARD, { title: 'Add CSV export to the leads page' }, { title: 'Fix', description: 'Change: show the seat label in one chat line.' }]) {
+      const d = deriveRubricFromCard(card)
+      expect(rubricQuality(d.criteria!, card)).toEqual({ ok: true, problems: [] })
+    }
+  })
+
+  it('hasUsableLockedCriteria: a stored placeholder is not a usable lock; a real one is', async () => {
+    const { hasUsableLockedCriteria } = await import('./review-rubric.js')
+    expect(hasUsableLockedCriteria('[{"id":"test1","criterion":"simple test","type":"functional","method":"doc"}]')).toBe(false)
+    expect(hasUsableLockedCriteria('[{"id":"a","criterion":"The rubric is derived from the card title","type":"functional","method":"doc"}]')).toBe(true)
   })
 })

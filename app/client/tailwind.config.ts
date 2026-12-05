@@ -33,6 +33,18 @@ export default {
       lg: ['16px', { lineHeight: '24px' }],
       xl: ['20px', { lineHeight: '28px' }],
       '2xl': ['24px', { lineHeight: '32px' }],
+      // Calm type scale (obj 902309, Figma 40:2). Inter; mono = JetBrains Mono.
+      // Size / line height / weight / tracking per ROLE. New screens use these;
+      // the six steps above stay for existing screens until they are restyled.
+      'page-title': ['32px', { lineHeight: '40px', fontWeight: '600', letterSpacing: '-0.5px' }],
+      title: ['24px', { lineHeight: '32px', fontWeight: '600', letterSpacing: '-0.3px' }],
+      heading: ['16px', { lineHeight: '24px', fontWeight: '600' }],
+      body: ['15px', { lineHeight: '24px', fontWeight: '400' }],
+      'body-strong': ['15px', { lineHeight: '24px', fontWeight: '500' }],
+      'body-sm': ['13px', { lineHeight: '20px', fontWeight: '400' }],
+      label: ['13px', { lineHeight: '16px', fontWeight: '500' }],
+      caption: ['12px', { lineHeight: '16px', fontWeight: '400' }],
+      mono: ['12px', { lineHeight: '16px', fontWeight: '400' }],
     },
     // One tracking per role: tight for titles and buttons, eyebrow for small caps.
     letterSpacing: {
@@ -41,6 +53,18 @@ export default {
       eyebrow: '0.06em',
     },
     extend: {
+      // Calm surfaces (obj 902309): bg-canvas, bg-sidebar, bg-raised, bg-inset,
+      // bg-hover, bg-field, bg-inverse, bg-scrim — index.css, light + dark.
+      backgroundColor: withAlpha({
+        canvas: 'var(--bg-canvas)',
+        sidebar: 'var(--bg-sidebar)',
+        raised: 'var(--bg-raised)',
+        inset: 'var(--bg-inset)',
+        hover: 'var(--bg-hover)',
+        field: 'var(--bg-field)',
+        inverse: 'var(--bg-inverse)',
+        scrim: 'var(--bg-scrim)',
+      }),
       colors: withAlpha({
         // Every color below resolves a CSS custom property defined in index.css
         // (light + dark via [data-theme]). Surfaces, text and hairlines are
@@ -69,22 +93,44 @@ export default {
         },
         line: {
           DEFAULT: 'var(--line)',
+          default: 'var(--line-default)',
           soft: 'var(--line-soft)',
           strong: 'var(--line-strong)',
+        },
+        // Calm signals (obj 902309). needs = ORANGE (needs you), review =
+        // VIOLET (ready for review). bg-sig-needs-tint + text-sig-needs-text
+        // is the chip pairing; the bare colour is for dots, bars and icons.
+        sig: {
+          ok: { DEFAULT: 'var(--sig-ok)', text: 'var(--sig-ok-text)', tint: 'var(--sig-ok-tint)' },
+          warn: { DEFAULT: 'var(--sig-warn)', text: 'var(--sig-warn-text)', tint: 'var(--sig-warn-tint)' },
+          bad: { DEFAULT: 'var(--sig-bad)', hover: 'var(--sig-bad-hover)', text: 'var(--sig-bad-text)', tint: 'var(--sig-bad-tint)' },
+          needs: { DEFAULT: 'var(--sig-needs)', text: 'var(--sig-needs-text)', tint: 'var(--sig-needs-tint)' },
+          review: { DEFAULT: 'var(--sig-review)', text: 'var(--sig-review-text)', tint: 'var(--sig-review-tint)' },
         },
         // legacy alias: `border-border`, `border-border-hover` still resolve.
         border: {
           DEFAULT: 'var(--line)',
           hover: 'var(--line-strong)',
         },
-        // the ONE brand accent — default Ultramarine, configurable per install.
+        // the ONE brand accent — default Calm Blue, configurable per install.
         // Use it for primary actions, links, focus and the selected-item bar
         // only — never as a page / card / sidebar fill.
+        // The Calm accent set (obj 902309): accent-solid, -solid-hover,
+        // -solid-press, -tint, -on-solid, -text, -focus. `bg-accent` /
+        // `text-accent-fg` (older names) resolve to the same tokens, so text on
+        // every solid accent button is accent-on-solid (white for Blue).
         accent: {
-          DEFAULT: 'var(--accent)',
-          hover: 'var(--accent-hover)',
-          press: 'var(--accent-press)',
-          fg: 'var(--accent-fg)',
+          DEFAULT: 'var(--accent-solid)',
+          hover: 'var(--accent-solid-hover)',
+          press: 'var(--accent-solid-press)',
+          fg: 'var(--accent-on-solid)',
+          solid: 'var(--accent-solid)',
+          'solid-hover': 'var(--accent-solid-hover)',
+          'solid-press': 'var(--accent-solid-press)',
+          tint: 'var(--accent-tint)',
+          'on-solid': 'var(--accent-on-solid)',
+          text: 'var(--accent-text)',
+          focus: 'var(--accent-focus)',
         },
         // §04 status pipeline — collapsed to one accent + status green/amber.
         // human = accent (needs-you), done = verify-green; machine states stay cool.
@@ -141,8 +187,18 @@ export default {
           DEFAULT: 'var(--accent-text)',
           hover: 'var(--accent-text)',
           press: 'var(--accent-text)',
-          fg: 'var(--accent-fg)',
+          fg: 'var(--accent-on-solid)',
+          'on-solid': 'var(--accent-on-solid)',
+          text: 'var(--accent-text)',
         },
+        // Calm text (obj 902309): primary, secondary (sidebar text, meta),
+        // tertiary (placeholders, decoration), disabled, on-inverse, on-danger.
+        primary: 'var(--text-primary)',
+        secondary: 'var(--text-secondary)',
+        tertiary: 'var(--text-tertiary)',
+        disabled: 'var(--text-disabled)',
+        'on-inverse': 'var(--text-on-inverse)',
+        'on-danger': 'var(--text-on-danger)',
       }),
       // A bare `border` (no colour class) used Tailwind's gray-200 — a near-white
       // hairline on dark. Default it to the theme's line token instead.
@@ -150,27 +206,30 @@ export default {
         DEFAULT: 'var(--line)',
         // Accent BORDERS (focus, selected option, drag-over) use the readable
         // accent text tone so they stay visible on the dark neutral ground.
-        accent: { DEFAULT: 'var(--accent-text)', hover: 'var(--accent-text)', press: 'var(--accent-text)', fg: 'var(--accent-fg)' },
+        accent: { DEFAULT: 'var(--accent-text)', hover: 'var(--accent-text)', press: 'var(--accent-text)', fg: 'var(--accent-on-solid)', solid: 'var(--accent-solid)', focus: 'var(--accent-focus)' },
       }),
-      ringColor: withAlpha({ accent: 'var(--focus-ring)' }),
-      outlineColor: withAlpha({ accent: 'var(--focus-ring)' }),
+      ringColor: withAlpha({ accent: { DEFAULT: 'var(--focus-ring)', focus: 'var(--accent-focus)' } }),
+      outlineColor: withAlpha({ accent: { DEFAULT: 'var(--focus-ring)', focus: 'var(--accent-focus)' } }),
       fontFamily: {
-        // obj 900750: one neutral UI face everywhere (the platform system
-        // stack, as GitHub uses) — nothing brand-specific to swap on a
-        // white-label install. `brand`/`display` are kept as aliases so
-        // existing classes keep working. JetBrains Mono = machine data.
+        // obj 902309: one UI face everywhere — Inter, self-hosted (Calm type
+        // scale) — nothing brand-specific to swap on a white-label install.
+        // `brand`/`display` are kept as aliases so existing classes keep
+        // working. JetBrains Mono = machine data.
         brand: 'var(--font-ui)',
         display: 'var(--font-ui)',
         sans: 'var(--font-ui)',
         mono: 'var(--font-mono)',
       },
       borderRadius: {
-        // obj 900750: tighter, enterprise-crisp radii (GitHub uses 6px).
-        xs: '3px',
-        sm: '4px',
-        md: '6px',   // controls
-        lg: '8px',   // cards, tables
-        xl: '12px',  // modals
+        // Calm radius (obj 902309, Figma 40:40): xs 2, sm 4, md 6 (controls),
+        // lg 8 (cards, tables), composer 10, xl 12 (modals), pill.
+        xs: 'var(--radius-xs)',
+        sm: 'var(--radius-sm)',
+        md: 'var(--radius-md)',
+        lg: 'var(--radius-lg)',
+        composer: 'var(--radius-composer)',
+        xl: 'var(--radius-xl)',
+        pill: 'var(--radius-pill)',
       },
       boxShadow: {
         // §03 — cards never carry shadow; these are overlay-only. Theme-aware
@@ -178,6 +237,9 @@ export default {
         pop: 'var(--shadow-pop)',
         float: 'var(--shadow-float)',
         drawer: 'var(--shadow-drawer)',
+        // Calm elevation names (obj 902309): popover, modal, drawer.
+        popover: 'var(--elevation-popover)',
+        modal: 'var(--elevation-modal)',
       },
       transitionTimingFunction: {
         out: 'cubic-bezier(.22,.61,.36,1)',

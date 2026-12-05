@@ -155,7 +155,7 @@ export function botViewScope(db: Database, slug: string, viewer: BotViewer): Bot
 
 // ── card rows ───────────────────────────────────────────────────────────────
 
-interface CardRow {
+export interface CardRow {
   id: number
   title: string
   status: string
@@ -182,7 +182,7 @@ interface CardRow {
   updated_at: string
 }
 
-const CARD_COLS = `id, title, status, workspace, pr_url, pr_number, create_pr, ai_review_verdict, skip_ai_review, session_id, has_blockers, needs_secret, stalled_at,
+export const CARD_COLS = `id, title, status, workspace, pr_url, pr_number, create_pr, ai_review_verdict, skip_ai_review, session_id, has_blockers, needs_secret, stalled_at,
   job_disposition, job_review_note, last_session_summary, owner_bot, agent_context, routine_id,
   source_job_id, parent_id, effort, created_at, updated_at`
 

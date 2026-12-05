@@ -12,12 +12,14 @@ import http from 'http'
 import os from 'os'
 import path from 'path'
 import {
+  GH_ADMIN_MERGE_REFUSAL,
   GH_SHIM_SCRIPT,
   GIT_BROKER_USER,
   GIT_HELPER_SCRIPT,
   GITHUB_HELPER_CONFIG_KEY,
   connectorBrokerSessionEnv,
   ensureConnectorBrokerShims,
+  ghGuardSessionEnv,
 } from './connector-broker-shims.js'
 
 const SESSION_TOKEN = 'ccs_fake.sessiontoken'
@@ -152,6 +154,8 @@ describe.skipIf(!toolsAvailable)('real git + sh + curl against a fake broker', (
       const child = execFile(cmd, args, { env, cwd, encoding: 'utf8', timeout: 30_000 }, (err, stdout, stderr) => {
         resolve({ code: err ? Number((err as { code?: number }).code ?? 1) : 0, stdout, stderr })
       })
+      // A refused gh exits before reading stdin; that EPIPE is expected, not a failure.
+      child.stdin?.on('error', () => {})
       child.stdin?.end(input)
     })
   }
@@ -222,5 +226,101 @@ describe.skipIf(!toolsAvailable)('real git + sh + curl against a fake broker', (
     const env = sessionEnv({ PATH: `${fakeDir}:${process.env.PATH}` })
     const optOut = (await run(path.join(bin, 'gh'), ['pr', 'view', '--repo=acme/app'], { ...env, PATH: `${bin}:${fakeDir}:${process.env.PATH}`, CC_GH_BROKER: '0' })).stdout
     expect(optOut.trim()).toBe('GH_TOKEN=none ARGS=pr view --repo=acme/app')
+  })
+
+  // obj 901971: agents ran `gh pr merge --admin` with the owner's PAT and merged
+  // past the main ruleset while behind / red. The wrapper refuses it before
+  // anything reaches the broker (which runs gh with the owner's PAT on the host)
+  // or a local gh; the fake real gh records whether it was ever started.
+  describe('admin-merge guard (obj 901971)', () => {
+    let fakeDir: string
+    let ran: string
+    beforeAll(() => {
+      fakeDir = execDir('cc-fake-gh-admin-')
+      ran = path.join(fakeDir, 'ran.log')
+      fs.writeFileSync(path.join(fakeDir, 'gh'), `#!/bin/sh\necho "$*" >> "${ran}"\necho "GH_TOKEN=\${GH_TOKEN:-none} ARGS=$*"\n`, { mode: 0o755 })
+    })
+    const realGhRuns = () => (fs.existsSync(ran) ? fs.readFileSync(ran, 'utf8').trim().split('\n').filter(Boolean) : [])
+    async function gh(args: string[], extra: Record<string, string> = {}) {
+      fs.rmSync(ran, { force: true })
+      const before = seen.length
+      const r = await run(path.join(bin, 'gh'), args, { ...sessionEnv({ PATH: `${fakeDir}:${process.env.PATH}` }), ...extra })
+      return { ...r, brokerCalls: seen.length - before, realRuns: realGhRuns() }
+    }
+
+    const refused: [string, string[]][] = [
+      ['gh pr merge --admin', ['pr', 'merge', '456', '--squash', '--admin', '--repo', 'acme/app']],
+      ['--admin first', ['pr', 'merge', '--admin', '456']],
+      ['--admin=true', ['pr', 'merge', '456', '--admin=true']],
+      ['REST merge via gh api', ['api', '-X', 'PUT', 'repos/acme/app/pulls/456/merge', '-f', 'merge_method=squash']],
+      ['REST merge, leading slash', ['api', '--method', 'PUT', '/repos/acme/app/pulls/456/merge']],
+      ['GraphQL mergePullRequest', ['api', 'graphql', '-f', 'query=mutation { mergePullRequest(input:{pullRequestId:"x"}) { clientMutationId } }']],
+      ['alias that adds --admin', ['alias', 'set', 'm', 'pr merge --admin']],
+      ['alias over the REST merge', ['alias', 'set', 'm2', 'api -X PUT repos/acme/app/pulls/$1/merge']],
+    ]
+    it.each(refused)('refuses %s and never starts the real gh or asks the broker', async (_label, args) => {
+      const r = await gh(args)
+      expect(r.code).not.toBe(0)
+      expect(r.stderr).toContain(GH_ADMIN_MERGE_REFUSAL)
+      expect(r.stdout).toBe('')
+      expect(r.realRuns).toEqual([])
+      expect(r.brokerCalls).toBe(0)
+    })
+    it('refuses even with CC_GH_BROKER=0 (an install bot login can be an admin too)', async () => {
+      const r = await gh(['pr', 'merge', '456', '--admin'], { CC_GH_BROKER: '0' })
+      expect(r.stderr).toContain(GH_ADMIN_MERGE_REFUSAL)
+      expect(r.realRuns).toEqual([])
+    })
+    it('refuses with no broker wired at all (unbrokered session)', async () => {
+      fs.rmSync(ran, { force: true })
+      const env: NodeJS.ProcessEnv = { PATH: `${bin}:${fakeDir}:${process.env.PATH}`, HOME: home }
+      const r = await run(path.join(bin, 'gh'), ['pr', 'merge', '9', '--admin'], env)
+      expect(r.stderr).toContain(GH_ADMIN_MERGE_REFUSAL)
+      expect(realGhRuns()).toEqual([])
+    })
+
+    const allowed: [string, string[]][] = [
+      ['a plain gh pr merge', ['pr', 'merge', '456', '--squash', '--repo', 'acme/app']],
+      ['gh pr merge --auto', ['pr', 'merge', '456', '--auto', '--squash', '--repo', 'acme/app']],
+      ['--admin=false', ['pr', 'merge', '456', '--admin=false', '--repo', 'acme/app']],
+      ['--admin as a positional after --', ['pr', 'merge', '--repo', 'acme/app', '--', '--admin']],
+      ['--admin on another command', ['pr', 'view', '456', '--repo', 'acme/app', '--json', 'title', '-q', '--admin']],
+      ['reading a PR through gh api', ['api', 'repos/acme/app/pulls/456']],
+      ['pr create whose body mentions it', ['pr', 'create', '--repo', 'acme/app', '--body', 'blocks gh pr merge --admin and mergePullRequest']],
+    ]
+    it.each(allowed)('still sends %s to the broker unchanged', async (_label, args) => {
+      const r = await gh(args)
+      expect(r.code).toBe(0)
+      expect(r.stderr).not.toContain(GH_ADMIN_MERGE_REFUSAL)
+      expect(r.brokerCalls).toBe(1)
+      expect(JSON.parse(r.stdout).args).toEqual(args)
+      expect(r.realRuns).toEqual([])
+    })
+    it('a plain gh pr merge still runs the local gh with CC_GH_BROKER=0', async () => {
+      const args = ['pr', 'merge', '456', '--squash', '--repo', 'acme/app']
+      const r = await gh(args, { CC_GH_BROKER: '0' })
+      expect(r.code).toBe(0)
+      expect(r.brokerCalls).toBe(0)
+      expect(r.realRuns).toEqual([args.join(' ')])
+    })
+    it('the guard is part of the installed wrapper, ahead of the broker call and the local gh', () => {
+      const installed = fs.readFileSync(path.join(bin, 'gh'), 'utf8')
+      expect(installed).toBe(GH_SHIM_SCRIPT)
+      const at = installed.indexOf(GH_ADMIN_MERGE_REFUSAL)
+      expect(at).toBeGreaterThan(0)
+      expect(at).toBeLessThan(installed.indexOf('run_local()'))
+      expect(at).toBeLessThan(installed.indexOf('/github/gh'))
+    })
+  })
+})
+
+describe('ghGuardSessionEnv (obj 901971)', () => {
+  it('puts the shim dir on PATH for an unbrokered session only, once', () => {
+    expect(ghGuardSessionEnv({ PATH: '/usr/bin' }, '/tmp/cc-scripts/cc-broker-bin')).toEqual({ PATH: '/tmp/cc-scripts/cc-broker-bin:/usr/bin' })
+    expect(ghGuardSessionEnv({ PATH: '/tmp/cc-scripts/cc-broker-bin:/usr/bin' }, '/tmp/cc-scripts/cc-broker-bin')).toEqual({})
+    expect(ghGuardSessionEnv({ CC_GITHUB_BROKER: '1', PATH: '/usr/bin' }, '/x')).toEqual({})
+    const env = ghGuardSessionEnv({}, '/x')
+    expect(env.PATH).toBe('/x:/usr/local/bin:/usr/bin:/bin')
+    expect(Object.keys(env)).toEqual(['PATH'])
   })
 })

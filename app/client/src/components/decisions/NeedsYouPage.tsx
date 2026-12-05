@@ -1,48 +1,44 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { ArrowLeft, ArrowRight, CheckCircle2, ChevronDown, ChevronRight, CornerDownLeft, History, Keyboard, Layers, TriangleAlert } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { ChevronDown, ChevronRight, History } from 'lucide-react'
 import {
-  DENY_CHOICE,
-  NO_BRIEFING_TEXT,
   OWN_ANSWER_CHOICE,
   chosenLabel,
-  STACK_SHORTCUTS,
-  URGENCY_LABELS,
-  hasNoBriefing,
-  optionFor,
-  stackActionForKey,
   stackAfterAnswer,
   stackMove,
   type DecidedHistoryItem,
-  type DecisionOutcome,
-  type DecisionQueueItem,
   type DecisionView,
 } from '@operationkit/shared'
-import { api, ApiError } from '../../lib/api'
-import { Badge, Button, EmptyState, Modal, PageContainer, PageHeader, Skeleton, cn } from '../ui'
-import { ago } from '../agent-chat/BotLiveStatus'
-import { DecisionBriefing, OptionCard, type DecisionDecideResponse } from './DecisionBriefing'
-import { CardThreadLink, DecisionLinkList, LinkedText, OwnAnswerForm } from './DecisionLinks'
-import { DecisionQA, notifyNeedsYouChanged } from './DecisionQA'
+import { api } from '../../lib/api'
+import { useAuth } from '../../context/AuthContext'
+import { loopRoute, FEED_ROUTE } from '../../lib/routes'
+import { Alert, DecisionItem, LoopFeedItem, Skeleton, type ChipTone } from '../ui'
+import { ago, clock } from '../agent-chat/BotLiveStatus'
+import { DecisionBriefing } from './DecisionBriefing'
+import { DecisionPopup, AUTO_ADVANCE_MS, whoAsked, type QueueItem } from './DecisionPopup'
+import { LoopChip } from '../loop-page/LoopChip'
+import { useLoopFeed, useLoopsSummary, type LoopFeedItem as LoopRow } from '../loops/loops-api'
+import { ChiefOfStaffBox, useChatBots } from './ChiefOfStaffBox'
+import { decisionWhat, displayName, greeting, cardsText, lastActionText, loopCardTotal, summaryLine } from './home-view'
 
-/* The "Needs you" stack (obj 901084).
+export { AUTO_ADVANCE_MS }
 
-   One queue of every decision waiting on the person, across bots and cards,
-   shown ONE at a time, most urgent first, then oldest. Each card is the PR 815
-   briefing laid out to be decided quickly:
+/* Needs you — the home of the Calm redesign (obj 902311, card 3/9; Figma
+   "Home / Needs you" 35:2, dark 70:3085, Clay 70:3213; phone 38:2).
 
-     where things stand (context) → the one question → options with pros, cons
-     and what happens next → the recommendation → Approve / option / Deny,
-     with a Q&A side thread to ask the bot first, and Skip / Back.
+     Good morning, Operator
+     3 decisions need you. 2 loops are ready to close. 4 are running.
+     Decisions 3        each tied to its LOOP: question, one-line what,
+                        bot · loop: name · when, orange Needs you, Review
+     Ready to close 2   loops their bot marked complete: violet Ready for review + goal
+     Running 4          loops at work: goal line + the last action
+     To General · it hands your request to the right bot   [box]
 
-   After a choice the one-line result shows, then the next decision slides in.
-   A finished card whose job ended by asking shows "Reopen and apply" instead
-   of moving on. Everything has a keyboard shortcut (STACK_SHORTCUTS, shared
-   with the tests). Token classes only, so light and dark mode match. */
-
-interface QueueItem extends DecisionQueueItem {
-  card: DecisionQueueItem['card'] & { bot_name?: string | null }
-}
+   Review opens the decision pop-up (DecisionPopup), never the chat (Operator,
+   comment 1). Data: GET /api/decisions/queue (unchanged, obj 901084) and the
+   loops feed GET /api/loops?status=… (obj 902222). Ready to close and Running
+   exist only while settings.loops_enabled is on; with loops off the home is
+   the decisions list. Token classes only, so light, dark and Clay all match. */
 
 interface QueueResponse {
   items: QueueItem[]
@@ -50,54 +46,63 @@ interface QueueResponse {
   cleared: number
 }
 
-interface Result {
-  decisionId: number
-  outcome: DecisionOutcome | 'stale'
-  text: string
-  /** A job that ended by asking: offer Reopen and apply instead of moving on. */
-  canReopen: boolean
-  chosen: string | null
-}
-
-/** How long the result line stays before the next decision slides in. */
-export const AUTO_ADVANCE_MS = 1800
 const POLL_MS = 30_000
+/** Rows per section before "View all". */
+export const HOME_ROWS = 5
 
-function isTypingTarget(t: EventTarget | null): boolean {
-  const el = t as HTMLElement | null
-  if (!el || typeof el.tagName !== 'string') return false
-  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable
+function SectionHead({ title, count, action, id }: { title: string; count?: number; action?: ReactNode; id: string }) {
+  return (
+    <div className="flex items-center gap-2 pb-1">
+      <h2 id={id} className="text-heading text-primary">{title}</h2>
+      {typeof count === 'number' && count > 0 && (
+        <span className="inline-grid h-5 min-w-5 place-items-center rounded-pill bg-inset px-1.5 text-caption font-medium tabular text-secondary">{count}</span>
+      )}
+      {action && <span className="ml-auto">{action}</span>}
+    </div>
+  )
 }
 
-function Kbd({ children, className, label }: { children: ReactNode; className?: string; label?: string }) {
-  return <kbd aria-label={label} className={cn('inline-flex items-center rounded border border-line bg-surface-2 px-1.5 py-0.5 font-sans text-xs text-fg-3', className)}>{children}</kbd>
+function ViewAll({ href, onClick, label }: { href?: string; onClick?: (e: MouseEvent<Element>) => void; label?: string }) {
+  const cls = 'rounded-sm text-label text-accent-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus'
+  return href
+    ? <a href={href} onClick={onClick} className={cls}>{label ?? 'View all'}</a>
+    : <button type="button" onClick={onClick} className={cls}>{label ?? 'View all'}</button>
 }
 
-function keyLabel(k: string): ReactNode {
-  if (k === 'ArrowRight') return <ArrowRight className="h-3 w-3" aria-label="Right arrow" />
-  if (k === 'ArrowLeft') return <ArrowLeft className="h-3 w-3" aria-label="Left arrow" />
-  return k
+function EmptyLine({ children }: { children: ReactNode }) {
+  return <p className="border-b border-line-default px-1 py-3 text-body-sm text-tertiary sm:px-3">{children}</p>
+}
+
+/** The chip a loop row shows: violet Ready for review, accent Working, amber Stuck / orange Needs you. */
+export function loopTone(l: Pick<LoopRow, 'display_status'>): ChipTone {
+  switch (l.display_status) {
+    case 'review': return 'review'
+    case 'needs_you': return 'needs'
+    case 'stuck': return 'warn'
+    case 'working': return 'working'
+    case 'closed': return 'ok'
+    default: return 'neutral'
+  }
+}
+
+/** Plain left click → in-app navigation; modified clicks keep the real link. */
+function inApp(navigate: (to: string) => void, to: string) {
+  return (e: MouseEvent<Element>) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+    e.preventDefault()
+    navigate(to)
+  }
 }
 
 export function NeedsYouPage({ autoAdvanceMs = AUTO_ADVANCE_MS, pollMs = POLL_MS }: { autoAdvanceMs?: number; pollMs?: number }) {
   const navigate = useNavigate()
+  const { user } = useAuth()
   const [items, setItems] = useState<QueueItem[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [currentId, setCurrentId] = useState<number | null>(null)
-  const [result, setResult] = useState<Result | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [denyOpen, setDenyOpen] = useState(false)
-  const [note, setNote] = useState('')
-  const [help, setHelp] = useState(false)
+  const [openId, setOpenId] = useState<number | null>(null)
   const [answered, setAnswered] = useState(0)
   const [cleared, setCleared] = useState(0)
-  const qaRef = useRef<HTMLInputElement | null>(null)
-  const noteRef = useRef<HTMLInputElement | null>(null)
-  const answerRef = useRef<HTMLTextAreaElement | null>(null)
-  const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // The ids as they were when the current result was shown (for "what comes next").
-  const idsAtAnswer = useRef<number[]>([])
+  const [allDecisions, setAllDecisions] = useState(false)
 
   const load = useCallback(async (): Promise<QueueItem[] | null> => {
     try {
@@ -116,505 +121,207 @@ export function NeedsYouPage({ autoAdvanceMs = AUTO_ADVANCE_MS, pollMs = POLL_MS
     void load()
   }, [load])
 
-  // Keep the stack fresh while the person is looking at it (not mid-result).
+  // Keep the list fresh while the person is looking at it (not while a decision is open).
   useEffect(() => {
-    if (result) return
+    if (openId != null) return
     const t = setInterval(() => void load(), pollMs)
     return () => clearInterval(t)
-  }, [load, pollMs, result])
+  }, [load, pollMs, openId])
+
+  // Loops: asked only while they are on (the summary hook probes the switch first).
+  const { summary, enabled: loopsOn } = useLoopsSummary()
+  const ready = useLoopFeed(loopsOn ? { status: ['review'], limit: HOME_ROWS } : null)
+  const running = useLoopFeed(loopsOn ? { status: ['working', 'stuck'], limit: HOME_ROWS } : null)
+  const bots = useChatBots()
+  const botName = (slug: string) => bots.agents.find(a => a.slug === slug)?.name ?? slug
 
   const ids = useMemo(() => (items ?? []).map(i => i.decision.id), [items])
+  const open = items?.find(i => i.decision.id === openId) ?? null
+  const position = open ? ids.indexOf(open.decision.id) + 1 : 0
 
-  // Pin the stack to a real item: first load, or the current one left the queue.
+  // The open decision left the queue (answered elsewhere, went stale): close the pop-up.
   useEffect(() => {
-    if (result) return
-    if (!ids.length) {
-      if (currentId !== null) setCurrentId(null)
-      return
-    }
-    if (currentId == null || !ids.includes(currentId)) setCurrentId(stackMove(ids, currentId, 'stay'))
-  }, [ids, currentId, result])
-
-  useEffect(() => () => {
-    if (advanceTimer.current) clearTimeout(advanceTimer.current)
-  }, [])
-
-  const current = items?.find(i => i.decision.id === currentId) ?? null
-  const position = current ? ids.indexOf(current.decision.id) + 1 : 0
-
-  const resetForMove = () => {
-    setDenyOpen(false)
-    setNote('')
-    setError(null)
-  }
-
-  const move = useCallback((dir: 'next' | 'prev') => {
-    setCurrentId(id => stackMove(ids, id, dir))
-    resetForMove()
-  }, [ids])
-
-  /** After a result: reload, then show the decision that was behind the answered one. */
-  const advance = useCallback(async () => {
-    if (advanceTimer.current) clearTimeout(advanceTimer.current)
-    advanceTimer.current = null
-    const answeredId = result?.decisionId ?? currentId
-    const fresh = (await load()) ?? []
-    const nextIds = fresh.map(i => i.decision.id)
-    setCurrentId(answeredId == null ? stackMove(nextIds, null, 'stay') : stackAfterAnswer(idsAtAnswer.current, answeredId, nextIds))
-    setResult(null)
-    resetForMove()
-  }, [load, result, currentId])
+    if (openId != null && items && !open) setOpenId(null)
+  }, [openId, items, open])
 
   const updateDecision = useCallback((d: DecisionView) => {
     setItems(prev => (prev ?? []).map(i => (i.decision.id === d.id ? { ...i, decision: d } : i)))
   }, [])
 
-  const showResult = (r: Result) => {
-    idsAtAnswer.current = ids
-    setResult(r)
-    notifyNeedsYouChanged()
-    if (!r.canReopen) {
-      if (advanceTimer.current) clearTimeout(advanceTimer.current)
-      advanceTimer.current = setTimeout(() => void advanceRef.current(), autoAdvanceMs)
-    }
-  }
-  // The timer must call the latest advance (it closes over `result`).
-  const advanceRef = useRef(advance)
-  useEffect(() => {
-    advanceRef.current = advance
-  }, [advance])
+  /** After a result: reload, then show the decision that was behind the answered one (or close). */
+  const advance = useCallback(async (answeredId: number) => {
+    const before = ids
+    const fresh = (await load()) ?? []
+    const next = stackAfterAnswer(before, answeredId, fresh.map(i => i.decision.id))
+    setOpenId(next)
+  }, [ids, load])
 
-  const decide = async (choice: string, opts: { reopen?: boolean; answer?: string } = {}): Promise<boolean> => {
-    if (!current || busy) return false
-    const d = current.decision
-    setBusy(opts.reopen ? 'reopen' : choice)
-    setError(null)
-    try {
-      const r = await api.post<DecisionDecideResponse>(`/decisions/${d.id}/decide`, {
-        choice,
-        ...(note.trim() && choice === DENY_CHOICE ? { note: note.trim() } : {}),
-        ...(opts.answer ? { answer: opts.answer } : {}),
-        ...(opts.reopen ? { reopen: true } : {}),
-      })
-      updateDecision(r.decision)
-      if (!opts.reopen) setAnswered(n => n + 1)
-      showResult({
-        decisionId: d.id,
-        outcome: r.outcome ?? 'recorded',
-        text: r.outcome_text,
-        canReopen: !!r.can_reopen && r.decision.chosen !== DENY_CHOICE,
-        chosen: r.decision.chosen,
-      })
-      return true
-    } catch (e) {
-      const body = e instanceof ApiError ? (e.body as { code?: string; decision?: DecisionView } | null) : null
-      if (body?.code === 'decision_stale') {
-        if (body.decision) updateDecision(body.decision)
-        showResult({ decisionId: d.id, outcome: 'stale', text: (e as Error).message, canReopen: false, chosen: null })
-      } else {
-        setError(e instanceof Error ? e.message : 'That did not go through')
-      }
-      return false
-    } finally {
-      setBusy(null)
-    }
-  }
+  const move = useCallback((dir: 'next' | 'prev') => {
+    setOpenId(id => stackMove(ids, id, dir))
+  }, [ids])
 
-  const approveChoice = (d: DecisionView): string | null => {
-    if (hasNoBriefing(d) && d.briefing.options.length === 0) return 'approve'
-    return optionFor(d.briefing, d.briefing.recommended) ? d.briefing.recommended : null
-  }
+  const decisionsCount = items?.length ?? 0
+  const readyCount = summary?.counts.review ?? ready.loops.length
+  const runningCount = summary ? summary.counts.working + summary.counts.stuck : running.loops.length
+  const name = user ? displayName(user.username) : ''
+  const shown = allDecisions ? items ?? [] : (items ?? []).slice(0, HOME_ROWS)
 
-  const submitDeny = (e: FormEvent) => {
-    e.preventDefault()
-    void decide(DENY_CHOICE)
-  }
-
-  // ── keyboard ────────────────────────────────────────────────────────────
-  const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {})
-  keyHandler.current = (e: KeyboardEvent) => {
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
-    if (isTypingTarget(e.target)) {
-      if (e.key === 'Escape') {
-        ;(e.target as HTMLElement).blur()
-        if (denyOpen) setDenyOpen(false)
-      }
-      return
-    }
-    if (e.key === 'Escape') {
-      if (help) setHelp(false)
-      else if (denyOpen) setDenyOpen(false)
-      return
-    }
-    const hit = stackActionForKey(e.key)
-    if (!hit) return
-    // A focused button or link answers Enter itself.
-    const tag = (e.target as HTMLElement | null)?.tagName
-    if (e.key === 'Enter' && (tag === 'BUTTON' || tag === 'A')) return
-    if (hit.action === 'help') {
-      e.preventDefault()
-      setHelp(h => !h)
-      return
-    }
-    if (help || !current) return
-    if (result) {
-      // Mid-result: any move (or Enter) goes straight on.
-      if (hit.action === 'next' || hit.action === 'approve' || hit.action === 'prev') {
-        e.preventDefault()
-        void advance()
-      }
-      return
-    }
-    const d = current.decision
-    switch (hit.action) {
-      case 'approve': {
-        const c = approveChoice(d)
-        if (c) {
-          e.preventDefault()
-          void decide(c)
-        }
-        return
-      }
-      case 'option': {
-        const opt = d.briefing.options[hit.index ?? -1]
-        if (opt) {
-          e.preventDefault()
-          void decide(opt.key)
-        }
-        return
-      }
-      case 'deny':
-        e.preventDefault()
-        setDenyOpen(true)
-        setTimeout(() => noteRef.current?.focus(), 0)
-        return
-      case 'answer':
-        e.preventDefault()
-        answerRef.current?.focus()
-        return
-      case 'next':
-      case 'prev':
-        e.preventDefault()
-        move(hit.action)
-        return
-      case 'ask':
-        e.preventDefault()
-        qaRef.current?.focus()
-        return
-      case 'open':
-        e.preventDefault()
-        navigate(`/o/${current.card.id}`)
-        return
-    }
-  }
-  useEffect(() => {
-    const on = (e: KeyboardEvent) => keyHandler.current(e)
-    window.addEventListener('keydown', on)
-    return () => window.removeEventListener('keydown', on)
-  }, [])
-
-  // ── render ──────────────────────────────────────────────────────────────
-  const total = ids.length
-  const header = (
-    <PageHeader
-      title="Needs you"
-      description="Every decision waiting on you, across bots and cards. One at a time, most urgent first."
-      actions={
-        <div className="flex items-center gap-2">
-          {total > 0 && (
-            <span data-testid="stack-position" className="text-sm tabular-nums text-fg-2">
-              {position || 1} of {total}
-            </span>
-          )}
-          <Button size="sm" variant="ghost" leftIcon={<Keyboard className="h-3.5 w-3.5" aria-hidden="true" />} onClick={() => setHelp(true)}>
-            Shortcuts <Kbd className="ml-1">?</Kbd>
-          </Button>
-        </div>
-      }
-    />
-  )
-
-  const helpModal = (
-    <Modal open={help} onClose={() => setHelp(false)} labelledBy="stack-help-title" size="sm">
-      <div className="p-5">
-        <h2 id="stack-help-title" className="text-base font-semibold text-fg-0">Keyboard shortcuts</h2>
-        <ul className="mt-3 space-y-2" data-testid="stack-shortcuts">
-          {STACK_SHORTCUTS.map(s => (
-            <li key={s.action} className="flex items-center justify-between gap-4 text-sm text-fg-1">
-              <span>{s.label}</span>
-              <span className="flex shrink-0 gap-1">
-                {(s.action === 'option' ? ['1', '–', '4'] : s.keys).map(k => (k === '–' ? <span key="dash" className="text-fg-3">–</span> : <Kbd key={k}>{keyLabel(k)}</Kbd>))}
-              </span>
-            </li>
-          ))}
-        </ul>
-        <p className="mt-3 text-xs text-fg-3">Shortcuts pause while you type in a box. Esc leaves the box.</p>
-        <div className="mt-4 flex justify-end">
-          <Button size="sm" variant="secondary" onClick={() => setHelp(false)}>Close</Button>
-        </div>
-      </div>
-    </Modal>
-  )
-
-  if (items === null) {
-    return (
-      <PageContainer>
-        {header}
-        {loadError ? (
-          <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-fg-0">
-            {loadError} <button type="button" className="ml-1 text-accent hover:underline" onClick={() => void load()}>Try again</button>
-          </p>
-        ) : (
-          <div className="space-y-3" aria-busy="true" aria-label="Loading what needs you">
-            <Skeleton className="h-40 w-full" />
-            <Skeleton className="h-24 w-full" />
-          </div>
-        )}
-        {helpModal}
-      </PageContainer>
-    )
-  }
-
-  if (!current) {
-    return (
-      <PageContainer>
-        {header}
-        <div className="rounded-lg border border-line bg-surface-1" data-testid="stack-empty">
-          <EmptyState
-            icon={<CheckCircle2 className="h-5 w-5 text-success" aria-hidden="true" />}
-            title="Nothing needs you right now"
-            description={
-              answered > 0
-                ? `You answered ${answered} decision${answered === 1 ? '' : 's'}. New asks from bots and cards land here.`
-                : 'When a bot or a card needs you to decide something, it lands here, most urgent first.'
-            }
-          />
-          {cleared > 0 && (
-            <p className="pb-6 text-center text-xs text-fg-3">{cleared} stale ask{cleared === 1 ? ' was' : 's were'} cleared: the card finished, so no answer was needed.</p>
-          )}
-        </div>
-        <RecentDecisions refreshKey={answered} />
-        {helpModal}
-      </PageContainer>
-    )
-  }
-
-  const d = current.decision
-  const b = d.briefing
-  const noBriefing = hasNoBriefing(d)
-  const who = current.card.bot_name || current.card.bot || d.agent_slug || 'the bot'
-  const urgency = URGENCY_LABELS[current.urgency]
-  const approve = approveChoice(d)
-  const recommended = optionFor(b, b.recommended)
-  const behind = Math.min(2, total - 1)
-  const locked = !!result || !!busy
+  const loopRows = (rows: LoopRow[], kind: 'ready' | 'running') =>
+    rows.map(l => {
+      const owner = botName(l.owner_bot)
+      const total = loopCardTotal(l)
+      const meta = kind === 'ready'
+        ? [`${owner} marked it complete`, cardsText(total), l.completed_at ? clockOrAgo(l.completed_at) : null]
+        : [owner, cardsText(total), lastActionText(l), l.last_activity_at ? ago(l.last_activity_at) : null]
+      return (
+        <LoopFeedItem
+          key={l.id}
+          title={l.title}
+          goal={l.goal}
+          tone={loopTone(l)}
+          statusLabel={l.display_status === 'review' ? 'Ready for review' : l.status_label}
+          meta={meta}
+          href={loopRoute(l.id)}
+          onOpen={inApp(navigate, loopRoute(l.id))}
+        />
+      )
+    })
 
   return (
-    <PageContainer>
-      {header}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        {/* The stack: the current decision on top, the rest peeking out behind. */}
-        <div className="relative min-w-0" style={{ paddingBottom: `${behind * 6}px` }}>
-          {Array.from({ length: behind }).map((_, i) => (
-            <div
-              key={i}
-              aria-hidden="true"
-              className="absolute inset-x-0 top-0 rounded-lg border border-line bg-surface-1"
-              style={{ bottom: `${(behind - i - 1) * 6}px`, transform: `translateY(${(i + 1) * 6}px) scale(${1 - (i + 1) * 0.02})`, opacity: 1 - (i + 1) * 0.3 }}
+    <div className="flex h-full min-h-0 flex-col">
+      <div data-testid="page-scroller" className="relative min-h-0 flex-1 overflow-y-auto overflow-x-clip">
+        <div className="mx-auto w-full min-w-0 max-w-[760px] px-4 py-6 sm:px-6 sm:py-10">
+          <header className="mb-8">
+            <h1 data-testid="home-greeting" className="text-title text-primary sm:text-page-title">
+              {greeting()}{name ? `, ${name}` : ''}
+            </h1>
+            <p data-testid="home-summary" className="mt-1 text-body text-secondary">
+              {items === null
+                ? 'Checking what needs you…'
+                : summaryLine({ decisions: decisionsCount, ready: readyCount, running: runningCount, loopsOn: loopsOn === true })}
+            </p>
+          </header>
+
+          {/* ── Decisions ── */}
+          <section aria-labelledby="home-decisions" data-testid="home-decisions" className="mb-8">
+            <SectionHead
+              id="home-decisions"
+              title="Decisions"
+              count={decisionsCount}
+              action={decisionsCount > HOME_ROWS ? (
+                <ViewAll label={allDecisions ? 'Show fewer' : 'View all'} onClick={() => setAllDecisions(v => !v)} />
+              ) : undefined}
             />
-          ))}
-          <article
-            key={d.id}
-            data-testid="stack-card"
-            data-decision-id={d.id}
-            aria-label={`Decision ${position} of ${total}: ${b.question || 'no question given'}`}
-            className={cn(
-              'relative cc-land rounded-lg border bg-surface-1 p-4 text-fg-0 shadow-sm sm:p-5',
-              current.urgency === 'blocking' ? 'border-status-human/50' : 'border-line',
-            )}
-          >
-            {/* Where it fits: urgency, card, bot, age */}
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Badge tone={current.urgency === 'blocking' ? 'accent' : 'neutral'} className="gap-1">
-                <span className={cn('h-1.5 w-1.5 rounded-full', current.urgency === 'blocking' ? 'bg-status-human' : 'bg-fg-3')} aria-hidden="true" />
-                <span title={urgency.why}>{urgency.label}</span>
-              </Badge>
-              <Link to={`/o/${current.card.id}`} className="min-w-0 truncate text-fg-1 hover:text-accent hover:underline" data-testid="stack-card-link">
-                <span className="font-mono">#{current.card.id}</span> {current.card.title}
-              </Link>
-              <span className="text-fg-3">·</span>
-              <span className="text-fg-2">{who}</span>
-              {current.card.workspace && (
-                <>
-                  <span className="text-fg-3">·</span>
-                  <span className="text-fg-3">{current.card.workspace}</span>
-                </>
-              )}
-              <span className="ml-auto text-fg-3">asked {ago(d.created_at)}</span>
-            </div>
-            <p className="mt-1 text-xs text-fg-3">{urgency.why}</p>
-
-            {noBriefing && (
-              <div role="note" data-testid="stack-no-briefing" className="mt-3 flex gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-fg-0">
-                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-                <div>
-                  <p className="font-medium">{NO_BRIEFING_TEXT}</p>
-                  {d.raw_note && <p className="mt-1 whitespace-pre-wrap break-words text-fg-1">What {who} said: “<LinkedText text={d.raw_note} />”</p>}
-                </div>
-              </div>
-            )}
-
-            {!noBriefing && d.flags.includes('auto_briefing') && (
-              <p data-testid="stack-auto-briefing" className="mt-3 text-xs text-fg-3">
-                {who} stopped without a briefing, so this one was written automatically from its {d.flags.includes('auto_briefing_fallback') ? 'note' : 'note and session summary'}.
-              </p>
-            )}
-
-            {b.context && !(noBriefing && b.context === d.raw_note) && (
-              <section className="mt-4" aria-labelledby={`ctx-${d.id}`}>
-                <h3 id={`ctx-${d.id}`} className="text-xs font-semibold uppercase tracking-eyebrow text-fg-3">Where things stand</h3>
-                <p className="mt-1 whitespace-pre-wrap break-words text-sm text-fg-1"><LinkedText text={b.context} /></p>
-              </section>
-            )}
-
-            <section className="mt-4" aria-labelledby={`q-${d.id}`}>
-              <h3 className="text-xs font-semibold uppercase tracking-eyebrow text-fg-3">The decision</h3>
-              <h2 id={`q-${d.id}`} data-testid="stack-question" className="mt-1 break-words text-lg font-semibold leading-snug text-fg-0">
-                {b.question ? <LinkedText text={b.question} /> : 'What is being decided was not stated.'}
-              </h2>
-            </section>
-
-            {b.options.length > 0 && (
-              <ol className="mt-3 space-y-2" aria-label="Options">
-                {b.options.map((o, i) => (
-                  <OptionCard
-                    key={o.key}
-                    opt={o}
-                    recommended={o.key === b.recommended}
-                    chosen={d.chosen === o.key}
-                    canChoose={d.state === 'open' && !result}
-                    busy={busy === o.key}
-                    onChoose={() => void decide(o.key)}
-                    shortcut={String(i + 1)}
-                  />
-                ))}
-              </ol>
-            )}
-
-            {recommended && b.recommended_why && (
-              <p className="mt-3 rounded-md border border-[color:var(--accent-line)] bg-surface-2 px-3 py-2 text-sm text-fg-1" data-testid="stack-recommendation">
-                <span className="font-medium text-fg-0">Recommended: {recommended.key}) {recommended.label}. </span>
-                <LinkedText text={b.recommended_why} />
-              </p>
-            )}
-
-            <DecisionLinkList decision={d} />
-
-            {/* The result, then the next one slides in. */}
-            {result && result.decisionId === d.id ? (
-              <div
-                role="status"
-                aria-live="polite"
-                data-testid="stack-result"
-                data-outcome={result.outcome}
-                className={cn(
-                  'mt-4 rounded-md border px-3 py-2.5 text-sm text-fg-0',
-                  result.outcome === 'card_done' || result.outcome === 'failed' || result.outcome === 'stale'
-                    ? 'border-warning/40 bg-warning/10'
-                    : 'border-success/40 bg-success/10',
-                )}
-              >
-                <p className="break-words"><LinkedText text={result.text} /></p>
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  {result.canReopen && result.chosen && (
-                    <Button size="sm" variant="primary" loading={busy === 'reopen'} onClick={() => void decide(result.chosen as string, { reopen: true })}>
-                      Reopen and apply
-                    </Button>
-                  )}
-                  <Button size="sm" variant={result.canReopen ? 'ghost' : 'secondary'} onClick={() => void advance()} disabled={busy === 'reopen'}>
-                    {result.canReopen ? 'Leave it closed, next' : total > 1 ? 'Next now' : 'Done'} <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
-                  </Button>
-                  {!result.canReopen && <span className="text-xs text-fg-3">Moving on in a moment…</span>}
-                  <CardThreadLink objectiveId={current.card.id} className="ml-auto" />
-                </div>
-              </div>
-            ) : (
-              // obj 901139: pinned to the bottom of the page scroller, so Approve / Deny /
-              // own answer stay reachable while a long briefing scrolls under them.
-              <div data-testid="stack-actions" className="sticky bottom-0 z-10 -mx-4 mt-4 rounded-b-lg border-t border-line-soft bg-surface-1 px-4 pb-1 pt-3 sm:-mx-5 sm:px-5">
-                {denyOpen ? (
-                  <form onSubmit={submitDeny} className="flex flex-wrap items-center gap-2" data-testid="stack-deny-form">
-                    <label htmlFor={`stack-note-${d.id}`} className="sr-only">Why not (optional)</label>
-                    <input
-                      id={`stack-note-${d.id}`}
-                      ref={noteRef}
-                      value={note}
-                      onChange={e => setNote(e.target.value)}
-                      placeholder="Why not? (optional, goes to the bot)"
-                      className="min-w-0 flex-1 rounded-md border border-line bg-surface-field px-2.5 py-1.5 text-base text-fg-0 placeholder:text-fg-3 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30 sm:text-sm"
-                    />
-                    <Button type="submit" size="sm" variant="danger" loading={busy === DENY_CHOICE}>Deny</Button>
-                    <Button type="button" size="sm" variant="ghost" onClick={() => setDenyOpen(false)}>Cancel</Button>
-                  </form>
+            <div className="border-t border-line-default">
+              {items === null ? (
+                loadError ? (
+                  <Alert tone="alarm" className="mt-3">
+                    {loadError}{' '}
+                    <button type="button" className="ml-1 text-accent-text hover:underline" onClick={() => void load()}>Try again</button>
+                  </Alert>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    {approve && (
-                      <Button size="sm" variant="primary" loading={busy === approve} disabled={locked} onClick={() => void decide(approve)}>
-                        {approve === 'approve' ? 'Approve as proposed' : `Approve ${approve}`}
-                        <CornerDownLeft className="ml-1.5 h-3.5 w-3.5 opacity-70" aria-hidden="true" />
-                      </Button>
-                    )}
-                    <Button size="sm" variant="danger" disabled={locked} onClick={() => { setDenyOpen(true); setTimeout(() => noteRef.current?.focus(), 0) }}>
-                      Deny <Kbd className="ml-1.5">D</Kbd>
-                    </Button>
-                    <span className="ml-auto flex items-center gap-1">
-                      <Button size="sm" variant="ghost" aria-label="Previous decision" disabled={total < 2 || locked} onClick={() => move('prev')}>
-                        <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                      </Button>
-                      <Button size="sm" variant="ghost" disabled={total < 2 || locked} onClick={() => move('next')}>
-                        Skip <ArrowRight className="ml-1 h-3.5 w-3.5" aria-hidden="true" />
-                      </Button>
-                    </span>
+                  <div className="space-y-2 py-3" aria-busy="true" aria-label="Loading what needs you">
+                    <Skeleton className="h-14 w-full" />
+                    <Skeleton className="h-14 w-full" />
                   </div>
-                )}
-                <OwnAnswerForm
-                  className="mt-3"
-                  decisionId={d.id}
-                  who={who}
-                  inputRef={answerRef}
-                  busy={busy === OWN_ANSWER_CHOICE}
-                  disabled={locked && busy !== OWN_ANSWER_CHOICE}
-                  onSubmit={answer => decide(OWN_ANSWER_CHOICE, { answer })}
-                />
-                {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
-              </div>
-            )}
-          </article>
-        </div>
+                )
+              ) : decisionsCount === 0 ? (
+                <div data-testid="stack-empty">
+                  <EmptyLine>
+                    {answered > 0
+                      ? `Nothing needs you right now. You answered ${answered} decision${answered === 1 ? '' : 's'}.`
+                      : 'Nothing needs you right now. When a bot needs you to decide something, it lands here.'}
+                  </EmptyLine>
+                  {cleared > 0 && (
+                    <p className="px-1 py-2 text-caption text-tertiary sm:px-3">{cleared} stale ask{cleared === 1 ? ' was' : 's were'} cleared: the work finished, so no answer was needed.</p>
+                  )}
+                </div>
+              ) : (
+                shown.map(i => {
+                  const d = i.decision
+                  const where = i.loop ? `loop: ${i.loop.title}` : i.card ? `card #${i.card.id} ${i.card.title}` : null
+                  return (
+                    <DecisionItem
+                      key={d.id}
+                      question={d.briefing.question || 'A decision is waiting'}
+                      summary={decisionWhat(d) || undefined}
+                      meta={[whoAsked(i), where ?? '', ago(d.created_at)]}
+                      onReview={() => setOpenId(d.id)}
+                    />
+                  )
+                })
+              )}
+            </div>
+          </section>
 
-        {/* Q&A side thread: ask the bot before choosing. */}
-        <aside
-          aria-label={`Ask ${who} about this decision`}
-          data-testid="stack-qa"
-          className="relative flex min-h-[14rem] flex-col rounded-lg border border-line bg-surface-1 p-4 lg:sticky lg:top-4 lg:max-h-[calc(100vh-10rem)]"
-        >
-          <DecisionQA key={d.id} ref={qaRef} decision={d} onChange={updateDecision} who={who} variant="panel" />
-          <p className="mt-2 text-xs text-fg-3">Press <Kbd>Q</Kbd> to ask, <Kbd>Esc</Kbd> to go back to the decision.</p>
-        </aside>
+          {loopsOn === true && (
+            <>
+              {/* ── Ready to close ── */}
+              <section aria-labelledby="home-ready" data-testid="home-ready" className="mb-8">
+                <SectionHead id="home-ready" title="Ready to close" count={readyCount} action={readyCount > 0 ? <ViewAll href={FEED_ROUTE} onClick={inApp(navigate, FEED_ROUTE)} /> : undefined} />
+                <div className="border-t border-line-default">
+                  {ready.loading && ready.loops.length === 0 ? (
+                    <div className="py-3"><Skeleton className="h-14 w-full" /></div>
+                  ) : ready.error ? (
+                    <EmptyLine>{ready.error}</EmptyLine>
+                  ) : ready.loops.length === 0 ? (
+                    <EmptyLine>No loops are waiting for you to close them.</EmptyLine>
+                  ) : loopRows(ready.loops, 'ready')}
+                </div>
+              </section>
+
+              {/* ── Running ── */}
+              <section aria-labelledby="home-running" data-testid="home-running" className="mb-8">
+                <SectionHead id="home-running" title="Running" count={runningCount} action={runningCount > 0 ? <ViewAll href={FEED_ROUTE} onClick={inApp(navigate, FEED_ROUTE)} /> : undefined} />
+                <div className="border-t border-line-default">
+                  {running.loading && running.loops.length === 0 ? (
+                    <div className="py-3"><Skeleton className="h-14 w-full" /></div>
+                  ) : running.error ? (
+                    <EmptyLine>{running.error}</EmptyLine>
+                  ) : running.loops.length === 0 ? (
+                    <EmptyLine>No loops are running.</EmptyLine>
+                  ) : loopRows(running.loops, 'running')}
+                </div>
+              </section>
+            </>
+          )}
+
+          <RecentDecisions refreshKey={answered} />
+        </div>
       </div>
-      {total > 1 && !result && (
-        <p className="mt-3 flex items-center gap-1.5 text-xs text-fg-3">
-          <Layers className="h-3.5 w-3.5" aria-hidden="true" /> {total - 1} more after this one.
-        </p>
-      )}
-      <RecentDecisions refreshKey={answered} />
-      {helpModal}
-    </PageContainer>
+
+      {/* ── To General (Operator, comment 3) ── */}
+      <div className="shrink-0 border-t border-line-default bg-canvas">
+        <div className="mx-auto w-full max-w-[760px] px-4 py-3 sm:px-6 sm:py-4">
+          <ChiefOfStaffBox bots={bots} />
+        </div>
+      </div>
+
+      <DecisionPopup
+        item={open}
+        position={position}
+        total={ids.length}
+        onClose={() => setOpenId(null)}
+        onMove={move}
+        onDecided={() => setAnswered(n => n + 1)}
+        onAdvance={advance}
+        onDecisionChange={updateDecision}
+        autoAdvanceMs={autoAdvanceMs}
+      />
+    </div>
   )
 }
 
+/** "9:41 AM" today, else "Dec 3". */
+function clockOrAgo(iso: string): string {
+  const d = new Date(iso.includes('T') ? iso : `${iso.replace(' ', 'T')}Z`)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toDateString() === new Date().toDateString() ? clock(iso) : ago(iso)
+}
+
 interface HistoryItem extends DecidedHistoryItem {
-  card: DecidedHistoryItem['card'] & { bot_name?: string | null }
+  card: (NonNullable<DecidedHistoryItem['card']> & { bot_name?: string | null }) | null
+  loop?: (NonNullable<DecidedHistoryItem['loop']> & { owner_bot_name?: string | null }) | null
 }
 
 /**
@@ -638,11 +345,11 @@ export function RecentDecisions({ refreshKey = 0, limit = 15 }: { refreshKey?: n
   if (!items?.length) return null
   const replace = (d: DecisionView) => setItems(prev => (prev ?? []).map(i => (i.decision.id === d.id ? { ...i, decision: d } : i)))
   return (
-    <section className="mt-6" aria-labelledby="recent-decisions-title" data-testid="recent-decisions">
-      <h2 id="recent-decisions-title" className="flex items-center gap-1.5 text-sm font-semibold text-fg-0">
-        <History className="h-4 w-4 text-fg-3" aria-hidden="true" /> Your recent decisions
+    <section className="mb-4" aria-labelledby="recent-decisions-title" data-testid="recent-decisions">
+      <h2 id="recent-decisions-title" className="flex items-center gap-1.5 pb-1 text-heading text-primary">
+        <History className="h-4 w-4 text-tertiary" aria-hidden="true" /> Your recent decisions
       </h2>
-      <ul className="mt-2 divide-y divide-line-soft rounded-lg border border-line bg-surface-1">
+      <ul className="divide-y divide-line-default border-y border-line-default">
         {items.map(i => {
           const d = i.decision
           const open = openId === d.id
@@ -654,20 +361,26 @@ export function RecentDecisions({ refreshKey = 0, limit = 15 }: { refreshKey?: n
                 aria-expanded={open}
                 aria-controls={`recent-${d.id}`}
                 onClick={() => setOpenId(open ? null : d.id)}
-                className="flex w-full min-w-0 items-start gap-2 px-3 py-2.5 text-left hover:bg-surface-2"
+                className="flex w-full min-w-0 items-start gap-2 px-1 py-2.5 text-left hover:bg-hover sm:px-3"
               >
                 {open ? <ChevronDown className="mt-0.5 h-4 w-4 shrink-0 text-fg-3" aria-hidden="true" /> : <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-fg-3" aria-hidden="true" />}
                 <span className="min-w-0 flex-1">
                   <span className="block break-words text-sm text-fg-0">{d.briefing.question || 'No question given'}</span>
                   <span className="mt-0.5 block truncate text-xs text-fg-2">
-                    {label} · <span className="font-mono">#{i.card.id}</span> {i.card.title}
+                    {label}{i.card ? <> · <span className="font-mono">#{i.card.id}</span> {i.card.title}</> : null}
                   </span>
                 </span>
                 <span className="shrink-0 text-xs text-fg-3">{ago(d.decided_at ?? d.updated_at)}</span>
               </button>
+              {/* obj 902223: the loop chip sits outside the toggle button (a link inside a button is invalid). */}
+              {(i.loop || d.loop_id != null) && (
+                <div className="-mt-1 pb-2 pl-9 pr-3">
+                  <LoopChip id={i.loop?.id ?? (d.loop_id as number)} title={i.loop?.title ?? null} testId="recent-loop-chip" />
+                </div>
+              )}
               {open && (
                 <div id={`recent-${d.id}`} className="px-3 pb-3">
-                  <DecisionBriefing decision={d} onChange={replace} botName={i.card.bot_name ?? i.card.bot ?? undefined} compact />
+                  <DecisionBriefing decision={d} onChange={replace} botName={i.card?.bot_name ?? i.card?.bot ?? i.loop?.owner_bot_name ?? i.loop?.owner_bot ?? undefined} compact />
                 </div>
               )}
             </li>

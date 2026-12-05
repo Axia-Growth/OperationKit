@@ -101,7 +101,7 @@ export function answerPrompt(input: DecisionAnswerInput, botName: string): { sys
       )
     : '(the card no longer exists)'
   const system = [
-    `You are ${botName}. You asked a person to make a decision on card #${d.objective_id}, and they have a question about it before they choose.`,
+    `You are ${botName}. You asked a person to make a decision on ${d.objective_id != null ? `card #${d.objective_id}` : `loop L-${d.loop_id ?? '?'}`}, and they have a question about it before they choose.`,
     'Answer their question directly, in plain words, in under 120 words. Use the briefing and the card context below. If you do not know, say so and say what you would check.',
     'Do not take any action, do not decide for them and do not claim anything was approved: approve/deny stays with the person, right under your answer.',
     'Do not repeat the whole briefing; answer only what was asked.',

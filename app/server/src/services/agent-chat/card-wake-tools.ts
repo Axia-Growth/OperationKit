@@ -55,6 +55,11 @@ export interface CardWakeScope {
   toolScope?: 'chat' | 'own_cards'
   /** Every card this turn was woken for (a batch). The first is `objectiveId`. */
   objectiveIds?: number[]
+  /**
+   * obj 902221: the loop this wake is about (docs/design/LOOPS.md §8.3). A wake
+   * about the loop as a whole has `objectiveId = 0` and no cards.
+   */
+  loopId?: number | null
   host?: CardWakeHost
 }
 

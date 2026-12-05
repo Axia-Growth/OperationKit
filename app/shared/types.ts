@@ -27,6 +27,8 @@ export * from './decision-chat-action.js'
 export * from './kb-flags.js'
 export * from './sessions-introspection.js'
 export * from './session-command.js'
+export * from './voice-input.js'
+export * from './loops.js'
 
 // Type-aware transitions live in `./workflow.ts` to keep this file focused on
 // the data shape. Re-exported here so `@operationkit/shared` callers can get

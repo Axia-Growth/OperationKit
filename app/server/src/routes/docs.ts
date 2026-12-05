@@ -10,6 +10,8 @@ import { noteKbChanged, semanticAvailability } from '../services/kb-semantic/ser
 import { allWorkspaceKbRoots, knowledgeBaseRoot, workspaceKbRoot } from '../services/doc-ingest/kb-paths.js'
 import { pathWorkspaceResolver, workspaceOfPath, type PathWorkspace } from '../lib/doc-path-workspace.js'
 import { heldAnswerReleaseRefusal } from '../lib/kb-answer-hold.js'
+import { recordDocsApiCaptureSave } from '../services/capture-saves.js'
+import { getDb } from '../db/index.js'
 
 const router = Router()
 // obj 900204: card sessions authenticate with their objective-scoped
@@ -534,9 +536,15 @@ router.put('/file', (req: AuthRequest, res) => {
       }
       fs.mkdirSync(dir, { recursive: true })
     }
+    const existedBefore = fs.existsSync(resolved)
     fs.writeFileSync(resolved, content, 'utf-8')
     // A plain write (the editor, MCP write_doc, a card session): semantic index + link graph, off the request path.
     noteKbChanged(resolved)
+    // obj 902290: a card session's decision capture arrives here, not as a file
+    // it touched on disk. Record it so the capture-gap alarm can see it.
+    if (req.sessionFile) {
+      recordDocsApiCaptureSave(getDb(), { objectiveId: req.sessionFile.objectiveId, workspace: req.sessionFile.workspace, resolvedPath: resolved, existedBefore })
+    }
     const stat = fs.statSync(resolved)
     res.json({ ok: true, path: resolved, size: stat.size, modifiedAt: stat.mtime.toISOString() })
   } catch (err) {

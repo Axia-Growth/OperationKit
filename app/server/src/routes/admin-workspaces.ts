@@ -1,5 +1,9 @@
 import { Router } from 'express'
+import fs from 'fs'
+import path from 'path'
 import { getDb } from '../db/index.js'
+import { workspaceKbRoot } from '../services/doc-ingest/kb-paths.js'
+import { defaultWorkspaceKbDir } from '../lib/knowledge-base-root.js'
 import { requireAuth, requireAdmin, type AuthRequest } from '../middleware/auth.js'
 import {
   type GrantWorkspaceRequest,
@@ -111,6 +115,97 @@ function parseStringArray(value: unknown, field: string, res: import('express').
   }
   return value as string[]
 }
+
+/**
+ * Count markdown files under `dir` (recursive), capped so a huge or unrelated
+ * folder can never make this admin-only read slow. Returns `null` when `dir`
+ * does not exist. Only ever called on the two folders this route already
+ * resolves (a workspace's effective/default knowledge folder), never on
+ * arbitrary user input.
+ */
+function countMarkdownFilesCapped(dir: string, cap = 2000): number | null {
+  if (!fs.existsSync(dir)) return null
+  let count = 0
+  const stack: string[] = [dir]
+  while (stack.length > 0 && count < cap) {
+    const current = stack.pop() as string
+    let entries: fs.Dirent[]
+    try { entries = fs.readdirSync(current, { withFileTypes: true }) } catch { continue }
+    for (const entry of entries) {
+      if (count >= cap) break
+      const full = path.join(current, entry.name)
+      if (entry.isDirectory()) stack.push(full)
+      else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) count++
+    }
+  }
+  return count
+}
+
+/**
+ * GET /api/admin/workspaces/:slug/knowledge-folder — obj 902160.
+ *
+ * Settings > Workspaces had no page that showed a workspace's `vault_path` or
+ * doc roots at all, so a row pointing at a folder that does not exist on THIS
+ * server (copied in from another host, or stale) was invisible until a card
+ * session hit a 403 on a file that plainly existed. This tells an admin what
+ * folder a card session in this workspace actually reaches right now
+ * (`workspaceKbRoot()` — the same resolver `/api/docs` uses, now with the
+ * obj 902160 fallback to the default folder), whether any of the STORED
+ * paths are missing on disk, and what the default folder is so the UI can
+ * offer a one-click reset.
+ *
+ * obj 902160 follow-up: `workspaceKbRoot()` prefers the stored `vault_path`
+ * over the default folder WHENEVER it exists on disk — on purpose, so a
+ * workspace with a legitimate custom folder is never silently switched. But
+ * that means a stored path that *used* to be missing (so the UI showed the
+ * reset-to-default warning) can later get created on disk by something else
+ * entirely (a stray write, a different host's mount appearing) — at which
+ * point `missing_stored_paths` goes empty and the panel falls silent even
+ * though the workspace is now using a DIFFERENT folder than its default, and
+ * the default folder (the "real" one, with the actual notes) still exists
+ * and is simply not reachable any more. So the reset option is offered
+ * whenever the effective folder is not the default (`using_default` false),
+ * not only when a stored path is missing, and `dual_folders_exist` plus a
+ * rough markdown-file count for each folder lets an admin tell which one is
+ * the one actually holding notes before resetting.
+ */
+router.get('/:slug/knowledge-folder', (req: AuthRequest, res) => {
+  const slug = String(req.params.slug)
+  const ws = getWorkspace(slug)
+  if (!ws) {
+    res.status(404).json({ error: 'Workspace not found' })
+    return
+  }
+  const exists = (p: string): boolean => { try { return fs.existsSync(path.resolve(p)) } catch { return false } }
+  const missingStoredPaths = [
+    ...(ws.vault_path ? [ws.vault_path] : []),
+    ...ws.doc_read_roots,
+    ...ws.doc_write_roots,
+  ].filter(p => !exists(p))
+  let effectivePath: string | null = null
+  try { effectivePath = workspaceKbRoot(slug) } catch { effectivePath = null }
+  const defaultPath = defaultWorkspaceKbDir(slug)
+  const usingDefault = effectivePath !== null && path.resolve(effectivePath) === path.resolve(defaultPath)
+  const defaultPathExists = exists(defaultPath)
+  // Both the effective folder AND the default folder exist on disk, and they
+  // are different folders — two knowledge folders for one workspace, likely
+  // with notes split between them.
+  const dualFoldersExist = !usingDefault && !!effectivePath && exists(effectivePath) && defaultPathExists
+  res.json({
+    vault_path: ws.vault_path,
+    doc_read_roots: ws.doc_read_roots,
+    doc_write_roots: ws.doc_write_roots,
+    effective_path: effectivePath,
+    effective_path_exists: effectivePath ? exists(effectivePath) : false,
+    effective_path_markdown_count: dualFoldersExist && effectivePath ? countMarkdownFilesCapped(effectivePath) : null,
+    default_path: defaultPath,
+    default_path_exists: defaultPathExists,
+    default_path_markdown_count: dualFoldersExist ? countMarkdownFilesCapped(defaultPath) : null,
+    using_default: usingDefault,
+    dual_folders_exist: dualFoldersExist,
+    missing_stored_paths: [...new Set(missingStoredPaths)],
+  })
+})
 
 // POST /api/admin/workspaces — create a new workspace
 router.post('/', (req: AuthRequest, res) => {

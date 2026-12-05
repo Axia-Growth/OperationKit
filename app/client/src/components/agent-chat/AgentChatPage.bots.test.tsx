@@ -257,15 +257,18 @@ describe('bot settings on the bot page (obj 900671)', () => {
     }
   }
 
-  it('has a Settings button that opens the model and tool settings, with All tools and web tools', async () => {
+  it('has a Setup tab that opens the model and tool settings, with All tools and web tools (obj 902315)', async () => {
     withCatalog()
     await mount('/chat/demo-assistant')
     await settle()
-    const btn = byText('Settings')
-    expect(btn).toBeDefined()
-    expect(btn!.getAttribute('aria-expanded')).toBe('false')
-    btn!.click()
+    const setupTab = () => [...host.querySelectorAll<HTMLElement>('[data-testid="bot-view-tabs"] [role="tab"]')].find(t => t.textContent === 'Setup')
+    expect(setupTab()).toBeDefined()
+    expect(setupTab()!.getAttribute('aria-selected')).toBe('false')
+    setupTab()!.click()
     await settle()
+    expect(setupTab()!.getAttribute('aria-selected')).toBe('true')
+    // Setup has the pane: the chat (and its composer) steps aside while it is open.
+    expect(host.querySelector('#agent-chat-input')!.closest('.hidden')).not.toBeNull()
     const panel = host.querySelector('section[aria-label="Settings for Personal assistant (demo)"]')
     expect(panel).not.toBeNull()
     expect(panel!.textContent).toContain('Default model')
@@ -276,9 +279,10 @@ describe('bot settings on the bot page (obj 900671)', () => {
     expect(/\bagents?\b/i.test(readable().replace(/Personal assistant \(demo\)/g, ''))).toBe(false)
   })
 
-  it('an older server without a tool catalog shows no Settings button', async () => {
+  it('an older server without a tool catalog shows no Setup tab', async () => {
     await mount('/chat/demo-assistant')
     await settle()
     expect(byText('Settings')).toBeUndefined()
+    expect([...host.querySelectorAll('[data-testid="bot-view-tabs"] [role="tab"]')].map(t => t.textContent)).not.toContain('Setup')
   })
 })

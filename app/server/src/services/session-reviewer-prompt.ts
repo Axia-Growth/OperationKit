@@ -12,7 +12,7 @@ import { previewHostFor } from '../lib/preview-health.js'
 import { getEffectiveGateMode, buildVisionRubricBlock, isBackendOnlyChange, type UiGateMode } from './design-context.js'
 import { maskWorkerScratch, buildReviewerArtifactBlock } from './prompt-builder.js'
 import { buildReviewerKbAccessBlock } from './kb-access-prompt.js'
-import { hasLockedCriteria } from './review-rubric.js'
+import { hasUsableLockedCriteria } from './review-rubric.js'
 import { standingRulesPromptLines } from './outcome-intake.js'
 import { resolveBrowserPolicy, type BrowserPolicy } from '../lib/browser-policy.js'
 import { buildPlaywrightMcpArgs, resolveChromiumBinary, writePlaywrightMcpConfig } from '../lib/card-browser.js'
@@ -49,7 +49,9 @@ export function buildReviewerPrompt(
   // iteration 2+ was told to LOAD a rubric that did not exist, read `criteria: null` and
   // stopped with no usable verdict (#901330 / PR 871). An empty or unparseable stored
   // value is not a lock either.
-  const isFirstPass = !hasLockedCriteria(objective.acceptance_criteria)
+  // obj 901972: a stored PLACEHOLDER rubric ("test1: simple test") is not a lock either — the
+  // reviewer writes a real one and the POST replaces it (the card's one re-lock).
+  const isFirstPass = !hasUsableLockedCriteria(objective.acceptance_criteria, objective)
   const criteriaUrl = `http://localhost:3002/api/internal/reviews/${objective.id}/criteria`
 
   // ── Acceptance-criteria rubric flow ──────────────────────────────────────
@@ -88,6 +90,10 @@ export function buildReviewerPrompt(
         '   ```',
         '',
         '   A 201 means accepted. A 409 means another reviewer already locked it — the response body contains the existing rubric; use that.',
+        '   A 400 with `placeholder or near-empty rubric refused` lists `problems`: the server will not lock a stand-in',
+        '   like `{"id":"test1","criterion":"simple test"}`. Every criterion must be a full sentence (4+ words) saying what',
+        '   must be true, written from what THIS card asks for. Fix each listed criterion and POST again.',
+        '   If a placeholder rubric was stored earlier, this POST replaces it; that uses the card\'s ONE re-lock.',
         '',
         '   READ THE RESPONSE FROM STDOUT. Reviewer sessions all run as the same OS user and',
         '   SHARE `/tmp`, so NEVER write the rubric to a fixed scratch path like `/tmp/crit.json`:',
@@ -130,6 +136,13 @@ export function buildReviewerPrompt(
         `exit 0 and the body must be non-empty JSON for objective ${objective.id}. Sanity-check that the`,
         'returned criteria plausibly describe THIS objective — if the ids reference work you were not',
         'asked to review, you are holding a stale/foreign rubric.',
+        '',
+        'Never grade against a placeholder. A locked rubric that is a stand-in (e.g. `test1: simple test`) is',
+        'replaced by the server with one derived from the card (`"rubric_source": "relocked"`). If the locked',
+        'rubric is plainly about a DIFFERENT piece of work than this card, you may replace it ONCE (the card gets',
+        'exactly one re-lock, and it is audited): POST real criteria from the card to the same URL with',
+        '`{"criteria":[...],"relock":true,"reason":"<why the locked rubric is wrong for this card>"}`. A 409 there',
+        'means the re-lock is used — grade against what the 409 returns. Never re-lock to make a failing item go away.',
         '',
         '**A failed fetch or a stale/mismatched rubric is a RE-FETCH condition, NOT a block.** Wait a few',
         'seconds and re-run the command (the server may be restarting); retry a handful of times.',
@@ -508,6 +521,9 @@ export function buildReviewerPrompt(
     '- pass: EVERY criterion in the locked rubric passed AND each is backed by a concrete artifact you cited above. If even one criterion lacks an artifact or you are unsure about it, this is NOT a pass.',
     '- fail: at least one criterion failed, lacks a concrete artifact, or left you uncertain. This is the DEFAULT verdict — choose it whenever the evidence does not fully and unambiguously support a pass. The worker will be respawned with your findings as a follow-up (up to iteration 3, then human review).',
     '- blocked: you could not run the verification at all (env down, missing creds, rubric unreachable, etc.), OR a criterion is unmet ONLY because it awaits an event the objective explicitly instructed the worker to wait for and then stop before — of two kinds: (a) a HUMAN reply/approval the worker was told to solicit and stop for (a "present → await human → finalize" card), or (b) a SCHEDULED/CLOCK-GATED event the objective pins the deliverable to (a nightly cron, a shift-end time like "after 22:00 UTC", a routine fire) that has not yet occurred at review time — AND the worker correctly executed the pre-event step (finished all pre-gate work and stopped where instructed). Escalates to human. In BOTH cases this is NOT a worker error: do NOT record fail (fail respawns the worker against a finalized state that cannot exist until the event happens), and do NOT stamp individual criteria [FAIL] for artifacts whose precondition has not fired — mark those criteria [BLOCKED] and, when you can read it, state the not-before timestamp so re-review is expected at T rather than read as a defect. Otherwise, use blocked only when verification was impossible — not as a softer alternative to fail.',
+    // obj 901973 — the server enforces this too (reviewer-unverifiable.ts): a pass
+    // it can tell was not checked is recorded as blocked.
+    '- Could not check = blocked, never pass. If the card needs an ARTIFACT.md and you cannot read it (missing, "No such file or directory"), or a browser / Playwright / test / typecheck method you needed could not run (would not start, binary missing, command not found), set the verdict to blocked and start the findings with one line per gap: `UNVERIFIED: <what could not run or was missing> — <the exact error>`. Do not pass from reading the code instead, and never write or draft ARTIFACT.md yourself.',
     '',
     'You MAY NOT call Edit, Write, NotebookEdit, or any side-effecting Bash command. Read-only operations only.',
   ].filter(Boolean).join('\n')

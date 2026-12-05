@@ -59,11 +59,14 @@
  * protection. If BOTH are unreadable we do not invent a required set and we never hold;
  * we complete and record the reason (fail-open, but never fail-silent).
  *
- * FAIL-OPEN, NEVER FAIL-SILENT
- * ----------------------------
- * Any error in this module (gh down, timeout, malformed JSON) resolves to `allow` with
- * a recorded reason. A gate that can wedge the whole board on its own bug is worse than
- * no gate. Everything it lets through non-green lands in `objective_completion_gate`
+ * AN UNREADABLE PR IS HELD, NEVER CLOSED (obj 902308)
+ * ---------------------------------------------------
+ * If the PR itself cannot be read (no usable GitHub credential, gh down, timeout,
+ * malformed JSON, a gate bug) the gate has not confirmed anything, so it fails CLOSED:
+ * `blocked` with action `escalate`, the card parks in `review` (no worker respawn) and
+ * a high alert names the reason. `record-only` callers complete anyway and record it as
+ * `completed-unverified`. (It used to fail open: #902226 closed on PR 1022 after `gh`
+ * died on "gh auth login".) Everything it lets through non-green lands in `objective_completion_gate`
  * and is surfaced on the pr-health digest, so nothing it releases is orphaned.
  *
  * NO AUTO-MERGE. This module never merges anything. Operator merges.

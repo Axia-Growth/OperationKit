@@ -8,6 +8,10 @@ import { PageContainer } from '../ui'
 import { render, click, cleanup } from '../../test/render'
 import { paintTheme } from '../../lib/theme'
 
+vi.mock('../../context/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 1, username: 'operator', role: 'admin', workspaces: [] }, logout: () => {} }),
+}))
+
 /* obj 901139 — Operator's feedback on the Needs you stack and the card decision view:
      1. a decided item was a dead end ("Decided", no way back to the card, links gone)
      2. no way to answer in his own words ("you merge the PRs, not me")
@@ -119,6 +123,12 @@ async function submit(form: HTMLFormElement) {
   })
 }
 const page = () => render(<MemoryRouter><NeedsYouPage autoAdvanceMs={60_000} pollMs={60_000} /></MemoryRouter>)
+/* obj 902311: an open decision lives in the pop-up that Review opens from the Needs you home. */
+const pop = () => document.querySelector('[data-testid=decision-popup]') as HTMLElement
+async function openFirst(container: HTMLElement) {
+  await click(container.querySelector('[data-testid=decision-item] button[aria-label^="Review"]'))
+  return pop()
+}
 
 describe('1. a decided item leads back to its card, with briefing, choice, outcome and clickable links', () => {
   for (const theme of ['light', 'dark'] as const) {
@@ -159,12 +169,12 @@ describe('1. a decided item leads back to its card, with briefing, choice, outco
     })
   }
 
-  it('the open decision on the stack renders its links and links its card thread', async () => {
+  it('the open decision in the pop-up renders its links and links its card thread', async () => {
     const { container } = await page()
     await wait(0)
-    const stack = container.querySelector('[data-testid=stack-card]')!
-    expect([...stack.querySelectorAll('a[data-testid=linked-url]')].map(a => a.getAttribute('href'))).toEqual([PR1, PR2])
-    expect(stack.querySelector('[data-testid=stack-card-link]')!.getAttribute('href')).toBe('/o/901')
+    const p = await openFirst(container)
+    expect([...p.querySelectorAll('[data-testid=stack-context] a[data-testid=linked-url]')].map(a => a.getAttribute('href'))).toEqual([PR1, PR2])
+    expect(p.querySelector('a[data-testid=decision-card-link]')!.getAttribute('href')).toBe('/o/901')
   })
 
   it('a decided decision in chat or on a card links its card thread and never renders a javascript: link', async () => {
@@ -179,26 +189,27 @@ describe('1. a decided item leads back to its card, with briefing, choice, outco
 })
 
 describe('2. every decision accepts a free-text answer as the decision', () => {
-  it('on the stack: sends {choice: own, answer}, shows the result, clears the ask and lists it under recent decisions', async () => {
+  it('in the pop-up: the note sent as the answer is {choice: own, answer}; the ask clears and shows under recent decisions', async () => {
     const { container } = await page()
     await wait(0)
-    const form = container.querySelector<HTMLFormElement>('[data-testid=stack-card] [data-testid=own-answer-form]')!
-    expect(form).not.toBeNull()
-    // Alongside Approve / Deny / Skip, not instead of them.
-    expect(button(container, /Approve A/)).not.toBeNull()
-    expect(button(container, /Deny/)).not.toBeNull()
-    expect(button(container, /Skip/)).not.toBeNull()
-    await type(form.querySelector('textarea')!, 'You merge the PRs, not me.')
-    await submit(form)
+    const p = await openFirst(container)
+    // Alongside Approve / the other option / none of these / Not now, not instead of them.
+    expect(button(p, 'Approve recommended')).not.toBeNull()
+    expect(button(p, 'Choose the other option')).not.toBeNull()
+    expect(button(p, 'None of these')).not.toBeNull()
+    expect(button(p, 'Not now')).not.toBeNull()
+    await type(p.querySelector('textarea')!, 'You merge the PRs, not me.')
+    await click(button(p, 'Send my note as the answer'))
     await wait(0)
     const post = requests.find(r => r.method === 'POST' && r.url.endsWith('/decisions/1/decide'))!
     expect(post.body).toEqual({ choice: 'own', answer: 'You merge the PRs, not me.' })
-    expect(container.querySelector('[data-testid=stack-result]')!.textContent).toContain('You answered in your own words')
+    expect(document.querySelector('[data-testid=stack-result]')!.textContent).toContain('You answered in your own words')
     // The Q&A thread is a separate box: nothing was asked there.
     expect(requests.some(r => r.url.includes('/questions'))).toBe(false)
-    // Next: the stack is empty, and the answer shows in the history.
-    await click(button(container, /Done/))
+    // Done: nothing is waiting, and the answer shows in the history.
+    await click(button(pop(), /Done/))
     await wait(0)
+    expect(pop()).toBeNull()
     expect(container.querySelector('[data-testid=stack-empty]')).not.toBeNull()
     expect(container.querySelector('[data-testid=recent-decision]')!.textContent).toContain('Merge PRs for batch 1?')
   })
@@ -206,17 +217,17 @@ describe('2. every decision accepts a free-text answer as the decision', () => {
   it('an empty answer cannot be sent', async () => {
     const { container } = await page()
     await wait(0)
-    const form = container.querySelector<HTMLFormElement>('[data-testid=stack-card] [data-testid=own-answer-form]')!
-    expect(button(form, 'Send as my decision')!.disabled).toBe(true)
-    await submit(form)
+    const p = await openFirst(container)
+    expect(button(p, 'Send my note as the answer')!.disabled).toBe(true)
     expect(requests.some(r => r.method === 'POST')).toBe(false)
   })
 
   it('A focuses the answer box from the keyboard', async () => {
     const { container } = await page()
     await wait(0)
+    const p = await openFirst(container)
     await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true })) })
-    expect(document.activeElement).toBe(container.querySelector('[data-testid=stack-card] [data-testid=own-answer-form] textarea'))
+    expect(document.activeElement).toBe(p.querySelector('textarea'))
   })
 
   it('on the card / in chat: the open briefing has the same box and sends the same request', async () => {
@@ -243,14 +254,17 @@ describe('3. scroll: long briefings never push content out of reach', () => {
     expect(scroller.className).toMatch(/\bh-full\b/)
   })
 
-  it('on the stack the action bar is pinned to the bottom of the scroller and the Q&A panel contains its own labels', async () => {
+  it('in the pop-up the buttons are pinned to the bottom of its scroller; the home has one bounded scroller', async () => {
     const { container } = await page()
     await wait(0)
-    const actions = container.querySelector('[data-testid=stack-actions]')!
+    const scroller = container.querySelector('[data-testid=page-scroller]')!
+    expect(scroller.className).toMatch(/\brelative\b/)
+    expect(scroller.className).toMatch(/\boverflow-y-auto\b/)
+    const p = await openFirst(container)
+    const actions = p.querySelector('[data-testid=decision-actions]')!
     expect(actions.className).toMatch(/\bsticky\b/)
     expect(actions.className).toMatch(/\bbottom-0\b/)
-    expect(actions.querySelector('[data-testid=own-answer-form]')).not.toBeNull()
-    expect(container.querySelector('[data-testid=stack-qa]')!.className).toMatch(/\brelative\b/)
+    expect(button(actions as HTMLElement, 'Approve recommended')).not.toBeNull()
   })
 
   it('on a card the decision panel is a bounded scroller with a sticky action bar, and it folds', async () => {

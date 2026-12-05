@@ -42,7 +42,7 @@
 // read as the owner's approval; approvals stay with delegation_grants.
 import fs from 'fs'
 import path from 'path'
-import { FULL_ACCESS_PERMANENT_EXCLUSIONS, getInitialStatus, validateOwnerBot, type Objective } from '@operationkit/shared'
+import { FULL_ACCESS_PERMANENT_EXCLUSIONS, getInitialStatus, type Objective } from '@operationkit/shared'
 import { getDb } from '../../db/index.js'
 import { depthForParent } from '../../lib/objective-depth.js'
 import { internalApiHeaders } from '../../lib/internal-api-headers.js'
@@ -56,6 +56,8 @@ import type { ChatAgent } from './agent-defs.js'
 import { fullAccessActive, getFullAccess, listFullAccess, protectedCardRefusal, protectedPrTextRefusal, writeFullAccessAudit } from './bot-full-access.js'
 import { botGrantedWorkspace, botMayUseWorkspace, highAgencyRoutineSlug, personaOwnershipBlocked } from './bot-workspaces.js'
 import { chatCardModel, chatOwnerBotName, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tools.js'
+import { linkFiledCard, loopForChatTool } from './loop-tools.js'
+import { LoopError } from '../loops/core.js'
 import { agentExists } from '../agent-registry.js'
 import { botForAgentSlug } from '../bots/bot-registry.js'
 import { publicCardUrl } from '../../lib/public-url.js'
@@ -244,7 +246,7 @@ const FULL_ACCESS_SPECS: ToolSpec[] = [
     obj({ id: { type: 'integer' }, message: { type: 'string', description: 'What the worker should know or do next.' } }, ['id', 'message'])),
   fn('card_restart', 'Full access: restart any card in the workspace (move it back to working, which starts its worker). The board\'s own rules still apply: a locked or human-closed card is not reopened.',
     obj({ id: { type: 'integer' }, message: { type: 'string', description: 'Optional instruction to restart it with.' } }, ['id'])),
-  fn('card_request_review', 'Full access: ask for an AI review of YOUR OWN card (one you own) when it sits in review with a pull request and no review verdict. It does not re-run the work. Refused for another bot\'s card, a protected card, a card that already has a verdict, and once the card has used its review rounds.',
+  fn('card_request_review', 'Full access: ask for an AI review of YOUR OWN card (one you own) when it sits in review with a pull request and either no review verdict or a verdict for an older commit (the pull request moved since that review). It does not re-run the work. Refused for another bot\'s card, a protected card, a card whose verdict is already for the pull request\'s current commit, and once the card has used its review rounds.',
     obj({ id: { type: 'integer' }, note: { type: 'string', description: 'Why it needs a review now (kept in the log).' } }, ['id'])),
   fn('workflow_list', 'Full access: list the workspace\'s workflows (id, name, status, published and latest version).', obj({ workspace: WS_ARG })),
   fn('workflow_read', 'Full access: read one workflow: its details and the latest version\'s definition.', obj({ id: { type: 'integer' } }, ['id'])),
@@ -274,6 +276,7 @@ const FULL_ACCESS_SPECS: ToolSpec[] = [
       workspace: WS_ARG,
       idempotency_key: { type: 'string', description: 'One key per session you intend to start (any short unique string, no spaces). Reuse it word for word if you call again for the SAME work: you get the card already filed, never a second one.' },
       file_anyway: { type: 'boolean', description: 'Only after a result said "possible duplicate #N" and you checked that card is different work: true files the new card anyway.' },
+      loop_id: { type: 'integer', description: 'The loop (L-<id>) this session does work for. The card is linked to it when it is filed. The loop must be yours and in this workspace. Only while loops are switched on.' },
     }, ['project', 'title', 'description'])),
   // obj 901389. Named without "deploy" on purpose: no tool a bot is offered names
   // merge / deploy / approve / migrate (bot-full-access.test.ts pins that), and
@@ -702,7 +705,9 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
       if (!r.ok) {
         const why: Record<string, string> = {
           not_in_review: `it is ${c.status}, not in review`,
-          has_verdict: `it already has a review verdict (${c.ai_review_verdict})`,
+          has_verdict: `it already has a review verdict (${c.ai_review_verdict}) and there is no record of which commit that review read`,
+          same_head: `its review verdict (${c.ai_review_verdict}) is already for the pull request's current commit`,
+          head_unreadable: `it has a review verdict (${c.ai_review_verdict}) and the pull request's current commit could not be read`,
           no_pr: 'it has no pull request linked',
           pr_not_open: `its pull request is ${r.detail ?? 'not open'}`,
           delegator: 'it is a delegator card', strategy: 'it is a Strategy', routine: 'it is a scheduled-task run',
@@ -926,6 +931,11 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
 
     case 'repo_session_start': {
       const ws = requireWorkspace(ctx, fnName, args.workspace)
+      // obj 902221: a session filed for a loop is linked to it in the filing transaction (owner bot only).
+      const loop = args.loop_id == null || args.loop_id === '' ? null : loopForChatTool(ctx, args.loop_id, 'owner')
+      if (loop && loop.workspace !== ws) {
+        throw new ToolUseError(`Loop L-${loop.id} is in ${loop.workspace}, not ${ws}. Start the session in ${loop.workspace}, or leave loop_id out. Nothing was filed.`)
+      }
       const project = str(args, 'project', true)
       const title = str(args, 'title', true).slice(0, 200)
       // obj 901496: same card brief as create_objective (one composer, one column).
@@ -1012,6 +1022,14 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
         const id = Number(info.lastInsertRowid)
         db.prepare('INSERT INTO agent_chat_cards (objective_id, user_id, agent_slug) VALUES (?, ?, ?)').run(id, ctx.userId, ctx.agent.slug)
         recordFiledKeys(db, who, [fingerprint, ...(given ? [explicitKey(given)] : [])], id, fingerprint)
+        if (loop) {
+          try {
+            linkFiledCard(ctx, loop.id, id)
+          } catch (err) {
+            if (err instanceof LoopError) throw new ToolUseError(`${err.message}. Nothing was filed.`)
+            throw err
+          }
+        }
         return id
       })()
       broadcastCard(cardId)
@@ -1025,6 +1043,7 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
           project,
           workspace: ws,
           status: row?.status ?? 'queue',
+          ...(loop ? { loop_id: loop.id } : {}),
           reused: false,
           started: started.ok,
           note: started.ok

@@ -389,6 +389,10 @@ export async function exchangeCfAccessServiceToken(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch,
   now = Date.now(),
+  // obj 902333: the Home Screen app asks on a path Access really guards. A path
+  // on the key-auth bypass list (like /api/health) is never checked by Access,
+  // so it may come back with no CF_Authorization cookie at all.
+  probePath = '/api/health',
 ): Promise<CfAccessExchange> {
   const id = (env[CF_ACCESS_CLIENT_ID_ENV] || '').trim()
   const secret = (env[CF_ACCESS_CLIENT_SECRET_ENV] || '').trim()
@@ -400,7 +404,7 @@ export async function exchangeCfAccessServiceToken(
   }
   let res: Response
   try {
-    res = await fetchImpl(new URL('/api/health', publicUrl).toString(), {
+    res = await fetchImpl(new URL(probePath, publicUrl).toString(), {
       method: 'GET',
       redirect: 'manual',
       headers: { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret },

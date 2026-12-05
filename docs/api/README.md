@@ -56,6 +56,8 @@ The key above is the **legacy full-access key**: it acts as you everywhere and k
   | `board:delete` | `DELETE /api/objectives/:id` |
   | `vault:read` / `vault:write` | `GET /api/docs/*` + `GET /api/files/search\|stat\|download` / `PUT /api/docs/file`, `POST /api/kb-wiki/answers`, `GET`/`POST /api/kb-wiki/flags` (read / file + close) |
   | `secrets:use` | `GET /api/secrets-broker/list` + `POST /api/secrets-broker/http` — use a named secret without seeing it (obj 900749). **Never in the default set.** See [Secrets: use without reveal](#secrets-use-without-reveal-obj-715532) |
+  | `board:decide` | `POST /api/decisions/:id/decide` — answer one of the person's decisions **as them** (obj 902336). **Never in the default set**, never granted by a migration; the Settings checkbox warns "lets this key answer decisions as you". Each answer needs a quoted `note_for_audit`. See [Decisions](#decisions) |
+  | `agents:admin` | `PUT /api/agent-chat/agents/:slug/high-agency` — turn a bot's High Agency (its self-directed wakes) on or off and change its level or filing (obj 902337). **Never in the default set, never added to an existing key by a migration.** Works only when the key's person is an install admin. See [High Agency](#high-agency) |
 
   New keys default to **everything except `board:done` and `board:delete`** — done is a human signature. A call the key is not scoped for returns `403 { "error": "…", "missing_scope": "board:done" }`. Anything outside this surface (admin, the secrets store, internal, key management) returns `403` with `missing_scope: null` — an agent key can never mint itself another key.
 - **Workspaces** — optional allowlist. A key pinned to `["example"]` only lists, reads, creates and edits cards in `example`; asking for another workspace returns `403 { "error": "…", "workspace": "example2" }`. A create with no `workspace` lands in the key's only workspace (a `?workspace=` query param now counts too — it used to be ignored and the card went to `example`). The changes feed and attention brief are filtered to the allowlist **in SQL**, so a pinned key never sees another workspace's events, counts or items. The allowlist covers board cards and the files API (an agent key must pass `workspace` there unless pinned to one, and cannot read system roots); markdown vault access is governed by `vault:read` / `vault:write`.
@@ -175,6 +177,10 @@ Over MCP the loop is the same with typed tools: `whoami` → `get_attention` →
 | GET | `/api/agent/changes?since=` | Cursor-paged deltas (control layer) |
 | GET | `/api/agent/attention` | Compact “needs a decision” brief (control layer) |
 | POST | `/api/mcp` | Remote MCP server: knowledge + board tools in one connector ([below](#mcp-server)) |
+| GET | `/api/loops` · `/api/loops/summary` | Loops feed (display status, card counts, latest update) · counts per status — [Loops](#loops) |
+| GET | `/api/loops/:id` · `/api/loops/:id/timeline` | One loop (goal, request, cards you can open, open decisions, timeline) · older timeline pages |
+| POST | `/api/loops` | Start a loop (`idempotency_key`, duplicate guard) |
+| PATCH · POST · DELETE | `/api/loops/:id` · `…/updates` · `…/cards` · `…/helpers` · `…/handoff` · `…/complete` | Owner bot (`as_bot`) or person writes; `complete` is the owner bot's only |
 | GET | `/api/flows` · `/api/flows/:id` | Workflows you can see · one workflow (definition, Mermaid chart, versions, runs, publish state) — [Workflows](#workflows-okflow1) |
 | POST | `/api/flows` | **New workflow** from a goal → builder card (or store a version from okflow/1 JSON) |
 | POST | `/api/flows/validate` | Validate okflow/1 JSON without saving it (free) |
@@ -436,6 +442,179 @@ incidents (`board:read`). Kill switch: `settings.flow_auto_repair_enabled = '0'`
 key), narrowed to the key's allowlist. Naming another workspace — in a query, a body, or by a workflow id that lives
 there — is a `403`, never a narrowed `200`.
 
+## Loops
+
+**Loops model (the short version a connector teaches).** A loop is ONE goal in ONE workspace, owned by ONE bot,
+holding the cards that do the work. Its `display_status` is `needs_you` (a person must decide), `stuck`,
+`working`, `review` (the owner bot marked it complete and a person checks it), `closed` or `dropped`. Bots start
+a loop, edit it, link cards and mark it complete; only a **person** closes it, sends it back, drops it or reopens
+it, in the web app (no tool or key does). Decisions can attach to a loop. A bot acts with `as_bot` = its chat slug,
+checked by the server, never taken from the key. Loops can be switched off: `GET /api/loops/status` (MCP
+`loops_status`) tells "off" from "no loops". High Agency is a bot's hourly self-directed wake (`get_high_agency`,
+where the install has it). The same paragraph is on the MCP `whoami` tool description.
+
+A **loop** is a project with ONE goal in ONE workspace (design: `docs/design/LOOPS.md`). It holds the board
+cards that do the work, records who asked and why, and is owned by exactly one bot, whose job is to close it:
+keep the cards moving, post updates, and mark it complete when the goal is met. A **person** then closes it or
+sends it back. Everything below answers `403 { code: "loops_disabled" }` until the install switches loops on
+(`settings.loops_enabled = '1'`; it stays off until the loops UI ships).
+
+**Reads** (`board:read`). `GET /api/loops?workspace=&owner_bot=&helper_bot=&status=&requested_by=&q=&before=&limit=`
+returns `{ loops[], next_before }`, newest activity first (by the bot's own activity when `owner_bot` is given).
+Each row carries `ref` (`L-12`), `title`, `goal`, `state`, `display_status` and `status_label`, `owner_bot`,
+`helpers`, `requested_by`, `card_counts` (`needs_you`, `working`, `queued`, `review`, `done`, `cancelled`,
+`total`), `open_decisions` and `latest_update`. `status` is a comma list of display statuses
+(`needs_you`, `stuck`, `working`, `review` = complete and waiting for sign-off, `closed`, `dropped`) or `active`
+(the default: open + review), `open`, `needs_person` (needs_you + review: the nav badge) or `all`.
+`requested_by` is a user id or `me`. Any other query parameter is a `400` with `unknown_params` +
+`supported_params`. The web app's Feed page reads `GET /api/loops/feed?workspace=&owner_bot=&requested_by=&cursor=&limit=` (browser only, off the agent-key surface): `pinned` loops that need a decision (first page only, with `pinned_total`), then `loops` open → review → closed by last worked on, `next_cursor` for the next page (limit 1-50, default 20). `GET /api/loops/summary?workspace=&owner_bot=` gives the counts per display status (`owner_bot`: only that bot's own loops). `GET /api/loops/status` answers `{enabled}` with a 200 even while loops are off (every other loops route is then `403 loops_disabled`). `GET /api/loops/:id`
+(`12` or `L-12`) is the loop page's data: goal and context, the quoted request, owner and helpers, the linked
+cards you can open (status, PR and merged state; the rest only as `hidden_cards`), open decisions, the completion
+summary and outcomes, every goal change (`goal_changes`, old and new goal), each finished card's
+`final_summary`, and `viewer: {can_close, can_edit}` (display hints for the loop page; every write re-checks);
+`GET /api/loops/:id/timeline?before=<event id>` pages back. The web app's "Part of loop" chips read
+`GET /api/loops/by-card?ids=1,2,3` (up to 200 cards; only cards you can open in loops you can see, anything else is
+simply absent); it is a page helper and is not on the agent-key surface.
+Every display status comes from the one shared rule `loopDisplayStatus()` (`app/shared/loops.ts`).
+
+**Who sees what.** A loop is in one workspace. A member whose card visibility is `all` sees every loop there; a
+member limited to their own cards sees loops they asked for or that link a card they can open. **A loop outside
+your view is a `404`, never a `403`**, so its existence does not leak. A timeline item about a card you cannot
+open keeps its kind, actor and time but has no card id or text. An agent key sees what its person sees: a key
+with a workspace list only inside that list; a key with **no** list (a shared connector key, obj 902335) exactly
+its person's view, never more: an admin's key every workspace that exists, a member's key only the workspaces they
+are in (the same as `/api/objectives`). With no `workspace` filter a read covers every workspace the key may reach.
+A `workspace` that names no workspace at all is `404 workspace_not_found` (list, summary, start); one you may not
+act in is `403 not_allowed` on a write. Starting a loop with no `workspace` fills it in when the key reaches
+exactly one, else `400 workspace_required` lists the slugs in `workspaces`.
+
+**Acting as a bot: `as_bot`.** A key is not a bot identity: the server never infers a bot from a key label. A key
+that writes for its bot passes `as_bot: "<chat slug>"` (body, or query on GET/DELETE). The server checks it on
+every call: the bot is installed, it may work in the loop's workspace, and the key's person is a member there.
+`as_bot` also narrows reads to that bot's workspaces. Without `as_bot` a key acts as its person. The key id and
+label are recorded on every timeline item it writes. `as_bot` from a browser session is a `400`.
+
+**Writes** (`board:write`).
+
+| Call | Who | Notes |
+| --- | --- | --- |
+| `POST /api/loops {workspace, title, goal, context?, origin_why?, card_ids?, include_children?, owner_bot?, idempotency_key?, file_anyway?}` | a bot (owns what it starts) · a person (names `owner_bot`, which must pass the bot checks) | Same `idempotency_key` = the same loop back (`200`, `reused: true`); the key reused for another title is `409 idempotency_key_reused`. A near-identical open loop is `409 possible_duplicate` (its `ref` and `url`) until `file_anyway: true`. `card_ids` must be cards you can open. |
+| `PATCH /api/loops/:id {title?, goal?, context?}` | owner bot · person | A goal change is recorded with the old and new goal |
+| `POST /api/loops/:id/updates {body}` | owner bot · person · helper bot | 1-2,000 characters; a helper's post is a `helper_reply` |
+| `POST /api/loops/:id/cards {card_ids, include_children?, move?}` · `DELETE /api/loops/:id/cards/:cardId` | owner bot · person | One loop per card (`409 card_in_other_loop` names the other); same workspace only; child cards come along by default |
+| `POST /api/loops/:id/helpers {bot}` · `DELETE /api/loops/:id/helpers/:slug` | owner bot · person (a helper may remove itself) | The helper must be installed and allowed in the workspace |
+| `POST /api/loops/:id/handoff {to_bot, note?, keep_old_owner_as_helper?}` | owner bot · person | The new owner must pass the same checks |
+| `POST /api/loops/:id/complete {summary, outcomes:[{criterion, evidence, card_ids?, pr_urls?}]}` | **owner bot only** | open → review. `409 cards_running` while a linked card is queued or running; `409 open_decisions` while a decision on the loop or a linked card is open |
+
+Refusals: `403 not_owner` (only the owner bot may do that), `403 not_allowed` (a bot or person not allowed in the
+workspace, or a bot that is neither owner nor helper), `409 not_active` (the loop is closed or dropped), `404` for a
+loop or card outside your view.
+
+**Close, send back, drop, reopen are a person's click in the browser.** `POST /api/loops/:id/close` · `/send-back`
+· `/drop` · `/reopen` `{note}` (note required for send-back and drop) need a person signed in to the web app (the
+httpOnly cookie) who is an **admin of the loop's workspace or the person who asked**. Never an agent key (off the
+agent surface: `403`, `missing_scope: null`), never a bearer token (`403 browser_only`), never a bot, never a
+delegated grant, and there is no MCP tool for them. Each is a timeline item plus an activity-feed line. Nothing
+auto-closes.
+
+## Memory search (event log)
+
+`GET /api/memory/search` · `/events/:id` · `/calls/:id` · `/cards/:id/timeline` · `/schema` and `POST /api/memory/sql`
+read one workspace's permanent event log (design: `docs/design/EVENT-LOG-MEMORY.md` §8). All `board:read`, all
+read-only. Off until the install sets `settings.memory_tools_enabled = '1'`: until then every route answers
+`403 { code: "memory_tools_disabled" }`. The other `/api/memory/*` routes (rules, entities, digests, status, call
+intake, privacy) are off the agent-key surface, so there is no MCP tool for them.
+
+**Which workspace.** The workspace comes from the caller, never a free parameter. A key with a workspace list may
+search one of those workspaces (its person must be in it); a key with **no** list searches as its person (obj
+902335): an admin's key any workspace that exists, a member's key a workspace they are in. With no `workspace`
+the caller must reach exactly one; otherwise `400 workspace_required` carries `workspaces` (the slugs it may use).
+A slug that names no workspace is `404 workspace_not_found`; a workspace that exists but is not yours is
+`403 workspace_forbidden`. A member limited to their own cards sees only those cards (plus calls) and gets
+`403 sql_not_allowed` on SQL. Restricted calls are for an admin signed in in the browser only: never a key.
+
+## High Agency
+
+**High Agency** is a bot's self-directed wake: on a schedule it wakes on its own, closes out the cards it owns, then
+(when *filing* is on) files and runs at most one next project. The **level** (1-10) sets how often it wakes:
+`1, 4, 6, 9, 11, 14, 16, 19, 21, 24` times a day — level 1 is once a day at night, level 10 is every hour — spread
+across the day in the install timezone (`America/New_York` unless set). An admin sets it up in the browser (bot →
+settings → High Agency): which workspace the wake cards land in, and whether a wake may file a card or propose a
+workflow. From a connector (obj 902337, `routes/agent-chat-high-agency-keys.ts`):
+
+- **Read** (`board:read`). `GET /api/agent-chat/high-agency` lists every installed bot with High Agency configured
+  (on or off) — slug, name, on/off, level and a one-line meaning, workspace, filing, paused, next wake
+  (`{at, local, timezone}`), last wake (`{at, card, status, disposition}`). `GET /api/agent-chat/agents/:slug/high-agency`
+  reads one bot: the browser panel's view plus a `summary` with the same fields, permissions and whether
+  install-wide loops are on. **Who sees what:** a bot belongs to the workspace its wakes land in (before one is
+  chosen, the workspaces it is granted). A key with a workspace list sees only bots in that list; a key with none
+  sees what its person sees (an admin sees every bot). A bot outside that is a `404`.
+- **Change** (`agents:admin`). `PUT /api/agent-chat/agents/:slug/high-agency {enabled?, level?, allow_cards?, dry_run?}`.
+  It needs a **named** agent key holding `agents:admin` whose person is an **install admin**, on a bot whose wake
+  workspace is inside the key's list (when it has one). It changes only `enabled`, `level` (whole number 1-10) and
+  `allow_cards` (filing). Any other field — `workspace`, `allow_workflows`, `resume`, … — is a `400 field_not_allowed`;
+  secrets, repo rights and Full access are not reachable here. The wake workspace must already be chosen in the
+  browser (`409 no_wake_workspace`). The change goes through the same code as the browser, is recorded as
+  `<person> via <key label>` (`updated_by`), and the activity line carries `via: agent_key`, the key id and label,
+  and the values before. Switching a bot on makes the key's person the owner of its wake cards, exactly as the
+  browser does for the admin who switches it on. `dry_run: true` runs every check, returns `would_change` and
+  `would_be` (with the next wake) and writes nothing. Refusals: `403 missing_scope: agents:admin` (the key lacks
+  it), `403 named_key_required` (the legacy key or a card session token), `403 admin_required`,
+  `403 workspace_not_in_key`, `403 workspace_not_granted`, `400 bad_level` / `bad_field` / `nothing_to_change`.
+- **Wake now is browser-only.** `POST /api/agent-chat/agents/:slug/high-agency/wake` is off the agent surface (`403`,
+  `missing_scope: null`) and has no MCP tool.
+
+**Granting `agents:admin` to a key** (an admin, in the browser): Settings → You → Agent keys → *New agent key* →
+tick **agents:admin** (unchecked by default, marked *bot control*, with the warning "lets this key turn bots'
+self-directed wakes on, off and change their level") → choose the workspaces → Create key. Scopes are fixed when a
+key is minted, so an existing key (such as a shared connector key) gets it by minting a new key with it and
+pasting the new key into the connector, then revoking the old one.
+
+## Decisions
+
+A **decision** is a question a worker or bot raised for the person, with a short briefing: context, ONE question,
+2-4 options (each with pros, cons and what happens next) and a recommendation (`docs/wiki/Decision-Briefings.md`).
+**Decisions belong to the person.** An assistant reads them and relays the person's answer; it never guesses one,
+and never picks the recommendation on the person's behalf.
+
+**Reads** (`board:read`, no new scope). `GET /api/decisions/queue?workspace=` is the person's "Needs you" stack:
+every open decision the key's person may answer (the card owner or an install admin; for a decision on a loop as a
+whole, the person who asked for the loop or an admin of its workspace), most urgent first, then oldest. A key with a
+workspace list only sees those workspaces. `GET /api/decisions/:id` is one decision with its state, who answered,
+the outcome and the Q&A thread (outside the key's list = `404`). `get_attention` items carry `decision_id` when the
+card has an open decision. The badge count, the history, the log, raising and the Q&A thread stay off the key surface.
+
+**Answering** (`board:decide`). `POST /api/decisions/:id/decide {choice, answer?, note_for_audit, dry_run?}`. The
+browser still answers with the person's cookie, unchanged. An API key takes a separate, narrower branch and every
+one of these must hold:
+
+1. a **named** agent key: the legacy full-access key is `403 legacy_key`, a card's session token is `401`
+   (alone) or `403 session_token` (riding along with a key);
+2. the key holds `board:decide`, else `403 { missing_scope: "board:decide" }` (existing keys, including a shared
+   connector key, get exactly this until the person mints a key with it);
+3. the decision is inside the key's workspace list, else `403 key_workspace`;
+4. the key's person could answer it in the browser, else `403 person_cannot_answer`;
+5. the decision is open and not stale: `409 decision_stale` (cleared, never applied, exactly as in the browser),
+   `409 decision_already_answered`, `409 decision_withdrawn`;
+6. `choice` is an option key, `deny`, or `own` with the person's words in `answer`, else `400 invalid_choice`
+   (with `valid_choices`) / `400 answer_required`;
+7. `note_for_audit` (1-500 characters) quotes what the person said that authorises this answer, else
+   `400 note_for_audit_required` / `note_for_audit_too_long`.
+
+`reopen: true` is `403 reopen_not_allowed`: no key ever reopens a finished card. `dry_run: true` runs every check and
+changes nothing (`{ dry_run: true, allowed: true, would_record }`, or the refusal with `allowed: false`).
+
+The answer goes down the same path as a browser answer (the card restarts with it, a done bot card's bot gets it, a
+loop-only answer goes to the loop's owner bot), but it is recorded as **`<username> via key <label>`**, never the plain
+username. The card timeline gets "Decision #N answered by an assistant key, `<label>`" with the quoted note; a loop's
+timeline gets the same line on its `decision_answered` item; the card's `objective_audit` gets an `agent_action` row
+with `actor = agent_key:<id>:<label>`; and the activity log row carries the key id, label, workspace and note. The
+choice reaches the worker under the key's own `AGENT: <label> (relayed, not verified)` stamp.
+
+**Granting it.** Settings → You → **Agent keys** → *New agent key* → tick `board:decide` (unchecked by default, marked
+*human*, with the warning). A key's scopes are fixed when it is minted, so an existing key gets the scope by minting a
+new key with it and pasting that into the connector.
+
 ## Not this API
 
 | Prefix | Who |
@@ -485,6 +664,11 @@ MCP client. It is the same URL the read-only **command-center-knowledge** connec
 six knowledge tools keep their names and behaviour, and the board tools sit beside them (obj 718417). A connected
 Bot gets the new tools at its next chat. Nothing about the URL changes.
 
+**64 tools** today (62 canonical plus the aliases `get_card` and `search_cards`; a named key sees only the ones its
+scopes allow). Obj 902335 added `update_loop`, `loop_summary`, `get_loop_timeline` and `loops_status`, and
+`create_pr` on `update_objective`. Clients keep the `tools/list` they read at connect time: after a release, re-read
+it (Grok Bot: reconnect the connector or start a new chat). See [MCP-REFRESH.md](./MCP-REFRESH.md).
+
 | | |
 | --- | --- |
 | URL | `https://<your-install-host>/api/mcp` |
@@ -508,6 +692,12 @@ The workflow rows are also asserted in code: `WORKFLOW_TOOL_ROUTES` in `app/serv
 workflow tool to its one REST route, and `agent-mcp-workflows.test.ts` checks the route is registered, on the agent
 surface with the tool's scope, in the OpenAPI spec, and the only call the tool makes.
 
+The loop rows are asserted the same way: `LOOP_TOOL_ROUTES` in `agent-mcp.ts` and `agent-mcp-loops.test.ts`.
+The decision rows likewise: `DECISION_TOOL_ROUTES` in `agent-mcp-decisions.ts` and `agent-mcp-decisions.test.ts`.
+The High Agency rows too: `HIGH_AGENCY_TOOL_ROUTES` in `agent-mcp-high-agency.ts` and `agent-mcp-high-agency.test.ts`.
+`get_attention` and `board_briefing` also carry a `loops` block (loops you can see that need the person, are stuck
+or wait for review) whenever loops are switched on.
+
 | Bot action | REST route | MCP tool | Scope (agent key) |
 | --- | --- | --- | --- |
 | Who am I / what may I do | `GET /api/auth/me` | `whoami` | any valid key |
@@ -517,13 +707,14 @@ surface with the tool's scope, in the OpenAPI spec, and the only call the tool m
 | List cards | `GET /api/objectives` | `list_objectives(workspace?, status?, limit?, offset?)` | board:read |
 | Search cards (incl. done/cancelled) | `GET /api/objectives/search` | `search_objectives(q, workspace?, limit?)` · alias `search_cards` | board:read |
 | Read one card (+ PR link) | `GET /api/objectives/:id` | `get_objective(id)` · alias `get_card`. Returns `pr_url` and card `url` | board:read |
-| Create in a workspace | `POST /api/objectives` (+ `Idempotency-Key`) | `create_objective(title, workspace, …, owner_bot?, idempotency_key?)`. **`workspace` is required** and validated against `list_workspaces` | board:write |
+| Create in a workspace | `POST /api/objectives` (+ `Idempotency-Key`) | `create_objective(title, workspace, …, create_pr?, queue_hold?, blocked_by?, owner_bot?, idempotency_key?)`. **`workspace` is required** and validated against `list_workspaces` | board:write |
 | Create + start | `POST /api/objectives {"start":true}` | `create_objective(…, start: true)`. A 409 (cap) still returns the created card | board:write + board:start |
 | Start / restart | `PATCH /api/objectives/:id/status {"status":"working"}` | `start_objective(id)`. Retries **once** on a 5xx and re-reads the card first, so it never double-starts. 4xx is not retried | board:start |
+| Fresh AI review | `POST /api/objectives/:id/request-review [{"dry_run":true}]` | `request_ai_review(id, dry_run?)`. Card in review with a PR and no verdict, or a verdict for an older commit (the PR moved since that review). 409 `same_head` when the verdict is already for the current head; `iteration_cap` at the review cap. The work is not re-run | board:start |
 | Park / reopen | `PATCH …/status {"status":"queue"\|"planning"}` | `update_status(id, status)` | board:write |
 | Cancel a duplicate | `PATCH …/status {"status":"cancelled"}` | `update_status(id, "cancelled")` | **board:cancel** |
 | Sign off (done) | `PATCH …/status {"status":"done"[, "override_reason"]}` | `update_status(id, "done"[, override_reason])` | **board:done** (no bot key has it) |
-| Edit title / brief / goal | `PUT /api/objectives/:id` | `update_objective(id, title?, description?, completion_goal?, agent_context?, project?, model?, effort?, owner_bot?)` | board:write |
+| Edit title / brief / goal | `PUT /api/objectives/:id` | `update_objective(id, title?, description?, completion_goal?, agent_context?, project?, model?, effort?, owner_bot?, create_pr?, queue_hold?, blocked_by?)`. `create_pr` can change only until a session has started the card (`409 create_pr_locked`) | board:write |
 | Follow-up message | `POST /api/objectives/:id/message` (+ `Idempotency-Key`) | `send_message(id, message, idempotency_key?)` | board:write |
 | How's it going | `GET /api/objectives/:id/progress` | `get_progress(id, limit?)` | board:read |
 | Thread / output | `GET /api/objectives/:id/output[?view=timeline]` | `get_output(id, view?, limit?)` | board:read |
@@ -560,6 +751,30 @@ surface with the tool's scope, in the OpenAPI spec, and the only call the tool m
 | Run now | `POST /api/flows/:id/runs` | `run_workflow(id, payload?)` | board:start |
 | Read a run | `GET /api/flows/:id/runs/:runId` | `get_workflow_run(id, run_id)` | board:read |
 | Publish a workflow / approve its send-spend nodes | `POST /api/flows/:id/publish` | **none on purpose** | not on the agent surface — the owner, signed in to the web app |
+| List loops | `GET /api/loops` | `list_loops(workspace?, owner_bot?, helper_bot?, status?, requested_by?, q?, before?, limit?, as_bot?)` | board:read |
+| Read a loop | `GET /api/loops/:id` | `get_loop(id, as_bot?)`: goal, request, cards you can open, open decisions, newest timeline items | board:read |
+| Start a loop | `POST /api/loops` | `start_loop(title, goal, workspace?, context?, origin_why?, card_ids?, include_children?, owner_bot?, idempotency_key?, file_anyway?, as_bot?)`. A possible duplicate comes back as `{ started: false, possible_duplicate }`, not an error | board:write |
+| Post a progress note | `POST /api/loops/:id/updates` | `post_loop_update(id, body, as_bot?)` | board:write |
+| Link / unlink cards | `POST /api/loops/:id/cards` · `DELETE /api/loops/:id/cards/:cardId` | `link_loop_cards(id, card_ids, include_children?, move?, as_bot?)` · `unlink_loop_card(id, card_id, include_children?, as_bot?)` | board:write |
+| Add / remove a helper bot | `POST /api/loops/:id/helpers` · `DELETE /api/loops/:id/helpers/:slug` | `add_loop_helper(id, bot, as_bot?)` · `remove_loop_helper(id, bot, as_bot?)` | board:write |
+| Hand a loop to another bot | `POST /api/loops/:id/handoff` | `handoff_loop(id, to_bot, note?, keep_old_owner_as_helper?, as_bot?)` | board:write |
+| Mark a loop complete | `POST /api/loops/:id/complete` | `complete_loop(id, summary, outcomes, as_bot)`: owner bot only | board:write |
+| Edit a loop | `PATCH /api/loops/:id` | `update_loop(id, title?, goal?, context?, as_bot?)`: owner bot or a person; a goal change is recorded with the old and new goal | board:write |
+| Loop counts | `GET /api/loops/summary` | `loop_summary(workspace?, owner_bot?, as_bot?)`: counts per display status, `needs_person`, `active`, and `by_owner` (the same counts per owner bot: `active`, `needs_you`, `review`, `closed`) | board:read |
+| Older timeline pages | `GET /api/loops/:id/timeline?before=` | `get_loop_timeline(id, before?, as_bot?)` | board:read |
+| Are loops on | `GET /api/loops/status` | `loops_status`: `{ enabled }`, answers while loops are off | board:read |
+| Close / send back / drop / reopen a loop | `POST /api/loops/:id/close` · `/send-back` · `/drop` · `/reopen` | **none on purpose** | not on the agent surface — a person (workspace admin or the requester), signed in to the web app |
+| The person's pending decisions | `GET /api/decisions/queue` | `list_decisions(workspace?)`: id, question, options with pros / cons / next, recommendation, card or loop with URL, age | board:read |
+| Read one decision | `GET /api/decisions/:id` | `get_decision(id)`: state, chosen, who answered, outcome, Q&A thread | board:read |
+| Relay the person's answer | `POST /api/decisions/:id/decide` | `answer_decision(id, choice, answer?, note_for_audit, dry_run?)`: named key only, quoted `note_for_audit` required, recorded as `<user> via key <label>`; never reopens a card | **board:decide** (never a default) |
+| Raise a decision / ask in its Q&A thread / reopen and apply | `POST /api/decisions` · `/:id/questions` · `decide {reopen:true}` | **none on purpose** | raising is a card worker's; the thread and reopen are the person's, in the web app |
+| Search the event log | `GET /api/memory/search` | `memory_search(q, workspace?, kinds?, card?, call?, company?, since?, until?, limit?, cursor?)` | board:read |
+| Read events, a call, a card timeline | `GET /api/memory/events/:id` · `/calls/:id` · `/cards/:id/timeline` | `memory_read(event_id \| call_id \| card_id, workspace?, …)` | board:read |
+| Read-only SQL over the log | `GET /api/memory/schema` · `POST /api/memory/sql` | `memory_sql(sql?, workspace?, params?, limit?)`: without `sql` it returns the schema | board:read |
+| Which bots wake on their own | `GET /api/agent-chat/high-agency` | `list_high_agency`: one row per configured bot (on/off, level and meaning, filing, next wake, last wake result) | board:read |
+| One bot's High Agency | `GET /api/agent-chat/agents/:slug/high-agency` | `get_high_agency(slug)`: on/off, level and meaning, workspace, filing, permissions, last wake, next wake (ISO + local), loops on | board:read |
+| Change High Agency | `PUT /api/agent-chat/agents/:slug/high-agency` | `set_high_agency(slug, enabled?, level?, filing?, dry_run?)`: only those three fields; named key, admin person, bot's workspace in the key's list | **agents:admin** (opt-in) |
+| Wake a bot now | `POST /api/agent-chat/agents/:slug/high-agency/wake` | **none on purpose** | not on the agent surface — a person's click in the browser |
 
 **Canonical names.** `get_objective` and `search_objectives` are canonical. `get_card` and `search_cards` are
 aliases with identical output, kept because connectors were set up against them. #514's `vault_search` /

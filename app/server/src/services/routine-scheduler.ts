@@ -28,6 +28,7 @@ import { beginRoutineRun, finishScriptRun, settleRoutineRun } from './routine-ru
 import { flowsEnabled } from './flow-engine.js'
 import { findOpenDuplicate, recordDedupe, isDuplicateGuardEnabled } from '../lib/objective-dedupe.js'
 import { internalApiHeaders } from '../lib/internal-api-headers.js'
+import { linkInheritedLoop } from './loops/cards.js'
 
 const TICK_MS = 60 * 1000
 const PORT = parseInt(process.env.PORT || '3002', 10)
@@ -627,6 +628,7 @@ async function fireAiRoutine(
     assignedUserId,
   )
   const objectiveId = result.lastInsertRowid as number
+  linkInheritedLoop(db, objectiveId) // obj 902217: a child of a loop card joins its loop
   if (assignedUserId != null) {
     db.prepare('INSERT OR IGNORE INTO objective_assignees (objective_id, user_id) VALUES (?, ?)')
       .run(result.lastInsertRowid as number, assignedUserId)

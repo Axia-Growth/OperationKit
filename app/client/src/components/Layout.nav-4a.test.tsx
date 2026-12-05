@@ -69,31 +69,56 @@ describe('Layout — Sprint 4a navigation', () => {
     expect(menu.textContent).not.toContain('Admin')
   })
 
-  it('the mobile avatar opens the same menu', () => {
+  it('the mobile avatar opens the same menu, plus Workflows for an admin (obj 902311)', () => {
     mount(admin)
     const menu = openAccountMenu(1)
     expect(menuHrefs(menu)).toEqual(['/settings', '/system', '/agents'])
+    expect(menu.textContent).toContain('Workflows')
   })
 
-  it('mobile bottom bar is at most 4 tabs and has no overflow button', () => {
+  it("a member's phone menu has no Workflows row", () => {
+    mount(member)
+    const menu = openAccountMenu(1)
+    expect(menu.textContent).not.toContain('Workflows')
+  })
+
+  // obj 902311 (Calm, Figma 32:1282): Needs you, Bots, Board, (Loops), Memory.
+  it('mobile bottom bar is Needs you, Bots, Board, Memory (at most 5 tabs) and has no overflow button', () => {
     mount(admin)
     const bar = host.querySelectorAll('nav[aria-label="Primary"]')[1] as HTMLElement
-    expect(Array.from(bar.querySelectorAll('a')).map(a => a.getAttribute('href'))).toEqual(['/chat', '/', '/knowledge', '/jobs'])
+    const links = Array.from(bar.querySelectorAll('a'))
+    expect(links.map(a => a.getAttribute('href'))).toEqual(['/needs-you', '/chat', '/', '/knowledge'])
+    expect(links.map(a => (a.textContent ?? '').trim())).toEqual(['Needs you', 'Bots', 'Board', 'Memory'])
     expect(bar.querySelector('button')).toBeNull()
   })
 
-  // obj 900675 — main nav is Bots, Board, Context, Workflows; the old labels are gone.
-  it('desktop and mobile primary nav read Bots, Board, Context, Workflows', () => {
+  // obj 902311 (Calm, Figma 32:356) — Context is called Memory now (URL unchanged); old labels stay gone.
+  it('the desktop sidebar reads Needs you, Bots, Board, Memory, Workflows, Settings', () => {
     mount(admin)
     const bars = Array.from(host.querySelectorAll('nav[aria-label="Primary"]')) as HTMLElement[]
     expect(bars.length).toBe(2)
-    for (const bar of bars) {
-      // The desktop bar also carries the brand-logo link to /; the nav items are the last four.
-      const links = Array.from(bar.querySelectorAll('a')).slice(-4)
-      expect(links.map(a => a.getAttribute('href'))).toEqual(['/chat', '/', '/knowledge', '/jobs'])
-      expect(links.map(a => (a.textContent ?? '').trim())).toEqual(['Bots', 'Board', 'Context', 'Workflows'])
-      expect(bar.textContent).not.toMatch(/Knowledge|Jobs/)
-    }
+    // The sidebar also carries the brand-logo link to /.
+    const links = Array.from(bars[0].querySelectorAll('a')).filter(a => !(a.getAttribute('aria-label') ?? '').endsWith(' home'))
+    expect(links.map(a => a.getAttribute('href'))).toEqual(['/needs-you', '/chat', '/', '/knowledge', '/jobs', '/settings'])
+    expect(links.map(a => (a.textContent ?? '').trim())).toEqual(['Needs you', 'Bots', 'Board', 'Memory', 'Workflows', 'Settings'])
+    expect(bars[0].textContent).not.toMatch(/Knowledge|Jobs|Context/)
+  })
+
+  it("a member's sidebar has no Workflows", () => {
+    mount(member)
+    const bar = host.querySelectorAll('nav[aria-label="Primary"]')[0] as HTMLElement
+    expect(bar.querySelector('a[href="/jobs"]')).toBeNull()
+    expect(bar.querySelector('a[href="/settings"]')).not.toBeNull()
+  })
+
+  it('sidebar text is the lighter grey and its lines are plain grey (Operator, comment 10)', () => {
+    mount(admin)
+    const bar = host.querySelectorAll('nav[aria-label="Primary"]')[0] as HTMLElement
+    expect(bar.className).toContain('bg-sidebar')
+    expect(bar.className).toContain('border-line-default')
+    const idle = bar.querySelector('a[href="/chat"]') as HTMLElement
+    expect(idle.className).toContain('text-secondary')
+    expect(idle.className.split(/\s+/)).not.toContain('text-primary')
   })
 
   it('Escape closes the account menu', () => {

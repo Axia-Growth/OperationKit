@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { ChevronLeft, Info, MessageSquareReply, Paperclip, Pin, Square, X } from 'lucide-react'
+import { ChevronLeft, Info, MessageSquareReply, Mic, Paperclip, Pin, Square, Volume2, VolumeX, X } from 'lucide-react'
+import { VOICE_INPUT } from '@operationkit/shared'
 import { api, isRequestTimeout } from '../../lib/api'
 import { actionErrorMessage } from '../../lib/format'
 import { useAuth } from '../../context/AuthContext'
 import { useFileDrop, filesFromClipboard } from '../../hooks/useFileDrop'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { useOnScreenKeyboard } from '../../hooks/useOnScreenKeyboard'
+import { useDictation } from '../../hooks/useDictation'
+import { useSpokenReplies } from '../../hooks/useSpokenReplies'
+import { appendDictation } from '../../lib/voice'
 import { composerEnterKeyHint, enterSends } from '../../lib/composerKeys'
 import { fitComposerHeight } from '../../lib/composerFit'
 import { Alert, Button, EmptyState, IconButton, Skeleton, SkeletonText, cn, useConfirm } from '../ui'
 import { ThinkingIndicator } from '../design/primitives'
 import { Tabs } from '../ui/Tabs'
+import { SegmentedControl } from '../ui/SegmentedControl'
 import { AgentAvatar, AssistantBubble, BotThreadLink, CardChip, DraftCard, ErrorLine, FollowupLine, ToolLine, UserBubble, time } from './ChatItems'
 import { ReplyThreadPanel } from './ReplyThreadPanel'
 import { SEND_AGAIN_QUESTION, duplicateNote, mergeThread, newClientMsgId, sendMayHaveLanded, shouldAskSendAgain } from './thread-merge'
@@ -25,6 +30,8 @@ import { useBotSidebar } from './useBotSidebar'
 import { useBotStatus } from './useBotStatus'
 import { BotWorkTab } from './BotWorkTab'
 import { BotActivityFeed } from './BotActivityFeed'
+import { BotLoopsTab } from './BotLoopsTab'
+import { botLoopSubtitle, singleWorkspace, useLoopsSummary, type BotLoopCounts } from '../loops/loops-api'
 import { NeedsYouMessage, isNeedsYouMessage } from './NeedsYouMessage'
 import { foldFeedMessages } from './chat-feed-model'
 import { BotLiveLine } from './BotLiveStatus'
@@ -122,7 +129,7 @@ export function suggestionsFor(a: ChatAgentInfo): string[] {
 /**
  * The Bots page fills the viewport; only its inner lists scroll (obj 901252).
  * An absolutely positioned descendant (an sr-only label, e.g. the Pro/Con text
- * of a decision briefing in the thread) is laid out against its nearest
+ * of a decision briefing, which was in the thread until obj 902315) is laid out against its nearest
  * POSITIONED ancestor. With none, it escaped every overflow box, sat at its
  * static spot thousands of pixels down the thread and stretched the document:
  * the window scrolled past the composer into a blank area. So the root and every
@@ -219,13 +226,16 @@ function Conversation({
   onAgentChanged,
   onActivity,
   initialBotThread = null,
-  view = 'chat',
+  view: viewProp = 'chat',
   onView,
   live,
+  workspace,
 }: {
   agent: ChatAgentInfo
-  /** obj 900947: which of the bot's views is open — its chat, its Work, or its High Agency Activity. */
+  /** obj 900947: which of the bot's views is open — its chat, its Work, its High Agency Activity, or its Loops (obj 902222). */
   view?: BotView
+  /** The top bar's workspace (one slug, or 'all'): scopes the Loops tab (obj 902222). */
+  workspace?: string
   onView?: (v: BotView) => void
   /** obj 900947: the bot's live status line for the header. */
   live?: BotStatusEntry
@@ -240,6 +250,15 @@ function Conversation({
   /** A message landed or loaded in the lane on screen — the sidebar marks the bot read (obj 900798). */
   onActivity?: () => void
 }) {
+  // obj 902222: the bot's Loops tab (design §9.2). The summary both says whether loops are on
+  // (403 loops_disabled = off, no tab) and feeds the tab's status strip. While loops are off a
+  // ?view=loops link falls back to the chat.
+  const loopsWorkspace = singleWorkspace(workspace)
+  const { summary: loopSummary, enabled: loopsOn } = useLoopsSummary({ workspace: loopsWorkspace, ownerBot: agent.slug })
+  const loopCounts: BotLoopCounts | undefined = loopSummary
+    ? { active: loopSummary.active, needs_you: loopSummary.counts.needs_you, review: loopSummary.counts.review, closed: loopSummary.counts.closed }
+    : undefined
+  const view: BotView = viewProp === 'loops' && loopsOn !== true ? 'chat' : viewProp
   // obj 900671: the bot's settings panel (model, provider, tools) on its own page.
   const [settingsOpen, setSettingsOpen] = useState(false)
   // The "i" panel (obj 900672): how to use this bot + example prompts.
@@ -264,7 +283,9 @@ function Conversation({
   // Sharing 844px with the view tabs, thread tabs and composer left ~450px of
   // settings, so High Agency sat behind a small inner scroll. The chat stays
   // mounted (draft, scroll position) and comes back when settings close.
-  const settingsFull = narrow && settingsOpen && !!meta?.tool_catalog
+  // obj 902315: Setup is a view tab now, so open settings take the pane on every
+  // screen, not only a phone's.
+  const settingsFull = settingsOpen && !!meta?.tool_catalog
   // obj 901376: typing on a phone. With the keyboard up there are ~400px left,
   // and the header detail, action row and two tab rows took most of it. While
   // the keyboard is open on a phone-width screen they fold into one slim row
@@ -296,7 +317,7 @@ function Conversation({
   }, [notice])
   // obj 901488: the same words were sent again and the server already had them.
   // Nothing ran; the person is asked before it is sent a second time.
-  const [askAgain, setAskAgain] = useState<{ key: string; text: string } | null>(null)
+  const [askAgain, setAskAgain] = useState<{ key: string; text: string; voice: boolean } | null>(null)
   // obj 901488: a send that failed for real keeps its id, so sending the
   // restored text again is the SAME send to the server, not a second message.
   const failedSend = useRef<{ key: string; text: string; id: string } | null>(null)
@@ -311,6 +332,17 @@ function Conversation({
   const noHover = useMediaQuery('(hover: none)')
   const scroller = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
+  // obj 901870: dictation. Each finished phrase lands in the box, where it can be
+  // edited before Send; nothing is sent by voice alone. A draft holding dictated
+  // words is sent as `input: 'voice'`, and the server refuses a dictated message
+  // that names a hard stop (money, credentials, Cloudflare DNS / Access, a
+  // deploy) and keeps the hard-stop tools off that turn. Clearing the box clears it.
+  const [voiceDraft, setVoiceDraft] = useState(false)
+  useEffect(() => { if (!text) setVoiceDraft(false) }, [text])
+  const dictation = useDictation(words => {
+    setText(cur => appendDictation(cur, words))
+    setVoiceDraft(true)
+  })
   // Autosize the composer: grow with its content (typed, pasted or prefilled)
   // up to COMPOSER_MAX_PX, then scroll inside. Runs before paint so the box
   // never flashes at the old height; clearing the text shrinks it back.
@@ -420,6 +452,9 @@ function Conversation({
     setSendError(null)
     setNotice(null)
   }, [msgKey])
+  // Switching bot or lane stops listening, so words never land in another conversation's box.
+  const stopDictation = dictation.stop
+  useEffect(() => { stopDictation() }, [msgKey, stopDictation])
 
   useEffect(() => {
     if (prefill.current) setText(prefill.current)
@@ -597,6 +632,8 @@ function Conversation({
   // in view changes (a lane loaded, a reply landed), not on every 15s refresh,
   // so a bot the person just marked unread stays unread until something new.
   const newestId = thread?.messages.length ? thread.messages[thread.messages.length - 1].id : 0
+  // obj 901870 (phase 2, first slice): "Read replies aloud" in the header.
+  const spoken = useSpokenReplies(thread?.messages, msgKey)
   const activity = useRef(onActivity)
   activity.current = onActivity
   useEffect(() => {
@@ -614,7 +651,7 @@ function Conversation({
    * answer. The server writes the message text; `raw` is only what the local
    * bubble shows until the stored row arrives.
    */
-  const send = async (raw: string, attached: PendingImage[] = images, continueFrom?: number, again = false) => {
+  const send = async (raw: string, attached: PendingImage[] = images, continueFrom?: number, again = false, voiceIn?: boolean) => {
     const msg = raw.trim()
     // A screenshot on its own is a message: send when there is text OR an image.
     if (!msg && attached.length === 0) return
@@ -624,6 +661,10 @@ function Conversation({
     }
     const key = msgKey
     const sentLane = lane
+    // obj 901870: was any of this dictated? A Continue press is never voice.
+    const voice = !continueFrom && (voiceIn ?? voiceDraft)
+    if (dictation.listening) dictation.stop()
+    spoken.silence()
     // obj 900977: the id this message is known by on both sides. The server
     // stores it on the row and answers a repeat with that row, not a second one.
     // obj 901488: the same text sent again after a failed send reuses its id.
@@ -651,6 +692,7 @@ function Conversation({
           ...(continueFrom ? { continue_from: continueFrom } : { text: msg }),
           client_msg_id: id,
           ...(again ? { send_again: true } : {}),
+          ...(voice ? { input: VOICE_INPUT } : {}),
           ...(sentLane === null ? {} : { thread_id: sentLane }),
           ...(attached.length ? { images: toWireImages(attached) } : {}),
         },
@@ -660,7 +702,7 @@ function Conversation({
       // obj 901488: the server already had this message. Nothing ran twice.
       // The same words as a NEW send: ask before sending again. A retry of the
       // same send (same id): say so quietly and keep following the turn.
-      if (shouldAskSendAgain(r)) setAskAgain({ key, text: msg })
+      if (shouldAskSendAgain(r)) setAskAgain({ key, text: msg, voice })
       setNotice(duplicateNote(r))
       // The strip shows per-lane message counts and ordering by last activity.
       void loadThreads()
@@ -694,6 +736,9 @@ function Conversation({
       }
       // Nothing typed is lost: put it back unless the person is already typing the next one.
       setText(cur => (cur.trim() ? cur : msg))
+      // A dictated draft handed back stays dictated (obj 901870): pressing Send
+      // again must not turn a refused voice message into a typed one.
+      if (voice) setVoiceDraft(true)
       setImages(cur => (cur.length ? cur : attached))
       setSendError(actionErrorMessage(e, 'Message not sent'))
       // Sending the restored draft again is a deliberate retry, not a double
@@ -866,7 +911,7 @@ function Conversation({
     <section aria-label={`Conversation with ${agent.name}`} className="flex h-full min-h-0 min-w-0 flex-col">
       <header
         data-compact={compact ? 'true' : undefined}
-        className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-surface-1 px-2 sm:flex-nowrap sm:px-4', compact ? 'py-0.5' : 'py-2')}
+        className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line-default bg-canvas px-2 sm:flex-nowrap sm:px-4', compact ? 'py-0.5' : 'py-2')}
       >
         <IconButton label="All bots" onClick={onBack} className="md:hidden">
           <ChevronLeft aria-hidden="true" className="h-5 w-5" />
@@ -874,19 +919,31 @@ function Conversation({
         <AgentAvatar agent={agent} size={compact ? 'sm' : undefined} />
         <div className="min-w-[9rem] flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <h2 className={cn('min-w-0 truncate font-display font-semibold tracking-tight text-fg-0', compact ? 'text-base' : 'text-lg')}>{agent.name}</h2>
+            <h2 className={cn('min-w-0 truncate text-primary', compact ? 'text-body-strong' : 'text-heading')}>{agent.name}</h2>
             {/* obj 900972: Full access, with the workspace and the expiry when one is set. */}
             {!compact && <FullAccessBadge access={agent.full_access} variant="full" />}
             {/* Folded header: the lane tabs are hidden, so name the side thread here. */}
             {compact && activeThread && <span className="min-w-0 truncate text-xs text-fg-2">· {activeThread.title}</span>}
           </div>
-          <p className={cn('truncate text-xs text-fg-2', compact && 'hidden')}>
+          <p className={cn('truncate text-caption text-secondary', compact && 'hidden')}>
+            {/* obj 902315: "3 loops · 1 needs you" (design 35:300) ahead of the model line. */}
+            {loopsOn === true && loopSummary && (
+              <span data-testid="bot-header-loops">
+                {botLoopSubtitle(loopCounts).split(' · ').map((part, i) => (
+                  <span key={part}>
+                    {i > 0 && ' · '}
+                    <span className={cn(/needs you$/.test(part) && 'font-medium text-sig-needs-text', /ready for review$/.test(part) && 'text-sig-review-text')}>{part}</span>
+                  </span>
+                ))}
+                {' · '}
+              </span>
+            )}
             Answers with <span className="text-fg-1" title={agent.answered_by.model ?? undefined}>{answeredBy}</span>
             {agent.version && <span> · v{agent.version}</span>}
             {/* Named only in a side thread: the main conversation is the unlabelled default. */}
             {activeThread && <span> · side thread <span className="text-fg-1">{activeThread.title}</span></span>}
           </p>
-          {live && !compact && <BotLiveLine entry={live} className="mt-0.5" />}
+          {live && !compact && loopsOn !== true && <BotLiveLine entry={live} className="mt-0.5" />}
         </div>
         {/* Actions travel as one group: on a phone they wrap under the bot name
             instead of squeezing it to a single letter (obj 900750). */}
@@ -936,17 +993,16 @@ function Conversation({
         >
           Bot messages
         </Button>
-        {meta?.tool_catalog && (
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-expanded={settingsOpen}
-            aria-label={`${settingsOpen ? 'Hide' : 'Show'} settings for ${agent.name} (model and tools)`}
-            onClick={() => setSettingsOpen(o => !o)}
-            className="min-h-[44px] sm:min-h-0"
+        {spoken.supported && (
+          <IconButton
+            label={spoken.on ? `Stop reading ${agent.name}'s replies aloud` : `Read ${agent.name}'s replies aloud`}
+            aria-pressed={spoken.on}
+            data-testid="speak-replies-toggle"
+            onClick={() => spoken.setOn(!spoken.on)}
+            className={cn(spoken.on && 'bg-surface-3 text-fg-0')}
           >
-            Settings
-          </Button>
+            {spoken.on ? <Volume2 aria-hidden="true" className="h-5 w-5" /> : <VolumeX aria-hidden="true" className="h-5 w-5" />}
+          </IconButton>
         )}
         <IconButton
           label={infoOpen ? `Hide how to use ${agent.name}` : `How to use ${agent.name}: info and example prompts`}
@@ -974,17 +1030,6 @@ function Conversation({
         </div>
       </header>
 
-      {settingsOpen && meta?.tool_catalog && (
-        <BotSettingsPanel
-          agent={agent}
-          meta={meta}
-          isAdmin={isAdmin}
-          onSaved={a => onAgentChanged?.(a)}
-          onClose={() => setSettingsOpen(false)}
-          fill={settingsFull}
-        />
-      )}
-
       {botPanel !== null && (
         <BotMessagesPanel
           id="bot-messages-panel"
@@ -1011,33 +1056,75 @@ function Conversation({
         />
       )}
 
-      {/* `contents` keeps this wrapper out of the flex layout; `hidden` steps the
-          whole chat aside while settings fill a phone screen (obj 901203). */}
-      <div className={settingsFull ? 'hidden' : 'contents'}>
-      <div className={cn('items-center gap-2 border-b border-line bg-surface-1 px-2 py-1.5 sm:px-4', compact ? 'hidden' : 'flex')} data-testid="bot-view-tabs">
+      {/* obj 902315 (design 35:300): the views are Chat · Loops · Runs · Setup.
+          Runs holds the bot's cards (Work) and its Activity feed; Setup is the
+          bot's settings panel (model, tools, access), which takes the pane. */}
+      <div className={cn('items-center gap-2 border-b border-line-default bg-canvas px-2 py-1.5 sm:px-4', compact ? 'hidden' : 'flex')} data-testid="bot-view-tabs">
         <Tabs
           label={`${agent.name} views`}
-          value={view}
-          onChange={k => onView?.(k as BotView)}
+          value={settingsFull ? 'setup' : view === 'activity' ? 'work' : view}
+          onChange={k => {
+            if (k === 'setup') {
+              setSettingsOpen(true)
+              return
+            }
+            setSettingsOpen(false)
+            onView?.(k as BotView)
+          }}
           items={[
             { key: 'chat', label: 'Chat' },
-            { key: 'work', label: 'Work', count: live ? live.counts.running + live.counts.review + live.counts.queued : undefined },
-            { key: 'activity', label: 'Activity' },
+            ...(loopsOn ? [{ key: 'loops', label: 'Loops', count: loopSummary ? loopSummary.active : undefined }] : []),
+            { key: 'work', label: 'Runs', count: live ? live.counts.running + live.counts.review + live.counts.queued : undefined },
+            ...(meta?.tool_catalog ? [{ key: 'setup', label: 'Setup' }] : []),
           ]}
         />
-        {live && live.counts.needs_you > 0 && view !== 'work' && (
+        {live && live.counts.needs_you > 0 && view !== 'work' && !settingsFull && (
           <button
             type="button"
             onClick={() => onView?.('work')}
-            className="ml-auto rounded-full border border-status-human/30 bg-status-human/10 px-2 py-0.5 text-xs font-medium text-status-human hover:bg-status-human/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            className="ml-auto rounded-pill bg-sig-needs-tint px-2 py-0.5 text-caption font-medium text-sig-needs-text hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus"
           >
             {live.counts.needs_you} need{live.counts.needs_you === 1 ? 's' : ''} you
           </button>
         )}
       </div>
 
-      {view === 'work' && <div className="relative min-h-0 flex-1 overflow-y-auto"><BotWorkTab agent={agent} /></div>}
-      {view === 'activity' && <div className="relative min-h-0 flex-1 overflow-y-auto"><BotActivityFeed agent={agent} /></div>}
+      {settingsFull && meta?.tool_catalog && (
+        <BotSettingsPanel
+          agent={agent}
+          meta={meta}
+          isAdmin={isAdmin}
+          onSaved={a => onAgentChanged?.(a)}
+          onClose={() => setSettingsOpen(false)}
+          fill
+        />
+      )}
+
+      {/* `contents` keeps this wrapper out of the flex layout; `hidden` steps the
+          views aside while Setup has the pane (obj 901203): the chat stays
+          mounted, with its draft and scroll position, for when Setup closes. */}
+      <div className={settingsFull ? 'hidden' : 'contents'}>
+      {(view === 'work' || view === 'activity') && (
+        <div className="relative min-h-0 flex-1 overflow-y-auto" data-testid="bot-runs">
+          <div className="px-3 pt-3 sm:px-6">
+            <SegmentedControl
+              label={`${agent.name} runs`}
+              value={view}
+              onChange={k => onView?.(k as BotView)}
+              items={[
+                { key: 'work', label: 'Cards' },
+                { key: 'activity', label: 'Activity' },
+              ]}
+            />
+          </div>
+          {view === 'work' ? <BotWorkTab agent={agent} /> : <BotActivityFeed agent={agent} />}
+        </div>
+      )}
+      {view === 'loops' && (
+        <div className="relative min-h-0 flex-1 overflow-y-auto">
+          <BotLoopsTab agent={agent} workspace={loopsWorkspace} summary={loopSummary} bots={meta?.agents} />
+        </div>
+      )}
 
       {view === 'chat' && (<>
       <div className={compact ? 'hidden' : 'contents'} data-testid="lane-strip">
@@ -1177,9 +1264,8 @@ function Conversation({
 
       <form
         className={cn(
-          'shrink-0 border-t border-line bg-surface-1 px-3 transition-colors duration-fast sm:px-6',
-          compact ? 'pb-2 pt-2' : 'pb-[max(env(safe-area-inset-bottom),12px)] pt-3',
-          isDragging && 'bg-accent/5 ring-1 ring-inset ring-accent/40',
+          'shrink-0 bg-canvas px-3 transition-colors duration-fast sm:px-6',
+          compact ? 'pb-2 pt-2' : 'pb-[max(env(safe-area-inset-bottom),12px)] pt-2',
         )}
         onSubmit={e => { e.preventDefault(); void send(text) }}
         {...dropProps}
@@ -1191,81 +1277,144 @@ function Conversation({
             <div role="group" aria-label="Send again?" data-testid="send-again-prompt" className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-sm text-fg-1">
               <span className="mr-auto">{SEND_AGAIN_QUESTION}</span>
               <Button type="button" size="sm" variant="ghost" onClick={() => setAskAgain(null)}>No</Button>
-              <Button type="button" size="sm" variant="primary" onClick={() => { const t = askAgain.text; setAskAgain(null); sentDraft.current = null; void send(t, [], undefined, true) }}>Send again</Button>
+              <Button type="button" size="sm" variant="primary" onClick={() => { const { text: t, voice } = askAgain; setAskAgain(null); sentDraft.current = null; void send(t, [], undefined, true, voice) }}>Send again</Button>
             </div>
           )}
-          {isDragging && <p className="mb-2 text-sm text-accent">Drop the image to attach it</p>}
-          {images.length > 0 && (
-            // Phone (obj 901376): one row of small thumbnails that scrolls sideways,
-            // so attachments never push the box off screen. The padding keeps each
-            // remove button inside the scroll box. From sm up: unchanged.
-            // Keyboard open: smaller still, so the conversation keeps half the screen.
-            <ul aria-label="Attached images" className={cn('flex gap-2 overflow-x-auto pr-2 pt-1.5 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:p-0 [&::-webkit-scrollbar]:hidden', compact ? 'mb-1.5' : 'mb-2')}>
-              {images.map(i => (
-                <li key={i.key} className="relative shrink-0">
-                  <img src={i.dataUrl} alt={i.name} title={`${i.name} · ${humanSize(i.size)}`} className={cn('rounded-md border border-line object-cover sm:h-16 sm:w-16', compact ? 'h-8 w-8' : 'h-12 w-12')} />
-                  <button
-                    type="button"
-                    aria-label={`Remove ${i.name}`}
-                    onClick={() => setImages(cur => cur.filter(x => x.key !== i.key))}
-                    className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full border border-line bg-surface-0 text-xs leading-none text-fg-1 transition-colors duration-fast hover:border-line-strong hover:text-fg-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          {/* obj 902315 (Figma 32:50, Operator's comment 7): the Calm composer box. Drag a file
+              anywhere over the box (or this whole bar) and the box turns into a drop zone;
+              dropped files go through the SAME path as paste and the attach button
+              (collectImages -> the message's images), so they show as attached-file chips
+              above the text until Send. */}
+          <div
+            data-testid="chat-composer"
+            data-state={isDragging ? 'drop' : images.length > 0 ? 'attached' : 'idle'}
+            className={cn(
+              'relative flex flex-col gap-2 rounded-composer border bg-field p-2 transition-colors duration-fast',
+              isDragging
+                ? 'border-dashed border-accent-solid bg-accent-tint'
+                : 'border-line-strong focus-within:border-accent-focus',
+            )}
+          >
+            {isDragging && (
+              <div
+                role="status"
+                data-testid="chat-drop-zone"
+                className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-composer px-3 text-center text-label text-accent-text"
+              >
+                <Paperclip aria-hidden="true" className="h-4 w-4 shrink-0" />
+                Drop files here to attach them to this message
+              </div>
+            )}
+            {images.length > 0 && (
+              // Phone (obj 901376): one row of chips that scrolls sideways, so
+              // attachments never push the box off screen. From sm up they wrap.
+              <ul aria-label="Attached images" className={cn('flex gap-1.5 overflow-x-auto [scrollbar-width:none] sm:flex-wrap sm:overflow-visible [&::-webkit-scrollbar]:hidden', isDragging && 'invisible')}>
+                {images.map(i => (
+                  <li
+                    key={i.key}
+                    data-testid="attached-file"
+                    className={cn('flex shrink-0 items-center gap-2 rounded-md border border-line-default bg-raised pl-1 pr-1 text-label text-primary', compact ? 'h-8' : 'h-10')}
                   >
-                    <X aria-hidden="true" className="h-3 w-3" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <div className="flex items-end gap-2">
-            <input
-              ref={filePicker}
-              type="file"
-              accept={ACCEPTED_IMAGE_TYPES.join(',')}
-              multiple
-              className="hidden"
-              data-testid="agent-chat-file-input"
-              onChange={e => {
-                const files = e.target.files
-                if (files && files.length) void addFiles(files)
-                e.target.value = ''
-              }}
-            />
-            <IconButton type="button" label="Attach an image" onMouseDown={keepKeyboard} onClick={() => filePicker.current?.click()}>
-              <Paperclip aria-hidden="true" className="h-5 w-5" />
-            </IconButton>
+                    <img src={i.dataUrl} alt={i.name} title={`${i.name} · ${humanSize(i.size)}`} className={cn('rounded-sm object-cover', compact ? 'h-6 w-6' : 'h-8 w-8')} />
+                    <span className="max-w-[160px] truncate">{i.name}</span>
+                    <span className="hidden shrink-0 text-caption text-tertiary sm:inline">{humanSize(i.size)}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${i.name}`}
+                      onClick={() => setImages(cur => cur.filter(x => x.key !== i.key))}
+                      className="grid h-6 w-6 shrink-0 place-items-center rounded-sm text-tertiary transition-colors duration-fast hover:bg-hover hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus"
+                    >
+                      <X aria-hidden="true" className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
             <label htmlFor="agent-chat-input" className="sr-only">Message {agent.name}</label>
             <textarea
               id="agent-chat-input"
               ref={input}
               rows={1}
               value={text}
-              onChange={e => setText(e.target.value)}
+              onChange={e => {
+                setText(e.target.value)
+                // obj 901870: emptying the box ends a dictated draft; what is typed next is typing.
+                if (!e.target.value.trim()) setVoiceDraft(false)
+              }}
               onKeyDown={onKey}
               onPaste={onPaste}
               enterKeyHint={composerEnterKeyHint(keyboard.touch)}
-              placeholder={narrow ? 'Write a message…' : activeThread ? `Write a message in "${activeThread.title}"` : 'Write a message, or paste a screenshot'}
-              className="max-h-60 min-h-[44px] min-w-0 flex-1 resize-none rounded-lg border border-line bg-surface-0 px-3.5 py-2.5 text-lg text-fg-0 placeholder:text-fg-3 transition-colors duration-fast hover:border-line-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30 disabled:opacity-60 sm:text-base"
+              placeholder={narrow ? 'Write a message…' : activeThread ? `Write a message in "${activeThread.title}"` : `Message ${agent.name}…`}
+              className={cn(
+                'max-h-60 min-h-[28px] w-full min-w-0 resize-none border-0 bg-transparent px-1.5 py-1 text-lg text-primary outline-none placeholder:text-tertiary disabled:opacity-60 sm:text-body',
+                isDragging && 'invisible',
+              )}
             />
-            {/* obj 900949: Stop is its own small control, shown only while the
-                bot works. Send below never turns into a spinner or locks. */}
-            {working && (
-              <Button
-                type="button"
-                variant="secondary"
-                onMouseDown={keepKeyboard}
-                onClick={() => void stop()}
-                loading={stopping}
-                aria-label={queuedCount > 0 ? `Stop ${agent.name}'s reply (your queued messages are kept and wait for you)` : `Stop ${agent.name}'s reply`}
-                leftIcon={<Square aria-hidden="true" className="h-3.5 w-3.5 fill-current" />}
-                className="min-h-[44px] sm:min-h-[44px]"
-              >
-                Stop
+            <div className={cn('flex items-center gap-1', isDragging && 'invisible')}>
+              <input
+                ref={filePicker}
+                type="file"
+                accept={ACCEPTED_IMAGE_TYPES.join(',')}
+                multiple
+                className="hidden"
+                data-testid="agent-chat-file-input"
+                onChange={e => {
+                  const files = e.target.files
+                  if (files && files.length) void addFiles(files)
+                  e.target.value = ''
+                }}
+              />
+              <IconButton type="button" label="Attach an image" onMouseDown={keepKeyboard} onClick={() => filePicker.current?.click()}>
+                <Paperclip aria-hidden="true" className="h-5 w-5" />
+              </IconButton>
+              {/* obj 901870: dictate into the box. Hidden where the browser has no
+                  speech recognition (the keyboard's own mic key still works). */}
+              {dictation.supported && (
+                <IconButton
+                  type="button"
+                  variant={dictation.listening ? 'secondary' : 'ghost'}
+                  label={dictation.listening ? 'Stop dictation' : 'Dictate a message'}
+                  aria-pressed={dictation.listening}
+                  data-testid="dictation-toggle"
+                  onMouseDown={keepKeyboard}
+                  onClick={() => { spoken.silence(); dictation.toggle() }}
+                  className={cn('shrink-0', dictation.listening && 'text-danger')}
+                >
+                  <Mic aria-hidden="true" className={cn('h-5 w-5', dictation.listening && 'animate-pulse')} />
+                </IconButton>
+              )}
+              <span className="flex-1" />
+              {/* obj 900949: Stop is its own small control, shown only while the
+                  bot works. Send below never turns into a spinner or locks. */}
+              {working && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onMouseDown={keepKeyboard}
+                  onClick={() => void stop()}
+                  loading={stopping}
+                  aria-label={queuedCount > 0 ? `Stop ${agent.name}'s reply (your queued messages are kept and wait for you)` : `Stop ${agent.name}'s reply`}
+                  leftIcon={<Square aria-hidden="true" className="h-3.5 w-3.5 fill-current" />}
+                  className="min-h-[40px] sm:min-h-[32px]"
+                >
+                  Stop
+                </Button>
+              )}
+              <Button type="submit" variant="primary" size="sm" onMouseDown={keepKeyboard} disabled={!text.trim() && images.length === 0} className="min-h-[40px] sm:min-h-[32px]">
+                Send
               </Button>
-            )}
-            <Button type="submit" variant="primary" onMouseDown={keepKeyboard} disabled={!text.trim() && images.length === 0} className="min-h-[44px] sm:min-h-[44px]">
-              Send
-            </Button>
+            </div>
           </div>
+          {dictation.listening && (
+            <p role="status" data-testid="dictation-status" className="mt-1.5 truncate text-xs text-fg-2">
+              Listening{dictation.interim ? `: ${dictation.interim}` : '. Speak, then tap the mic to stop.'}
+            </p>
+          )}
+          {!dictation.listening && dictation.error && <p role="alert" className="mt-1.5 text-xs text-danger">{dictation.error}</p>}
+          {!dictation.listening && voiceDraft && !compact && (
+            <p data-testid="dictation-hint" className="mt-1.5 text-xs text-fg-2">Dictated: check the words, then Send. Voice can't approve payments, credentials, DNS or Access changes, or a deploy.</p>
+          )}
           {working && queuedCount > 0 && queuedRows.length > 0 && (
             <p className="mt-1.5 text-xs text-fg-2">
               Stop keeps your queued {queuedRows.length === 1 ? 'message' : 'messages'}; {queuedRows.length === 1 ? 'it waits' : 'they wait'} for you to send {queuedRows.length === 1 ? 'it' : 'them'}.{' '}
@@ -1278,7 +1427,7 @@ function Conversation({
               </button>
             </p>
           )}
-          <p className="mt-1.5 hidden text-xs text-fg-2 sm:block">Enter to send · Shift+Enter for a new line · paste, drop or attach a screenshot · Email and calendar are always drafts until you press Send.</p>
+          <p className="mt-1.5 hidden px-1 text-caption text-tertiary sm:block">Enter to send · Shift+Enter for a new line · paste, drag onto the box or attach a screenshot · Email and calendar are always drafts until you press Send.</p>
         </div>
       </form>
       </div>
@@ -1490,9 +1639,10 @@ function MessageRow({
   )
 }
 
-/** obj 900947: the three views on a bot's page. */
-export type BotView = 'chat' | 'work' | 'activity'
-const BOT_VIEWS: BotView[] = ['chat', 'work', 'activity']
+/** obj 900947: the views on a bot's page; obj 902222 added Loops (shown only while loops are on). */
+export type BotView = 'chat' | 'work' | 'activity' | 'loops'
+const BOT_VIEWS: BotView[] = ['chat', 'work', 'activity', 'loops']
+// obj 902315: "Runs" is the tab label for the work + activity views (?view=work|activity).
 
 /**
  * Older High Agency updates in this chat, folded into one row (obj 900947).
@@ -1575,6 +1725,9 @@ export function AgentChatPage({ workspace }: { workspace?: string } = {}) {
   const sidebar = useBotSidebar()
   // obj 900947: every bot's live line + "Needs you" across bots, and which view of the open bot is showing.
   const { status: liveStatus } = useBotStatus()
+  // obj 902315: each bot's loop counts for its row label ("3 loops", "1 needs you").
+  const { summary: allLoops, enabled: loopsEnabled } = useLoopsSummary({ workspace: singleWorkspace(workspace) })
+  const loopsByOwner = loopsEnabled === true ? allLoops?.by_owner ?? null : null
   const viewParam = params.get('view')
   const view: BotView = BOT_VIEWS.includes(viewParam as BotView) ? (viewParam as BotView) : 'chat'
   const setView = useCallback((v: BotView) => {
@@ -1703,6 +1856,7 @@ export function AgentChatPage({ workspace }: { workspace?: string } = {}) {
           demoBusy={demoBusy}
           sidebar={sidebar}
           liveStatus={liveStatus}
+          loopsByOwner={loopsByOwner}
           onNeedsYou={s => navigate(`/chat/${s}?view=work`)}
           workspace={workspace}
           onAgentChanged={mergeAgent}
@@ -1727,6 +1881,7 @@ export function AgentChatPage({ workspace }: { workspace?: string } = {}) {
             view={view}
             onView={setView}
             live={liveStatus?.bots[active.slug]}
+            workspace={workspace}
           />
         ) : (
           <div className="flex h-full items-center justify-center px-6">

@@ -4,6 +4,7 @@ import { searchVaultIndex } from './vault-index.js'
 import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
 import { filterToWorkspaceScope, isValidWorkspaceSlug } from '../lib/kb-workspace-scope.js'
 import { isHeldAnswerFile } from '../lib/kb-answer-hold.js'
+import { isIndexableKbFile } from './kb-indexable.js'
 
 /**
  * Knowledge-base search for spawn-context injection.
@@ -169,7 +170,7 @@ export function searchKnowledgeGrep(query: string, workspace?: string | null): K
     if (candidateOut === null) return []
     const candidates = candidateOut.split('\n')
       .filter(Boolean)
-      .filter(f => !f.endsWith('/index.md')) // auto-generated menus, pure noise
+      .filter(f => isIndexableKbFile(VAULT_ROOT, f))
       .slice(0, MAX_CANDIDATES)
     if (candidates.length === 0) return []
 
