@@ -70,6 +70,7 @@ import { initBotAttentionSchema } from './schema/bot-attention.js'
 import { initDecisionSchema } from './schema/decisions.js'
 import { initBoardTriageSchema } from './schema/board-triage.js'
 import { initProductionIntakeSchema } from './schema/production-intake.js'
+import { initLinearIntakeSchema } from './schema/linear-intake.js'
 import { initLoopsSchema } from './schema/loops.js'
 import { initLoopImportSchema } from './schema/loops-import.js'
 import { installWriteScrubber } from './write-scrubber.js'
@@ -1154,6 +1155,8 @@ export function initDb(): Database.Database {
   initDecisionSchema(db)
   // Production issue intake (obj 901771): webhook sources + received signals. Additive tables only.
   initProductionIntakeSchema(db)
+  // Linear intake (issue 21): routes, last-seen issues and delivery ids. Additive tables only.
+  initLinearIntakeSchema(db)
   // Event-log ingest (obj 902181): cursors, the not-stored log and setting_changes. Additive tables only.
   initMemoryIngestSchema(db)
   // Nightly pointer pass over the event log (obj 902188): per-bot sync cursors + run log. Additive tables only.
