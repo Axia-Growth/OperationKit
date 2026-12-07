@@ -158,9 +158,13 @@ export function computeNextTouchpoint(
 // ── Contact file → row ──────────────────────────────────────────────────────
 
 export function parseContactFile(vaultRoot: string, fullPath: string): ContactRow | null {
+  // Only a file inside the vault is a contact (CodeQL js/path-injection, obj 902541).
+  const rootResolved = path.resolve(vaultRoot)
+  const absolute = path.resolve(fullPath)
+  if (!absolute.startsWith(rootResolved + path.sep)) return null
   let content: string
   try {
-    content = fs.readFileSync(fullPath, 'utf-8')
+    content = fs.readFileSync(absolute, 'utf-8')
   } catch {
     return null
   }
@@ -175,7 +179,7 @@ export function parseContactFile(vaultRoot: string, fullPath: string): ContactRo
     ? fm.last_interaction
     : null
 
-  const vaultPath = path.relative(vaultRoot, fullPath).split(path.sep).join('/')
+  const vaultPath = path.relative(rootResolved, absolute).split(path.sep).join('/')
 
   return {
     vault_path: vaultPath,
@@ -483,11 +487,12 @@ export function getContactByPath(db: Database.Database, vaultPath: string): Cont
 }
 
 // Reads the .md file at vaultPath (resolved under vaultRoot). Returns null if
-// the file doesn't exist or escapes vaultRoot.
+// the file doesn't exist or is not strictly inside vaultRoot (the root itself is
+// a folder, never a contact file; CodeQL js/path-injection, obj 902541).
 export function readContactFile(vaultRoot: string, vaultPath: string): { content: string; absolute: string } | null {
   const absolute = path.resolve(vaultRoot, vaultPath)
   const rootResolved = path.resolve(vaultRoot)
-  if (absolute !== rootResolved && !absolute.startsWith(rootResolved + path.sep)) return null
+  if (!absolute.startsWith(rootResolved + path.sep)) return null
   try {
     const content = fs.readFileSync(absolute, 'utf-8')
     return { content, absolute }
@@ -502,6 +507,7 @@ export function readContactFile(vaultRoot: string, vaultPath: string): { content
 // quoted; integers stay bare; arrays render inline (`[a, b]`) because that's
 // what the existing 21 contact files use.
 function needsQuoting(s: string): boolean {
+  // eslint-disable-next-line no-control-regex -- intentional: control chars force YAML quoting
   return /[:#&*?!|>'"%@`,\[\]\{\}\\\u0000-\u001f]/.test(s) || /^\s|\s$/.test(s) || /^-\s/.test(s) || s === ''
 }
 
@@ -803,7 +809,7 @@ export async function extractContactsFromText(
   let parsed: ExtractDiff
   try {
     parsed = JSON.parse(cleaned) as ExtractDiff
-  } catch (err) {
+  } catch {
     throw new Error(`LLM returned non-JSON: ${cleaned.slice(0, 300)}`)
   }
   return {

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { Paperclip, Square, X } from 'lucide-react'
+import { ChevronLeft, MoreHorizontal, Paperclip, Pin, Square, X } from 'lucide-react'
 import { api, isRequestTimeout } from '../../lib/api'
 import { actionErrorMessage } from '../../lib/format'
 import { composerEnterKeyHint, enterSends } from '../../lib/composerKeys'
 import { useFileDrop, filesFromClipboard } from '../../hooks/useFileDrop'
 import { Alert, Button, IconButton, cn } from '../ui'
+import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '../ui/Menu'
 import { ThinkingIndicator } from '../design/primitives'
 import { AgentAvatar, UserBubble } from './ChatItems'
 import { collectImages, humanSize, toWireImages, type PendingImage } from './attachments'
@@ -21,7 +22,24 @@ import { ACCEPTED_IMAGE_TYPES, type ChatAgentInfo, type ChatMessage, type LaneTu
 
    Server-side a reply thread is a side-thread lane (thread_id), so reading,
    sending, queueing while the bot works, Stop and attachments use the same
-   routes as the conversation, with this thread's id. */
+   routes as the conversation, with this thread's id.
+
+   obj 902441: the same pane opens a SIDE THREAD (no parent message; the bot's
+   "Card wakes" thread is one), now that side threads are no longer tabs. Then
+   it carries the side thread's own actions: rename, clear, close (archive).
+   From 1280px the pane is a drawer beside the conversation; below that it is
+   full-screen with Back (the Feed's drill-in pattern, obj 902414). */
+
+/** obj 902441: the pane shows a side thread instead of a reply thread. */
+export interface SideThreadControls {
+  title: string
+  pinned?: boolean
+  onRename?: (title: string) => void | Promise<void>
+  /** "Clear side thread": deletes this lane's messages (asks first). */
+  onClear?: () => void | Promise<void>
+  /** "Close side thread": archive the lane; its messages are kept. */
+  onArchive?: () => void | Promise<void>
+}
 
 /** While the bot works through this thread with no request of ours open, re-read it this often. */
 const THREAD_POLL_MS = 2000
@@ -33,7 +51,8 @@ const toBubbleImages = (images: PendingImage[]) => images.map((i, n) => ({ id: -
 export function ReplyThreadPanel({
   agent,
   threadId,
-  parent,
+  parent = null,
+  sideThread,
   renderMessage,
   onClose,
   onChanged,
@@ -43,8 +62,10 @@ export function ReplyThreadPanel({
   agent: ChatAgentInfo
   /** The reply thread's lane id. */
   threadId: number
-  /** The message this thread hangs off, as the conversation shows it. */
-  parent: ChatMessage
+  /** The message this thread hangs off, as the conversation shows it. Null for a side thread. */
+  parent?: ChatMessage | null
+  /** obj 902441: set when the pane shows a side thread (a lane with no parent message). */
+  sideThread?: SideThreadControls
   /** Renders one stored message exactly as the conversation does (bubbles, drafts, cards). */
   renderMessage: (m: ChatMessage, thread: ThreadResponse | null, cacheKey: string) => ReactNode
   onClose: () => void
@@ -277,29 +298,106 @@ export function ReplyThreadPanel({
     }
   }
 
-  const parentBy = parent.role === 'user' ? 'your message' : `${agent.name}'s message`
+  const parentBy = !parent ? '' : parent.role === 'user' ? 'your message' : `${agent.name}'s message`
+  const side = !parent ? sideThread ?? { title: 'Side thread' } : null
+  const [renameTo, setRenameTo] = useState<string | null>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  useEffect(() => { setRenameTo(null) }, [key])
 
   return (
     <aside
-      aria-label={`Thread on ${parentBy}`}
+      aria-label={side ? `Side thread ${side.title}` : `Thread on ${parentBy}`}
       data-testid="reply-thread-panel"
+      data-kind={side ? 'side' : 'reply'}
       className={cn('flex min-h-0 min-w-0 flex-col bg-surface-0', className)}
     >
-      <header className="flex items-center gap-2 border-b border-line bg-surface-1 px-3 py-2">
-        <div className="min-w-0 flex-1">
-          <h3 className="font-display text-base font-semibold tracking-tight text-fg-0">Thread</h3>
-          <p className="truncate text-xs text-fg-2">Replying to {parentBy} · {agent.name} answers here</p>
-        </div>
-        <IconButton label="Close thread" onClick={onClose}>
+      <header className="flex items-center gap-2 border-b border-line bg-surface-1 px-2 py-2 sm:px-3">
+        {/* Below 1280px the pane is the whole screen: Back returns to the conversation. */}
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={onClose}
+          aria-label="Back to the conversation"
+          data-testid="thread-pane-back"
+          className="-ml-1 shrink-0 px-2 xl:hidden"
+          leftIcon={<ChevronLeft aria-hidden="true" className="h-4 w-4" />}
+        >
+          Back
+        </Button>
+        {side && renameTo !== null ? (
+          <form
+            className="flex min-w-0 flex-1 items-center gap-1"
+            onSubmit={e => {
+              e.preventDefault()
+              const next = renameTo.trim()
+              setRenameTo(null)
+              if (next && next !== side.title) void side.onRename?.(next)
+            }}
+          >
+            <label htmlFor="side-thread-name" className="sr-only">Name of this side thread</label>
+            <input
+              id="side-thread-name"
+              autoFocus
+              value={renameTo}
+              onChange={e => setRenameTo(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Escape') setRenameTo(null) }}
+              className="min-h-[36px] min-w-0 flex-1 rounded-md border border-line bg-surface-0 px-2 text-sm text-fg-0 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30"
+            />
+            <Button type="submit" variant="ghost" size="sm">Save</Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setRenameTo(null)}>Cancel</Button>
+          </form>
+        ) : (
+          <div className="min-w-0 flex-1">
+            <h3 className="flex min-w-0 items-center gap-1.5 font-display text-base font-semibold tracking-tight text-fg-0">
+              {side?.pinned && <Pin aria-label="Pinned" className="h-3.5 w-3.5 shrink-0 text-fg-2" />}
+              <span className="truncate">{side ? side.title : 'Thread'}</span>
+            </h3>
+            <p className="truncate text-xs text-fg-2">
+              {side ? `Side thread · runs beside your conversation with ${agent.name}` : `Replying to ${parentBy} · ${agent.name} answers here`}
+            </p>
+          </div>
+        )}
+        {side && renameTo === null && (side.onRename || side.onClear || side.onArchive) && (
+          <Menu open={menuOpen} onOpenChange={setMenuOpen}>
+            <MenuTrigger
+              aria-label={`More for the side thread ${side.title}`}
+              data-testid="side-thread-more"
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-md text-secondary outline-none hover:bg-hover hover:text-primary focus-visible:ring-2 focus-visible:ring-accent-focus"
+            >
+              <MoreHorizontal aria-hidden="true" className="h-5 w-5" />
+            </MenuTrigger>
+            <MenuContent aria-label={`More for the side thread ${side.title}`} side="bottom" align="end" className="w-60">
+              {side.onRename && <MenuItem value="rename" label="Rename" onSelect={() => setRenameTo(side.title)}>Rename</MenuItem>}
+              {side.onClear && (
+                <MenuItem value="clear" label="Clear side thread" danger disabled={!thread?.messages.length || working} onSelect={() => void side.onClear?.()}>
+                  Clear side thread
+                </MenuItem>
+              )}
+              {side.onArchive && (
+                <>
+                  <MenuSeparator />
+                  <MenuItem value="archive" label="Close side thread" onSelect={() => void side.onArchive?.()}>
+                    Close side thread (messages are kept)
+                  </MenuItem>
+                </>
+              )}
+            </MenuContent>
+          </Menu>
+        )}
+        <IconButton label={side ? 'Close side thread pane' : 'Close thread'} onClick={onClose} className="hidden xl:inline-flex">
           <X aria-hidden="true" className="h-5 w-5" />
         </IconButton>
       </header>
 
       <div ref={scroller} data-testid="reply-thread-messages" className="relative min-h-0 flex-1 overflow-y-auto overflow-x-clip px-3 py-3" aria-live="polite">
         <div className="flex flex-col gap-3">
-          <div data-testid="reply-thread-parent">{renderMessage(parent, null, key)}</div>
+          {parent && <div data-testid="reply-thread-parent">{renderMessage(parent, null, key)}</div>}
           <div className="flex items-center gap-2 text-xs text-fg-2" data-testid="reply-thread-count">
-            <span className="shrink-0">{replyCount === 0 ? 'No replies yet' : `${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}`}</span>
+            <span className="shrink-0">
+              {side
+                ? replyCount === 0 ? (thread ? `Nothing here yet. ${agent.name} sees only what is said in this side thread.` : 'Loading…') : `${replyCount} ${replyCount === 1 ? 'message' : 'messages'}`
+                : replyCount === 0 ? 'No replies yet' : `${replyCount} ${replyCount === 1 ? 'reply' : 'replies'}`}
+            </span>
             <span aria-hidden="true" className="h-px flex-1 bg-line-soft" />
           </div>
           {messages.error && <Alert tone="alarm">{messages.error}</Alert>}
@@ -382,7 +480,7 @@ export function ReplyThreadPanel({
           <IconButton type="button" label="Attach an image to this reply" onClick={() => filePicker.current?.click()}>
             <Paperclip aria-hidden="true" className="h-5 w-5" />
           </IconButton>
-          <label htmlFor="reply-thread-input" className="sr-only">Reply in this thread</label>
+          <label htmlFor="reply-thread-input" className="sr-only">{side ? `Message in ${side.title}` : 'Reply in this thread'}</label>
           <textarea
             id="reply-thread-input"
             ref={input}
@@ -392,7 +490,7 @@ export function ReplyThreadPanel({
             onKeyDown={onKey}
             enterKeyHint={composerEnterKeyHint()}
             onPaste={onPaste}
-            placeholder="Reply in thread…"
+            placeholder={side ? `Message in ${side.title}…` : 'Reply in thread…'}
             className="max-h-40 min-h-[44px] min-w-0 flex-1 resize-none rounded-lg border border-line bg-surface-0 px-3 py-2.5 text-lg text-fg-0 placeholder:text-fg-3 transition-colors duration-fast hover:border-line-strong focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30 sm:text-base"
           />
           {working && (
@@ -408,8 +506,8 @@ export function ReplyThreadPanel({
               Stop
             </Button>
           )}
-          <Button type="submit" variant="primary" disabled={!text.trim() && images.length === 0} aria-label="Send reply" className="min-h-[44px] sm:min-h-[44px]">
-            Reply
+          <Button type="submit" variant="primary" disabled={!text.trim() && images.length === 0} aria-label={side ? 'Send message' : 'Send reply'} className="min-h-[44px] sm:min-h-[44px]">
+            {side ? 'Send' : 'Reply'}
           </Button>
         </div>
         <p className="mt-1.5 hidden text-xs text-fg-2 sm:block">Enter to send · Shift+Enter for a new line · paste, drop or attach a screenshot</p>

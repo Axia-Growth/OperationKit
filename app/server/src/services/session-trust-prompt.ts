@@ -25,7 +25,9 @@
  */
 import type { Objective } from '@operationkit/shared'
 import { SENDER_MARKER } from '../lib/message-provenance.js'
-import { SESSION_SECRET_ACCESS_FLAG, readSettingFlag, verifiedSenderStampsEnabled } from '../lib/session-trust.js'
+import { SESSION_SECRET_ACCESS_FLAG, verifiedSenderStampsEnabled } from '../lib/session-trust.js'
+import { getDb } from '../db/index.js'
+import { readFlag } from '../lib/settings.js'
 import { listForCaller } from './secrets-broker.js'
 import { resolveSecretNames } from './secrets-store.js'
 import { isConnectorCredentialEnvKey } from '../lib/connector-credential-env.js'
@@ -99,7 +101,7 @@ export function companionEndpointName(name: string, available: Iterable<string>)
 export function buildSecretsInventoryBlock(objective: Objective): string[] {
   const workspace = resolveWriteWorkspace(objective.workspace)
   const userId = resolveActingUserId(objective)
-  const brokerEnabled = readSettingFlag(SESSION_SECRET_ACCESS_FLAG)
+  const brokerEnabled = readFlag(getDb, SESSION_SECRET_ACCESS_FLAG)
   let names: string[] = []
   let withheld = 0
   const hosts = new Map<string, string[]>()

@@ -183,6 +183,34 @@ describe('JobsBoard — per-run executions (obj 900676)', () => {
     expect(panel()!.querySelector('[data-testid="execution-log"]')?.textContent).toContain('Skipped — nothing ran')
   })
 
+  it('obj 902548: a routine can be shown as a read-only map (schedule trigger → what a fire does)', async () => {
+    const g = globalThis as unknown as Record<string, unknown>
+    g.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} }
+    g.DOMMatrixReadOnly ??= class { m22 = 1; constructor() {} }
+    await mount()
+    buttons(container, 'Runs')[0].click()
+    await settle()
+    const p = panel()!
+    const radios = [...p.querySelectorAll<HTMLElement>('[role="radiogroup"][aria-label="Runs or map"] [role="radio"]')]
+    expect(radios.map(r => r.textContent)).toEqual(['Runs', 'Map'])
+    expect(radios[0]!.getAttribute('aria-checked')).toBe('true')
+    radios[1]!.click()
+    await settle()
+    const map = panel()!.querySelector('[data-testid="routine-map"]')!
+    expect(map).not.toBeNull()
+    expect(panel()!.querySelector('[data-testid="execution-log"]')).toBeNull()
+    expect(map.querySelector('[data-testid="map-node-trigger"]')?.textContent).toContain('Trigger')
+    expect(map.querySelector('[data-testid="map-node-run"]')?.textContent).toContain('Nightly agent job')
+    ;(map.querySelector('[data-testid="map-node-run"]') as HTMLElement).click()
+    await settle()
+    expect(panel()!.querySelector('[data-testid="map-step-panel"]')?.textContent).toContain('Agent session')
+    // back to the run list
+    radios[0]!.click()
+    await settle()
+    expect(panel()!.querySelector('[data-testid="routine-map"]')).toBeNull()
+    expect(panel()!.querySelector('[data-testid="execution-rr-1"]')).not.toBeNull()
+  })
+
   it('clicking a completed job opens the executions view focused on THAT run, with a link to its session', async () => {
     await mount()
     const jobRow = Array.from(container.querySelectorAll('tr')).find(tr => tr.textContent?.includes('#300')) as HTMLElement

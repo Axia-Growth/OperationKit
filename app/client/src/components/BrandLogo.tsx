@@ -3,26 +3,53 @@ import { cn } from './ui/cn'
 
 export type BrandMarkChoice =
   | { kind: 'wordmark'; src: string }
+  | { kind: 'stacked'; src: string }
   | { kind: 'icon'; src: string }
   | { kind: 'monogram'; letter: string }
 
+/** The logo kit's layouts (Calm logo kit, Figma 40:102, obj 902309). Each one
+ * resolves to a light- or dark-background file per theme, from the logos set in
+ * Settings › Branding:
+ *   mark        icon (light bg) / icon_dark (dark bg)
+ *   horizontal  wordmark / wordmark_dark   (the horizontal lockup)
+ *   stacked     stacked / stacked_dark     (the stacked lockup)
+ * The default is the shipped Operation Kit logo set. */
+export type LogoLayout = 'mark' | 'horizontal' | 'stacked'
+
+/** The mark (square icon) for a theme: the dark-bg file on dark when set. */
+function markFor(b: Branding, theme: 'light' | 'dark'): BrandMarkChoice {
+  const icon = theme === 'dark' ? (b.icon_dark_url || b.icon_url) : b.icon_url
+  if (icon) return { kind: 'icon', src: icon }
+  return { kind: 'monogram', letter: (b.name.trim()[0] || '•').toUpperCase() }
+}
+
 /**
- * Which mark to show for this install (obj 900543) — the single rule every
- * brand surface (desktop + mobile topbar, sign-in screens, Branding preview)
- * goes through, so nothing hardcodes a logo:
- *   1. the uploaded wordmark (its dark variant on the dark theme, if any)
- *   2. else the uploaded / shipped icon, next to the brand name
- *   3. else a monogram of the brand name on the install's accent
- * The server stops sending the shipped default marks once an install is
- * white-labeled (own name or any upload), so rule 3 — never the default
- * mark — is what a renamed install without uploads gets.
+ * Which logo file to show for a layout and theme (obj 902309). Every brand
+ * surface goes through this, so nothing hardcodes a logo. A layout whose file
+ * is not set falls back: stacked → horizontal → mark → a monogram of the brand
+ * name on the install's accent. The server stops sending the shipped default
+ * files once an install is white-labeled (own name or any upload), so a
+ * renamed install without uploads gets the monogram — never the default mark.
+ */
+export function pickLogo(b: Branding, layout: LogoLayout, theme: 'light' | 'dark'): BrandMarkChoice {
+  if (layout === 'stacked') {
+    const stacked = theme === 'dark' ? (b.stacked_dark_url || b.stacked_url) : b.stacked_url
+    if (stacked) return { kind: 'stacked', src: stacked }
+  }
+  if (layout !== 'mark') {
+    const wordmark = theme === 'dark' ? (b.wordmark_dark_url || b.wordmark_url) : b.wordmark_url
+    if (wordmark) return { kind: 'wordmark', src: wordmark }
+  }
+  return markFor(b, theme)
+}
+
+/**
+ * Which mark to show for this install (obj 900543) — the header / sign-in
+ * rule: the horizontal lockup when allowed, else the mark. Kept for existing
+ * callers; it is pickLogo with the horizontal or mark layout.
  */
 export function pickBrandMark(b: Branding, theme: 'light' | 'dark', opts: { allowWordmark?: boolean } = {}): BrandMarkChoice {
-  const allowWordmark = opts.allowWordmark ?? true
-  const wordmark = theme === 'dark' ? (b.wordmark_dark_url || b.wordmark_url) : b.wordmark_url
-  if (allowWordmark && wordmark) return { kind: 'wordmark', src: wordmark }
-  if (b.icon_url) return { kind: 'icon', src: b.icon_url }
-  return { kind: 'monogram', letter: (b.name.trim()[0] || '•').toUpperCase() }
+  return pickLogo(b, (opts.allowWordmark ?? true) ? 'horizontal' : 'mark', theme)
 }
 
 function currentTheme(): 'light' | 'dark' {
@@ -30,9 +57,9 @@ function currentTheme(): 'light' | 'dark' {
 }
 
 const SIZES = {
-  sm: { box: 'h-7 w-7 text-sm', word: 'h-6 max-w-[150px]', name: 'max-w-[200px] text-base' },
-  md: { box: 'h-8 w-8 text-base', word: 'h-7 max-w-[200px]', name: 'text-lg' },
-  lg: { box: 'h-11 w-11 text-xl', word: 'h-10 max-w-[260px]', name: 'text-2xl' },
+  sm: { box: 'h-7 w-7 text-sm', word: 'h-6 max-w-[150px]', stack: 'h-12 max-w-[120px]', name: 'max-w-[200px] text-base' },
+  md: { box: 'h-8 w-8 text-base', word: 'h-7 max-w-[200px]', stack: 'h-16 max-w-[160px]', name: 'text-lg' },
+  lg: { box: 'h-11 w-11 text-xl', word: 'h-10 max-w-[260px]', stack: 'h-24 max-w-[220px]', name: 'text-2xl' },
 } as const
 
 /** The install's logo lockup. `showName` adds the brand name beside an icon
@@ -42,6 +69,7 @@ export function BrandLogo({
   size = 'sm',
   showName = true,
   allowWordmark = true,
+  layout,
   branding: override,
   className,
 }: {
@@ -49,6 +77,8 @@ export function BrandLogo({
   size?: keyof typeof SIZES
   showName?: boolean
   allowWordmark?: boolean
+  /** Logo kit layout; default = horizontal (or mark when allowWordmark is false). */
+  layout?: LogoLayout
   /** Render a specific (e.g. draft) branding instead of the live one. */
   branding?: Branding
   className?: string
@@ -61,12 +91,15 @@ export function BrandLogo({
     // Neutral placeholder until /api/branding answers — never the default brand.
     return <span data-testid="brand-logo-pending" aria-hidden="true" className={cn('inline-block rounded-md bg-surface-3', sz.box, className)} />
   }
-  const mark = pickBrandMark(branding, theme ?? currentTheme(), { allowWordmark })
+  const mark = pickLogo(branding, layout ?? (allowWordmark ? 'horizontal' : 'mark'), theme ?? currentTheme())
   const name = branding.name || DEFAULT_BRAND_NAME
   return (
     <span data-testid="brand-logo" data-mark={mark.kind} className={cn('inline-flex min-w-0 items-center gap-2', className)}>
       {mark.kind === 'wordmark' && (
         <img src={mark.src} alt={name} className={cn('w-auto object-contain object-left', sz.word)} />
+      )}
+      {mark.kind === 'stacked' && (
+        <img src={mark.src} alt={name} className={cn('w-auto object-contain', sz.stack)} />
       )}
       {mark.kind === 'icon' && (
         <img src={mark.src} alt={showName ? '' : name} className={cn('shrink-0 rounded-md object-contain', sz.box)} />
@@ -80,7 +113,7 @@ export function BrandLogo({
           {mark.letter}
         </span>
       )}
-      {mark.kind !== 'wordmark' && showName && (
+      {mark.kind !== 'wordmark' && mark.kind !== 'stacked' && showName && (
         <span className={cn('truncate font-brand font-semibold leading-none tracking-tight text-fg-0', sz.name)}>{name}</span>
       )}
     </span>

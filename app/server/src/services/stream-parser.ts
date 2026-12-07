@@ -4,6 +4,7 @@ import type { SessionMessage } from '@operationkit/shared'
 import { TRANSCRIPT_DIR } from '../config.js'
 import { evictTimelineCache } from './thread-timeline.js'
 import { redactForStorage } from './secret-redaction.js'
+import { readTranscriptFromSync } from './jail-path-guard.js'
 
 // ── Helpers ──
 
@@ -373,6 +374,12 @@ export function evictOutputCache(sessionId: string) {
   evictTimelineCache(sessionId)
 }
 
+/** Last message that is not an informational server `note` (obj 902431). */
+export function lastNonNote(messages: SessionMessage[]): SessionMessage | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i].type !== 'note') return messages[i]
+  return undefined
+}
+
 /**
  * Parse new JSONL lines into messages and attach tool results to preceding
  * tool messages.  Mutates `messages` array in place.
@@ -398,6 +405,12 @@ function parseNewLines(lines: string[], messages: SessionMessage[], startToolIdx
       // style so they surface in SessionViewer without a new message type.
       if (parsed.type === 'warning' && parsed.text) {
         messages.push({ type: 'error', text: parsed.text, timestamp: parsed.timestamp || new Date().toISOString() })
+        continue
+      }
+      // obj 902431: informational notes for the worker (CI-cost push count).
+      // Their own message type, so nothing that reacts to errors sees them.
+      if (parsed.type === 'note' && parsed.text) {
+        messages.push({ type: 'note', text: parsed.text, timestamp: parsed.timestamp || new Date().toISOString() })
         continue
       }
     } catch {}
@@ -471,7 +484,8 @@ function parseNewLines(lines: string[], messages: SessionMessage[], startToolIdx
   // Safety: never leave a stuck cursor on a completed transcript. If the last
   // typed event was a `result`/`error` (session ended), clear any lingering
   // streaming flags. (Normal case: the final assistant event already cleared it.)
-  const tail = messages[messages.length - 1]
+  // A server note appended after the result (obj 902431) does not count.
+  const tail = lastNonNote(messages)
   if (tail && (tail.type === 'result' || tail.type === 'error')) {
     for (const m of messages) if (m.streaming) m.streaming = false
   }
@@ -540,10 +554,8 @@ function getSessionOutputUnredacted(sessionId: string, jsonlPathOverride?: strin
 
     // Read only new bytes from where we left off
     const startOffset = cached?.byteOffset || 0
-    const fd = fs.openSync(jsonlPath, 'r')
-    const buf = Buffer.alloc(fileSize - startOffset)
-    fs.readSync(fd, buf, 0, buf.length, startOffset)
-    fs.closeSync(fd)
+    // obj 902465: guarded read (a jailed transcript is a link the jail could re-point).
+    const buf = readTranscriptFromSync(jsonlPath, startOffset).buf.subarray(0, fileSize - startOffset)
 
     let newContent = buf.toString('utf-8')
 

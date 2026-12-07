@@ -1,19 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
+import { openHeaderMenu, pickHeaderMenuItem } from './botHeaderTestUtils'
 
-/* obj 900327 — the user-facing rename to "bot", and the regressions that keep it
-   from costing anything.
+/* obj 900327, flipped by obj 902547 — the user-facing name is "agent" (it was
+   "bot"), and the regressions that keep the rename from costing anything.
 
    Two things are asserted together on purpose, because the risk of a rename is
    exactly that one of them quietly moves:
 
-   1. TERMINOLOGY. Every string a person reads on this page says bot/conversation,
-      and says them with the right meaning: a BOT is the durable identity (one
+   1. TERMINOLOGY. Every string a person reads on this page says agent/conversation,
+      and says them with the right meaning: an AGENT is the durable identity (one
       agent file), a CONVERSATION is the message history with it. In particular
-      nothing on this page offers to create either, because it creates neither —
-      so no control may be called "New bot" (it would be a lie) and none may be
-      called "New conversation" either (there is one per bot, implicit).
+      nothing on this page offers to create either in place, because it creates
+      neither — the one "New agent" button opens the existing create flow, and no
+      control may be called "New conversation" (there is one per agent, implicit).
    2. NOTHING ELSE MOVED. Persisted history still renders, the /chat/:slug
       deeplink still resolves, and the /api/agent-chat/* routes are untouched. */
 
@@ -26,6 +27,11 @@ Element.prototype.scrollTo = function scrollTo() {}
 
 async function settle(n = 12) {
   for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0))
+}
+/** Poll for a condition, bounded: a click that navigates (setParams) can commit after a fixed tick count under CI load. */
+async function until(ok: () => boolean, max = 400) {
+  for (let i = 0; i < max && !ok(); i++) await new Promise(r => setTimeout(r, 0))
+  expect(ok(), 'rendered').toBe(true)
 }
 
 const BOT = {
@@ -81,6 +87,9 @@ const readable = () =>
     ...[...host.querySelectorAll('[placeholder]')].map(e => e.getAttribute('placeholder') ?? ''),
   ].join(' | ')
 
+/** Drop agent data (its name and description), which is not page chrome. */
+const stripData = (t: string) => t.replace(/Personal assistant \(demo\)/g, '').split(BOT.description).join('')
+
 beforeEach(() => {
   calls = []
   rosterFailure = "none"
@@ -107,88 +116,89 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('bots terminology (obj 900327)', () => {
-  it('titles the page and the list "Bots", not "Chat"/"Agents"', async () => {
+describe('agents terminology (obj 900327, 902547)', () => {
+  it('titles the page and the list "Agents", not "Chat"/"Bots"', async () => {
     await mount('/chat')
     await settle()
-    expect(host.querySelector('h1')?.textContent).toBe('Bots')
-    expect(host.querySelector('nav[aria-label="Bots"]')).not.toBeNull()
-    expect(host.querySelector('nav[aria-label="Agents"]')).toBeNull()
-    expect(host.textContent).toContain('One ongoing conversation with each bot.')
+    expect(host.querySelector('h1')?.textContent).toBe('Agents')
+    expect(host.querySelector('nav[aria-label="Agents"]')).not.toBeNull()
+    expect(host.querySelector('nav[aria-label="Bots"]')).toBeNull()
+    expect(host.textContent).toContain('One ongoing conversation with each agent.')
   })
 
-  it('calls a bot a bot everywhere a person can read, including accessible names', async () => {
+  it('calls an agent an agent everywhere a person can read, including accessible names', async () => {
     await mount('/chat/demo-assistant')
     await settle()
     const text = readable()
     expect(text).toContain('Conversation with Personal assistant (demo)')
-    expect(text).toContain('All bots')
-    // No stray product-level "agent" wording left on the surface. (The word may
-    // still appear inside a bot's own name/description, which is data, not chrome.)
-    expect(/\bagents?\b/i.test(text.replace(/Personal assistant \(demo\)/g, ''))).toBe(false)
+    expect(text).toContain('Back to all agents')
+    // No stray product-level "bot" wording left on the surface. (The word may
+    // still appear inside an agent's own name/description, which is data, not chrome.)
+    expect(/\bbots?\b/i.test(stripData(text))).toBe(false)
   })
 
-  it('offers NO control that creates a bot or a conversation in place', async () => {
+  it('offers NO control that creates an agent or a conversation in place', async () => {
     await mount('/chat/demo-assistant')
     await settle()
-    // obj 900866: the ONE exception is the sidebar's "New bot" button, and it
+    // obj 900866: the ONE exception is the sidebar's "New agent" button, and it
     // creates nothing here — it opens the existing create flow (proved in
     // BotSidebar.test.tsx). Every other control still must not claim to.
     const labels = buttons()
-      .filter(b => (b.textContent ?? '').trim() !== 'New bot')
+      .filter(b => (b.textContent ?? '').trim() !== 'New agent')
       .map(b => `${b.textContent ?? ''} ${b.getAttribute('aria-label') ?? ''}`)
     for (const l of labels) {
-      expect(l).not.toMatch(/new bot|add bot|create (a )?bot/i)
+      expect(l).not.toMatch(/new (bot|agent)|add (bot|agent)|create (an? )?(bot|agent)/i)
       expect(l).not.toMatch(/new (conversation|thread|chat)/i)
     }
-    expect(buttons().filter(b => (b.textContent ?? '').trim() === 'New bot')).toHaveLength(1)
+    expect(buttons().filter(b => (b.textContent ?? '').trim() === 'New agent')).toHaveLength(1)
   })
 
-  it('names the Clear control after the conversation and promises the bot survives', async () => {
+  it('names the Clear control after the conversation and promises the agent survives', async () => {
     await mount('/chat/demo-assistant')
     await settle()
-    const clear = byText('Clear conversation')
-    expect(clear).toBeDefined()
-    expect(clear!.getAttribute('aria-label')).toBe('Clear this conversation with Personal assistant (demo) (the bot is kept)')
-    clear!.click()
+    // obj 902441: Clear conversation is in the header's ⋯ menu.
+    expect(await openHeaderMenu(host)).toContain('Clear conversation')
+    await pickHeaderMenuItem(host, 'Clear conversation')
     await settle()
     const dialog = document.body.textContent ?? ''
     expect(dialog).toContain('Clear your conversation with Personal assistant (demo)?')
     expect(dialog).toContain('Personal assistant (demo) itself is not deleted')
-    expect(dialog).not.toMatch(/delete (the )?bot/i)
+    expect(dialog).not.toMatch(/delete (the )?(bot|agent)/i)
   })
 
-  it('says "No bot called …" for an unknown slug — not "no agent"', async () => {
+  it('says "No agent called …" for an unknown slug — not "no bot"', async () => {
     await mount('/chat/not-a-real-one')
     await settle()
-    expect(host.textContent).toContain('No bot called "not-a-real-one"')
-    expect(host.textContent).toContain('it does not create a new bot')
+    expect(host.textContent).toContain('No agent called "not-a-real-one"')
+    expect(host.textContent).toContain('it does not create a new agent')
   })
 
-  it('labels the loading skeleton "Loading bots"', async () => {
+  it('labels the loading skeleton "Loading agents"', async () => {
     rosterFailure = 'hang'
     await mount('/chat')
     await settle(2)
-    expect(host.querySelector('[aria-label="Loading bots"]')).not.toBeNull()
-    expect(host.querySelector('[aria-label="Loading agents"]')).toBeNull()
+    expect(host.querySelector('[aria-label="Loading agents"]')).not.toBeNull()
+    expect(host.querySelector('[aria-label="Loading bots"]')).toBeNull()
   })
 
-  it('an empty roster tells an admin what a bot actually is', async () => {
+  it('an empty roster tells an admin what an agent actually is', async () => {
     roster = { agents: [], demo: false, providers: { demo: true }, default_provider: null }
     await mount('/chat')
     await settle()
-    expect(host.textContent).toContain('No bots yet')
+    expect(host.textContent).toContain('No agents yet')
     expect(host.textContent).toContain('Tell it the outcome you want and it hands bigger jobs to the board')
     // obj 901763: the empty state never tells a new user to start by writing an agent file.
     expect(host.textContent).not.toMatch(/agent file|agents folder|skill/i)
-    expect(byText('Turn on the demo bot')).toBeDefined()
+    expect(byText('New agent')).toBeDefined()
+    expect(byText('Turn on the demo bot')).toBeUndefined()
+    expect(/\bbots?\b/i.test(readable())).toBe(false)
   })
 
-  it('shows a bot-worded error when the roster cannot be loaded', async () => {
+  it('shows an agent-worded error when the roster cannot be loaded', async () => {
     rosterFailure = 'offline'
     await mount('/chat')
     await settle()
-    expect(host.textContent).toContain('Could not load bots')
+    expect(host.textContent).toContain('Could not load agents')
   })
 })
 
@@ -229,7 +239,7 @@ describe('nothing else moved (obj 900327 regressions)', () => {
   it('clearing a conversation still DELETEs only the messages collection', async () => {
     await mount('/chat/demo-assistant')
     await settle()
-    byText('Clear conversation')!.click()
+    await pickHeaderMenuItem(host, 'Clear conversation')
     await settle()
     const confirmBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent === 'Clear conversation' && !host.contains(b))
     expect(confirmBtn).toBeDefined()
@@ -241,7 +251,7 @@ describe('nothing else moved (obj 900327 regressions)', () => {
   })
 })
 
-describe('bot settings on the bot page (obj 900671)', () => {
+describe('agent settings on the agent page (obj 900671)', () => {
   const withCatalog = () => {
     roster = {
       ...roster,
@@ -257,28 +267,31 @@ describe('bot settings on the bot page (obj 900671)', () => {
     }
   }
 
-  it('has a Settings button that opens the model and tool settings, with All tools and web tools', async () => {
+  it('Setup in the ⋯ menu opens the model and tool settings as its own panel with Back (obj 902315, 902441)', async () => {
     withCatalog()
     await mount('/chat/demo-assistant')
     await settle()
-    const btn = byText('Settings')
-    expect(btn).toBeDefined()
-    expect(btn!.getAttribute('aria-expanded')).toBe('false')
-    btn!.click()
-    await settle()
+    expect(await openHeaderMenu(host)).toContain('Setup')
+    await pickHeaderMenuItem(host, 'Setup')
+    await until(() => !!host.querySelector('[data-testid="bot-setup-panel"]'))
+    await until(() => !!host.querySelector('section[aria-label="Settings for Personal assistant (demo)"]')?.textContent?.includes('Read web pages'))
+    expect(host.querySelector('[data-testid="setup-panel-back"]')!.textContent).toContain('Back')
+    // Setup has the page: the chat (and its composer) steps aside, still mounted.
+    expect(host.querySelector('#agent-chat-input')!.closest('.invisible')).not.toBeNull()
     const panel = host.querySelector('section[aria-label="Settings for Personal assistant (demo)"]')
     expect(panel).not.toBeNull()
     expect(panel!.textContent).toContain('Default model')
     expect(panel!.textContent).toContain('All tools')
     expect(panel!.textContent).toContain('Web search')
     expect(panel!.textContent).toContain('Read web pages')
-    // Still no product-level "agent" wording once the panel is open.
-    expect(/\bagents?\b/i.test(readable().replace(/Personal assistant \(demo\)/g, ''))).toBe(false)
+    // Still no product-level "bot" wording once the panel is open.
+    expect(/\bbots?\b/i.test(stripData(readable()))).toBe(false)
   })
 
-  it('an older server without a tool catalog shows no Settings button', async () => {
+  it('an older server without a tool catalog shows no Setup item', async () => {
     await mount('/chat/demo-assistant')
     await settle()
     expect(byText('Settings')).toBeUndefined()
+    expect(await openHeaderMenu(host)).not.toContain('Setup')
   })
 })

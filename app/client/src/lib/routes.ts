@@ -25,8 +25,53 @@ export const agentsTabRoute = (tab: AgentsTab) => `${AGENTS_ROUTE}?tab=${tab}`
 
 /** Jobs, and the anchor of its host-cron section (was Settings → Platform). */
 export const JOBS_ROUTE = '/jobs'
+/**
+ * The old org-wide Loops list (obj 902222). Since obj 902316 it redirects to the
+ * Feed (FEED_ROUTE); a loop's own page stays at /loops/<id> (loopRoute).
+ */
+export const LOOPS_ROUTE = '/loops'
+/** The Feed (obj 902316, Calm redesign 8/9): every loop, decisions pinned on top. A top-level nav item. */
+export const FEED_ROUTE = '/feed'
+/**
+ * One loop open in the Feed, `/feed?loop=<id>` (obj 902414): below 1280px the
+ * Feed drills in, the loop takes the page and the browser's Back returns to the
+ * list where it was. A loop's own page stays at /loops/<id> (loopRoute).
+ */
+export const FEED_LOOP_PARAM = 'loop'
+export function feedLoopRoute(id: number): string {
+  return `${FEED_ROUTE}?${FEED_LOOP_PARAM}=${id}`
+}
 /** The Needs you decision stack (obj 901084). */
 export const NEEDS_YOU_ROUTE = '/needs-you'
+/**
+ * One decision open in Needs you, `/needs-you?decision=<id>` (obj 902375): the
+ * open decision is in the URL, so a link opens it and the browser's Back
+ * returns to the list.
+ */
+export const NEEDS_YOU_DECISION_PARAM = 'decision'
+export function needsYouDecisionRoute(id: number): string {
+  return `${NEEDS_YOU_ROUTE}?${NEEDS_YOU_DECISION_PARAM}=${id}`
+}
+/** The Calm shared components preview (obj 902310): every component in light, dark and Clay. */
+export const COMPONENTS_PREVIEW_ROUTE = '/preview/components'
+
+/**
+ * One loop's page, `/loops/<id>` (obj 902223, docs/design/LOOPS.md §9.3). The
+ * Feed at `/feed` (FEED_ROUTE) links here. Every link to a loop goes
+ * through this helper.
+ */
+/**
+ * True when `href` is exactly where the app already is, query and hash
+ * included. Tapping "Needs you" on `/needs-you?decision=12` (or "Feed" on
+ * `/feed?loop=42`) is NOT the same place: it goes back to the list.
+ */
+export function isCurrentHref(href: string, loc: { pathname: string; search: string; hash: string }): boolean {
+  return href === loc.pathname + loc.search + loc.hash
+}
+
+export function loopRoute(id: number): string {
+  return `/loops/${id}`
+}
 export const HOST_CRON_ANCHOR = 'host-cron'
 export const HOST_CRON_ROUTE = `${JOBS_ROUTE}#${HOST_CRON_ANCHOR}`
 /** Queue auto-start + Job time limit card on the Jobs page's Runs tab (obj 901490): /jobs#queue-auto-start. */
@@ -67,19 +112,21 @@ export const LEGACY_REDIRECTS: ReadonlyArray<{ from: string; to: string }> = [
   // Settings → Agents & Skills was a second copy of the registry (obj 900684).
   { from: '/settings/agents-skills', to: agentsTabRoute('registry') },
   { from: '/settings/platform', to: HOST_CRON_ROUTE },
+  // The org-wide Loops list became the Feed (obj 902316). Exact path only: /loops/<id> is a loop's page.
+  { from: LOOPS_ROUTE, to: FEED_ROUTE },
 ]
 
 /**
- * Unfinished surfaces removed in obj 900543: Notes (/loops), Feed, Strategies,
- * Development, Status and Contacts. Their pages are gone; old URLs (bookmarks,
+ * Unfinished surfaces removed in obj 900543: Feed, Strategies, Development,
+ * Status and Contacts (Notes at /loops was removed too; /loops was the
+ * Loops feed from obj 902222, and /feed is the new loops Feed since obj 902316,
+ * so neither is on this list). Their pages are gone; old URLs (bookmarks,
  * links in old messages) redirect to the board ('/') instead of 404-ing, so a
  * stale link always lands somewhere useful. `/*` entries cover sub-paths such as
  * /strategy/12 and /development/DEV-4. routes.redirects.test.tsx drives every
  * entry through a real router.
  */
 export const REMOVED_ROUTES: ReadonlyArray<string> = [
-  '/loops',
-  '/feed',
   '/strategies',
   '/strategy/*',
   '/development/*',

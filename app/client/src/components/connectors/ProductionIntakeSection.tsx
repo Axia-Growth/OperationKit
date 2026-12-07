@@ -8,7 +8,8 @@
  * deploys. Server: routes/production-intake.ts.
  */
 import { useCallback, useEffect, useState } from 'react'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { Alert, Badge, Button, Card, Checkbox, CopyButton, Field, Input, SectionHeader, Textarea, useConfirm } from '../ui'
 import { Select } from '../ui/Select'
 
@@ -33,11 +34,6 @@ interface IntakeResult {
 /** The one-line rule shown on this page; the full text is on every card it files. */
 export const HUMAN_MERGE_LINE =
   'A bot may open a fix pull request and the AI review runs on it. A person merges anything that ships to production. Nothing here merges or deploys.'
-
-function errText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return (err.body as { error?: string } | null)?.error || err.message || fallback
-  return err instanceof Error ? err.message : fallback
-}
 
 export function intakeOutcomeText(r: IntakeResult): string {
   const card = r.objective_id ? `card #${r.objective_id}` : 'no card'

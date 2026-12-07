@@ -23,25 +23,20 @@ import {
   type EmbeddingConfig, type EmbeddingProvider, type ProviderDeps,
 } from './providers.js'
 import { loadVecExtension, ensureSchema, indexStats } from './store.js'
-import { noteKbFileWritten } from '../kb-wiki/graph-sync.js'
+import { invalidateGraphSync, invalidateGraphSyncForPaths, noteKbFileWritten } from '../kb-wiki/graph-sync.js'
+import { invalidateVaultIndex } from '../vault-index.js'
 import { latestJob, markInterruptedJobs, needsBackfill, runBackfill, runningJob, WriteQueue, type IndexerDeps } from './indexer.js'
+import { readSetting } from '../../lib/settings.js'
 
 const RECONCILE_MS = 15 * 60 * 1000
 
-function readSetting(key: string): string | null {
-  try {
-    const row = getDb().prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value ?? null
-  } catch { return null }
-}
-
 export function embeddingConfig(): EmbeddingConfig {
   return resolveConfig({
-    provider: readSetting(SETTING_KEYS.provider),
-    model: readSetting(SETTING_KEYS.model),
-    baseUrl: readSetting(SETTING_KEYS.baseUrl),
-    apiKeySecret: readSetting(SETTING_KEYS.apiKeySecret),
-    dimensions: readSetting(SETTING_KEYS.dimensions),
+    provider: readSetting(getDb, SETTING_KEYS.provider),
+    model: readSetting(getDb, SETTING_KEYS.model),
+    baseUrl: readSetting(getDb, SETTING_KEYS.baseUrl),
+    apiKeySecret: readSetting(getDb, SETTING_KEYS.apiKeySecret),
+    dimensions: readSetting(getDb, SETTING_KEYS.dimensions),
   })
 }
 
@@ -130,6 +125,8 @@ export function noteKbWrite(...paths: Array<string | null | undefined>): void {
 export function noteKbChanged(...paths: Array<string | null | undefined>): void {
   const changed = paths.filter((p): p is string => typeof p === 'string' && p.length > 0)
   if (!changed.length) return
+  invalidateVaultIndex()
+  invalidateGraphSyncForPaths(changed)
   noteKbWrite(...changed)
   setImmediate(() => {
     for (const p of changed) {
@@ -192,6 +189,10 @@ export function startKbSemanticScheduler(): void {
   } catch { return }
   const tick = (trigger: string) => {
     try {
+      if (trigger === 'reconcile') {
+        invalidateVaultIndex()
+        invalidateGraphSync()
+      }
       const deps = indexerDeps()
       if (!deps) return
       if (trigger === 'boot' && !needsBackfill(deps.db, deps.provider.modelId)) trigger = 'reconcile'

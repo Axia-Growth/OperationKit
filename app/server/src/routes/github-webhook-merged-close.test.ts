@@ -24,17 +24,22 @@ process.env.PREVIEW_SPOOL_HOST_KICK = '0'
 delete process.env.ANTHROPIC_API_KEY
 
 // The done move runs the CI-green completion gate; GitHub is a fake that says green.
-vi.mock('../services/ci-green-gate-github.js', async importOriginal => {
+// The gate reads GitHub through the card's connection runner (obj 902308), and fails
+// CLOSED when it cannot, so the fake goes there.
+vi.mock('../services/card-github-exec.js', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>()
   return {
     ...actual,
-    defaultExec: async (_f: string, args: string[]) => {
-      if (args[0] === 'api') return '[]'
-      return JSON.stringify({
-        number: Number(args[2]), url: '', headRefOid: 'abc1234', baseRefName: 'main', state: 'MERGED',
-        statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }],
-      })
-    },
+    cardGithubExec: () => ({
+      source: 'server_gh_login',
+      exec: async (_f: string, args: string[]) => {
+        if (args[0] === 'api') return '[]'
+        return JSON.stringify({
+          number: Number(args[2]), url: '', headRefOid: 'abc1234', baseRefName: 'main', state: 'MERGED',
+          statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+        })
+      },
+    }),
   }
 })
 vi.mock('../services/worktree-reaper.js', async importOriginal => {
@@ -73,6 +78,8 @@ afterAll(async () => {
 
 beforeEach(() => {
   getDb().exec('DELETE FROM objective_prs')
+  getDb().exec('DELETE FROM objective_reviews')
+  getDb().exec('DELETE FROM activity_log')
   getDb().exec('DELETE FROM objectives')
   getDb().exec("DELETE FROM settings WHERE key = 'grant_merge_reserved_prs'")
   resetDeliveryDedupe()
@@ -111,12 +118,12 @@ function closedPayload(number: number, merged: boolean, repo = REPO) {
   }
 }
 
-function card(spec: { status?: string; pr: number; repo?: string; strategy?: boolean }): number {
+function card(spec: { status?: string; pr: number; repo?: string; strategy?: boolean; verdict?: string | null }): number {
   const repo = spec.repo ?? REPO
   return Number(getDb().prepare(
-    `INSERT INTO objectives (title, agent_context, workspace, created_by, status, type, pr_url, pr_number, is_strategy)
-     VALUES (?, 'general', 'growth', 1, ?, 'task', ?, ?, ?)`,
-  ).run(`card for ${repo}#${spec.pr}`, spec.status ?? 'review', `https://github.com/${repo}/pull/${spec.pr}`, spec.pr, spec.strategy ? 1 : 0).lastInsertRowid)
+    `INSERT INTO objectives (title, agent_context, workspace, created_by, status, type, pr_url, pr_number, is_strategy, ai_review_verdict)
+     VALUES (?, 'general', 'growth', 1, ?, 'task', ?, ?, ?, ?)`,
+  ).run(`card for ${repo}#${spec.pr}`, spec.status ?? 'review', `https://github.com/${repo}/pull/${spec.pr}`, spec.pr, spec.strategy ? 1 : 0, spec.verdict ?? null).lastInsertRowid)
 }
 
 const statusOf = (id: number) => (getDb().prepare('SELECT status FROM objectives WHERE id = ?').get(id) as { status: string }).status
@@ -180,5 +187,64 @@ describe('merged-PR webhook closes the card (obj 901454)', () => {
     const id = card({ pr: 852, status: 'done' })
     const r = await closeCardsForMergedPr({ repo: REPO, prNumber: 852 })
     expect(r).toEqual([{ objectiveId: id, outcome: 'skipped', reason: 'card is done' }])
+  })
+})
+
+describe('a PR merged over a failed AI review is flagged, not closed (obj 901975)', () => {
+  const alerts: Array<{ severity?: string; title: string; dedup_key?: string }> = []
+  const alert = (a: { severity?: string; title: string; dedup_key?: string }) => { alerts.push(a); return null }
+  beforeEach(() => { alerts.length = 0 })
+
+  const failLine = (id: number) => getDb().prepare(
+    "SELECT * FROM activity_log WHERE objective_id = ? AND metadata LIKE '%failed_review_merged%'",
+  ).get(id) as { event_type: string; title: string } | undefined
+
+  it('a review card with verdict fail stays in review, gets a high alert and a card line', async () => {
+    const id = card({ pr: 860, verdict: 'fail' })
+    const r = await closeCardsForMergedPr({ repo: REPO, prNumber: 860 }, { alert })
+    expect(r).toEqual([{ objectiveId: id, outcome: 'held', reason: 'latest AI review is fail' }])
+    expect(statusOf(id)).toBe('review')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toMatchObject({ severity: 'high', dedup_key: `failed-review-merged:${id}:${REPO}#860` })
+    expect(alerts[0].title).toContain('failed AI review')
+    expect(failLine(id)).toMatchObject({ event_type: 'error' })
+  })
+
+  it('a card already closed with a fail verdict is still flagged (the gap is made visible)', async () => {
+    const id = card({ pr: 861, status: 'done', verdict: 'fail' })
+    const r = await closeCardsForMergedPr({ repo: REPO, prNumber: 861 }, { alert })
+    expect(r[0]).toMatchObject({ objectiveId: id, outcome: 'held' })
+    expect(alerts).toHaveLength(1)
+  })
+
+  it('a cleared verdict falls back to the latest review row (back at work after a fail)', async () => {
+    const id = card({ pr: 862, status: 'working', verdict: null })
+    const ins = getDb().prepare(
+      `INSERT INTO objective_reviews (objective_id, iteration, reviewer_session_id, mode, verdict, criteria_results)
+       VALUES (?, ?, 'rev', 'api', ?, '[]')`,
+    )
+    ins.run(id, 1, 'pass')
+    ins.run(id, 2, 'fail')
+    const r = await closeCardsForMergedPr({ repo: REPO, prNumber: 862 }, { alert })
+    expect(r[0]).toMatchObject({ objectiveId: id, outcome: 'held' })
+    expect(statusOf(id)).toBe('working')
+    expect(alerts).toHaveLength(1)
+  })
+
+  it('a pass, blocked or unreviewed card raises no alert (unchanged close)', async () => {
+    const passed = card({ pr: 863, verdict: 'pass' })
+    expect((await closeCardsForMergedPr({ repo: REPO, prNumber: 863 }, { alert }))[0]).toMatchObject({ objectiveId: passed, outcome: 'closed' })
+    const blocked = card({ pr: 864, verdict: 'blocked' })
+    expect((await closeCardsForMergedPr({ repo: REPO, prNumber: 864 }, { alert }))[0]).toMatchObject({ objectiveId: blocked, outcome: 'closed' })
+    expect(alerts).toHaveLength(0)
+    expect(failLine(passed)).toBeUndefined()
+  })
+
+  it('end to end: the merged delivery leaves a failed-review card in review', async () => {
+    const id = card({ pr: 865, verdict: 'fail' })
+    expect(await deliver(closedPayload(865, true))).toBe(200)
+    for (let i = 0; i < 100 && !failLine(id); i++) await new Promise(r => setTimeout(r, 20))
+    expect(failLine(id)).toBeDefined()
+    expect(statusOf(id)).toBe('review')
   })
 })

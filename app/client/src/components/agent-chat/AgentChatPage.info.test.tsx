@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
 import { howToBlocks, reachLines } from './AgentInfoPanel'
 import type { ChatAgentInfo } from './types'
+import { openHeaderMenu, pickHeaderMenuItem } from './botHeaderTestUtils'
 
 /* obj 900672 — the "i" panel on a bot's conversation, and the ?prompt= deep link
    the Agents page uses to hand a request to the Operation Kit Dev bot.
@@ -87,7 +88,11 @@ async function mount(path: string, strict = false) {
   await settle()
 }
 
-const infoButton = () => host.querySelector<HTMLButtonElement>('button[aria-controls="agent-info-panel"]')!
+// obj 902441: "How to use" is an item of the header's ⋯ menu (no loose "i" button).
+const openInfo = async () => {
+  await pickHeaderMenuItem(host, /^How to use /)
+  await settle(4)
+}
 const panel = () => host.querySelector<HTMLElement>('#agent-info-panel')
 const box = () => host.querySelector<HTMLTextAreaElement>('#agent-chat-input')!
 const sends = () => calls.filter(c => c.method === 'POST' && c.url.endsWith('/messages'))
@@ -124,22 +129,22 @@ afterEach(() => {
 })
 
 describe('bot info panel (obj 900672)', () => {
-  it('is closed until the "i" button opens it, with the ARIA wiring a screen reader needs', async () => {
+  it('is closed until the ⋯ menu opens it; the same item then hides it (obj 902441)', async () => {
     await mount('/chat/operation-kit-dev')
     expect(panel()).toBeNull()
-    const btn = infoButton()
-    expect(btn.getAttribute('aria-expanded')).toBe('false')
-    expect(btn.getAttribute('aria-label')).toMatch(/How to use Operation Kit Dev/)
-    btn.click()
+    expect(await openHeaderMenu(host)).toContain('How to use Operation Kit Dev')
+    await pickHeaderMenuItem(host, 'How to use Operation Kit Dev')
     await settle(4)
-    expect(btn.getAttribute('aria-expanded')).toBe('true')
     expect(panel()?.getAttribute('aria-label')).toBe('About Operation Kit Dev')
+    expect(await openHeaderMenu(host)).toContain('Hide how to use Operation Kit Dev')
+    await pickHeaderMenuItem(host, 'Hide how to use Operation Kit Dev')
+    await settle(4)
+    expect(panel()).toBeNull()
   })
 
   it("shows the bot's own how-to text (paragraphs + bullets) and example prompts", async () => {
     await mount('/chat/operation-kit-dev')
-    infoButton().click()
-    await settle(4)
+    await openInfo()
     const p = panel()!
     expect(p.textContent).toContain('Tell me what you want to set up.')
     expect([...p.querySelectorAll('li')].map(li => li.textContent)).toEqual(expect.arrayContaining(['Integrations', 'Email', 'Branding']))
@@ -153,8 +158,7 @@ describe('bot info panel (obj 900672)', () => {
 
   it('an example prompt goes into the message box and nothing is sent', async () => {
     await mount('/chat/operation-kit-dev')
-    infoButton().click()
-    await settle(4)
+    await openInfo()
     const pick = [...panel()!.querySelectorAll<HTMLButtonElement>('ul[aria-label="Example prompts"] button')][1]
     pick.click()
     await settle(4)
@@ -175,14 +179,13 @@ describe('bot info panel (obj 900672)', () => {
 
   it('a bot file without the new fields still gets a useful, generic panel', async () => {
     await mount('/chat/librarian')
-    infoButton().click()
-    await settle(4)
+    await openInfo()
     const p = panel()!
-    expect(p.textContent).toContain('Write to this bot the way you would message a colleague')
+    expect(p.textContent).toContain('Write to this agent the way you would message a colleague')
     expect(p.textContent).toContain('Settings → Secrets')
     expect(p.textContent).toContain('Reads your Context folders: team')
-    // Same "bot" terminology rule as obj 900327: no product-level "agent" wording in the chrome.
-    expect(/\bagents?\b/i.test(p.textContent ?? '')).toBe(false)
+    // Same "agent" terminology rule as obj 900327 (flipped in obj 902547): no product-level "bot" wording in the chrome.
+    expect(/\bbots?\b/i.test(p.textContent ?? '')).toBe(false)
   })
 })
 
@@ -191,8 +194,8 @@ describe('read-only instructions + generated About (obj 900747)', () => {
 
   it("shows the bot's system prompt as plain, read-only text and offers no way to edit it", async () => {
     await mount('/chat/researcher')
-    infoButton().click()
-    await settle(8)
+    await openInfo()
+    await settle(4)
     const p = panel()!
     const pre = instructions()!
     expect(pre.tagName).toBe('PRE')
@@ -201,7 +204,7 @@ describe('read-only instructions + generated About (obj 900747)', () => {
     expect(pre.textContent).toBe(PROMPT)
     expect(pre.querySelector('b')).toBeNull()
     expect(p.textContent).toContain('Read-only')
-    expect(p.textContent).toContain('An admin changes them by editing the bot’s file.')
+    expect(p.textContent).toContain('An admin changes them by editing the agent’s file.')
     // Nothing in the panel can change the prompt.
     expect(p.querySelector('textarea, input, [contenteditable="true"]')).toBeNull()
     expect([...p.querySelectorAll('button')].map(b => b.textContent)).not.toEqual(expect.arrayContaining([expect.stringMatching(/edit|save/i)]))
@@ -211,8 +214,8 @@ describe('read-only instructions + generated About (obj 900747)', () => {
 
   it('keeps How to use, example prompts and reach alongside the instructions', async () => {
     await mount('/chat/operation-kit-dev')
-    infoButton().click()
-    await settle(8)
+    await openInfo()
+    await settle(4)
     const p = panel()!
     const headings = [...p.querySelectorAll('h4')].map(h => h.textContent)
     expect(headings).toEqual(['How to use', 'Example prompts', 'What it can reach', 'Instructions'])
@@ -227,12 +230,12 @@ describe('read-only instructions + generated About (obj 900747)', () => {
     // The empty conversation already offers the generated prompts and summary.
     expect(host.textContent).toContain('What do my notes in market say about this week?')
     expect(host.textContent).toContain('A research assistant for the sales team.')
-    infoButton().click()
-    await settle(8)
+    await openInfo()
+    await settle(4)
     let p = panel()!
     expect(p.textContent).toContain('A research assistant for the sales team.')
     expect(p.textContent).toContain('Ask about anything in your notes in market')
-    expect(p.textContent).not.toContain('Write to this bot the way you would message a colleague')
+    expect(p.textContent).not.toContain('Write to this agent the way you would message a colleague')
     expect(p.querySelector('[data-testid="about-generated-note"]')!.textContent).toMatch(/being written now/)
     expect(p.textContent).toContain('Searches the public web')
     // The panel re-reads while the model-written About is pending.
@@ -243,7 +246,7 @@ describe('read-only instructions + generated About (obj 900747)', () => {
     expect(p.textContent).toContain('Finds facts about prospects before sales calls.')
     const prompts = [...p.querySelectorAll('ul[aria-label="Example prompts"] button')].map(b => b.textContent)
     expect(prompts).toEqual(['Brief me on Acme before my 3pm call'])
-    expect(p.querySelector('[data-testid="about-generated-note"]')!.textContent).toMatch(/rewritten whenever the bot changes/)
+    expect(p.querySelector('[data-testid="about-generated-note"]')!.textContent).toMatch(/rewritten whenever the agent changes/)
   }, 10_000)
 })
 

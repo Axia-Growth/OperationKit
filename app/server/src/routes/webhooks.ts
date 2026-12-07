@@ -1,39 +1,36 @@
 import { Router, type Request, type Response } from 'express'
 import express from 'express'
-import crypto from 'crypto'
 import { getDb } from '../db/index.js'
+import { safeEqual } from '../lib/crypto-util.js'
 
 const router: Router = Router()
 
-function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a, 'utf8')
-  const bb = Buffer.from(b, 'utf8')
-  if (ab.length !== bb.length) return false
-  return crypto.timingSafeEqual(ab, bb)
-}
-
 /**
- * Optional shared-secret gate. UptimeRobot cannot HMAC; the practical control
- * is a query token on the webhook URL (`?token=`). When
- * UPTIMEROBOT_WEBHOOK_TOKEN is unset the route stays open (legacy) so a
- * deploy does not drop monitors. When set, missing/wrong token → 401.
+ * Shared-secret gate. UptimeRobot cannot HMAC; the practical control is a query
+ * token on the webhook URL (`?token=`) or an `X-Webhook-Token` header.
+ * FAILS CLOSED (audit F4, obj 902468): with UPTIMEROBOT_WEBHOOK_TOKEN unset a
+ * production process refuses every delivery with 503; only a dev/test process
+ * (NODE_ENV development / test) still accepts them unsigned. When set, a
+ * missing/wrong token → 401.
  */
-function webhookTokenOk(req: Request): boolean {
-  const expected = process.env.UPTIMEROBOT_WEBHOOK_TOKEN
-  if (!expected) return true
+export function webhookTokenCheck(req: Request, env: NodeJS.ProcessEnv = process.env): 'ok' | 'unauthorized' | 'not_configured' {
+  const expected = env.UPTIMEROBOT_WEBHOOK_TOKEN
+  if (!expected) {
+    return env.NODE_ENV === 'development' || env.NODE_ENV === 'test' ? 'ok' : 'not_configured'
+  }
   const q = req.query.token
   const fromQuery = typeof q === 'string' ? q : ''
   const fromHeader = typeof req.headers['x-webhook-token'] === 'string'
     ? req.headers['x-webhook-token']
     : ''
   const provided = fromQuery || fromHeader
-  if (!provided) return false
-  return safeEqual(provided, expected)
+  if (!provided) return 'unauthorized'
+  return safeEqual(provided, expected) ? 'ok' : 'unauthorized'
 }
 
 // Mounted without cookie auth. Cap the body size — real UR payloads are < 1KB.
 // Accept form-urlencoded (UR's default) and JSON. Optional shared-secret gate
-// above (UPTIMEROBOT_WEBHOOK_TOKEN).
+// above (UPTIMEROBOT_WEBHOOK_TOKEN, required in production).
 const SIZE_LIMIT = '64kb'
 const jsonParser = express.json({ limit: SIZE_LIMIT })
 const formParser = express.urlencoded({ extended: false, limit: SIZE_LIMIT })
@@ -73,7 +70,13 @@ function eventAtFromPayload(payload: Record<string, unknown>): string {
 // Always responds 200 quickly; UR retries are limited and we'd rather log a bad
 // payload than reject a transient event.
 router.post('/uptimerobot', formParser, jsonParser, (req: Request, res: Response) => {
-  if (!webhookTokenOk(req)) {
+  const gate = webhookTokenCheck(req)
+  if (gate === 'not_configured') {
+    console.error('[webhooks/uptimerobot] REJECTED delivery: UPTIMEROBOT_WEBHOOK_TOKEN is not configured')
+    res.status(503).json({ ok: false, error: 'webhook token not configured' })
+    return
+  }
+  if (gate === 'unauthorized') {
     res.status(401).json({ ok: false, error: 'unauthorized' })
     return
   }

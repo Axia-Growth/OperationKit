@@ -17,9 +17,9 @@
  *
  * Mirrors the constant-time-compare shape of middleware/internal-secret.ts.
  */
-import crypto from 'crypto'
 import fs from 'fs'
 import type { Request } from 'express'
+import { safeEqual } from '../lib/crypto-util.js'
 
 /** Default file-secret location (mounted data volume). */
 const DEFAULT_TOKEN_FILE = '/app/data/objectives-api-token'
@@ -47,12 +47,31 @@ export function getObjectivesApiToken(): string | null {
   }
 }
 
-/** Constant-time string compare; false (not throw) on length mismatch. */
-function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a, 'utf8')
-  const bb = Buffer.from(b, 'utf8')
-  if (ab.length !== bb.length) return false
-  return crypto.timingSafeEqual(ab, bb)
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/
+const WHITESPACE = /\s/
+
+/**
+ * Linear-time equivalent of `/^Bearer\s+(.+)$/i.exec(header)?.[1] ?? null`
+ * (`/^Bearer\s+(.+)$/` with `caseSensitive: true`). The regex form backtracks
+ * polynomially on a long run of whitespace with no token after it (CodeQL
+ * js/polynomial-redos), so the header is scanned once instead. Returns exactly
+ * what the regex's capture group held, untrimmed, or null for no match.
+ */
+export function parseBearerToken(header: string, opts: { caseSensitive?: boolean } = {}): string | null {
+  const scheme = header.slice(0, 6)
+  if (opts.caseSensitive ? scheme !== 'Bearer' : scheme.toLowerCase() !== 'bearer') return null
+  const rest = header.slice(6)
+  let ws = 0
+  while (ws < rest.length && WHITESPACE.test(rest[ws])) ws++
+  if (ws === 0) return null // `\s+` needs at least one whitespace character
+  if (ws < rest.length) {
+    // `\s+` takes every leading space; `.+` cannot cross a line terminator.
+    const token = rest.slice(ws)
+    return LINE_TERMINATOR.test(token) ? null : token
+  }
+  // Only whitespace after the scheme: `\s+` gives its last character back to `.+`.
+  if (ws < 2 || LINE_TERMINATOR.test(rest[ws - 1])) return null
+  return rest[ws - 1]
 }
 
 /**
@@ -65,9 +84,27 @@ export function hasValidObjectivesToken(req: Request): boolean {
   const expected = getObjectivesApiToken()
   if (!expected) return false
   const header = req.header('authorization') || ''
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim())
-  if (!match) return false
-  const provided = match[1].trim()
+  const token = parseBearerToken(header.trim())
+  if (token === null) return false
+  const provided = token.trim()
   if (!provided) return false
   return safeEqual(provided, expected)
+}
+
+/**
+ * True when this request is the ONE call the objectives token authorizes:
+ * `POST /api/internal/objectives` (obj 902467, audit F3). The token used to be
+ * accepted as a general internal credential, which made a create-only token a
+ * board-wide READ principal on every `/api/internal/*` route. Express routes
+ * case-insensitively and ignores a trailing slash, so this does too.
+ */
+export function isObjectivesCreateRequest(req: Request): boolean {
+  if (req.method.toUpperCase() !== 'POST') return false
+  const full = `${req.baseUrl || ''}${req.path || ''}`.toLowerCase().replace(/\/+$/, '')
+  return full === '/api/internal/objectives'
+}
+
+/** A valid objectives token on the one route it is for — and nowhere else. */
+export function hasObjectivesCreateToken(req: Request): boolean {
+  return isObjectivesCreateRequest(req) && hasValidObjectivesToken(req)
 }

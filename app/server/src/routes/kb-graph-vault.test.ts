@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -6,6 +6,8 @@ import http from 'http'
 import express from 'express'
 import cookieParser from 'cookie-parser'
 import jwt from 'jsonwebtoken'
+
+vi.mock('node-pty', () => ({ spawn: () => { throw new Error('node-pty is not available in this test') } }))
 
 // Whole-vault graph over real HTTP + SQLite (obj 900815): the Graph route sees
 // every folder, a plain write through /api/docs/file (the editor, MCP
@@ -24,7 +26,8 @@ const { PACK_ID } = await import('../services/doc-ingest/service.js')
 const { settingKey } = await import('../services/starter-packs.js')
 const { stopWikiLintScheduler } = await import('../services/kb-wiki/scheduler.js')
 const { clearGraphCache } = await import('../services/kb-wiki/graph.js')
-const { noteKbFileWritten } = await import('../services/kb-wiki/graph-sync.js')
+const { isWorkspaceGraphFresh, noteKbFileWritten, syncWorkspaceGraph } = await import('../services/kb-wiki/graph-sync.js')
+const { noteKbChanged } = await import('../services/kb-semantic/service.js')
 const { createAgentKey } = await import('../lib/agent-keys.js')
 const { agentKeyGuard } = await import('../middleware/agent-key-guard.js')
 const { default: kbWikiRouter } = await import('./kb-wiki.js')
@@ -164,5 +167,27 @@ describe('whole-vault graph routes', () => {
     expect(edgeRows('beta')).toContainEqual({ from_rel: 'notes/second.md', to_rel: 'notes/beta-plan.md', kind: 'mentions' })
     expect(edgeRows('acme').some(e => e.from_rel.includes('second'))).toBe(false)
     expect(noteKbFileWritten(path.join(TMP, 'elsewhere.md'))).toBeNull()
+  })
+
+  it('syncWorkspaceGraph skips vault rescans on repeated reads and invalidates via noteKbChanged', async () => {
+    // First sync warms the freshness cache; a second sync must not touch the filesystem.
+    syncWorkspaceGraph('acme')
+    expect(isWorkspaceGraphFresh('acme')).toBe(true)
+
+    const readdirSpy = vi.spyOn(fs, 'readdirSync')
+    try {
+      const r = await get<GraphBody>('/api/kb-wiki/graph?workspace=acme')
+      expect(r.status).toBe(200)
+      expect(readdirSpy).not.toHaveBeenCalled()
+    } finally {
+      readdirSpy.mockRestore()
+    }
+
+    // Calling noteKbChanged marks the workspace stale immediately (synchronously, before setImmediate).
+    const noteAbs = path.join(KB, 'runbooks/reindex.md')
+    noteKbChanged(noteAbs)
+    expect(isWorkspaceGraphFresh('acme')).toBe(false)
+    await new Promise(res => setImmediate(res))
+    expect(isWorkspaceGraphFresh('acme')).toBe(true)
   })
 })

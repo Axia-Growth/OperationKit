@@ -160,7 +160,7 @@ function defaultHomeFor(uid: number): string {
   return os.tmpdir()
 }
 
-function errText(err: unknown): string {
+function execErrorText(err: unknown): string {
   const e = err as { message?: string; stderr?: Buffer | string }
   const stderr = typeof e.stderr === 'string' ? e.stderr : e.stderr?.toString() ?? ''
   const msg = e.message ?? String(err)
@@ -241,7 +241,7 @@ export function inspectProject(o: ProvisionOpts, deps: ProvisionDeps = {}): Proj
     try {
       top = g.run(['rev-parse', '--show-toplevel'])
     } catch (err) {
-      const t = errText(err)
+      const t = execErrorText(err)
       if (DUBIOUS_RE.test(t)) {
         add('ownership', `git refused ${repoPath} as dubious ownership (owner uid ${ownerUid}, running as uid ${runnerUid}); run as the folder owner or with a per-command safe.directory for this exact path`)
       } else {
@@ -347,7 +347,7 @@ function atomicClone(o: ProvisionOpts, repoPath: string, branch: string, deps: P
   } catch (err) {
     fs.rmSync(tmp, { recursive: true, force: true })
     if (err instanceof ProvisionError) throw err
-    const t = redactSecret(errText(err), cred.token)
+    const t = redactSecret(execErrorText(err), cred.token)
     if (NO_ACCESS_RE.test(t)) {
       throw new ProvisionError('no-access',
         `cannot read ${o.github} with the install's GitHub credential (source: ${cred.source}). ` +

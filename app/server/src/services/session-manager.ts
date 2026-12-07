@@ -108,14 +108,9 @@ export function prepareTranscriptDir(dir: string, run: (file: string, args: stri
 
 export function ensureUser() {
   if (userSetup) return
-  // The server process runs git as root, but the project repos under
-  // /home/operator/projects are owned by operator. Without this, every `git -C
-  // <projectDir>` that ensureWorktree runs as root is rejected with
-  // "fatal: detected dubious ownership", ensureWorktree throws, and worktree
-  // isolation FAILS OPEN (the session spawns in the live checkout — the exact
-  // hazard obj-1059 closes). Set globally + best-effort so it is in place
-  // before any spawn, independent of the rest of user setup succeeding.
-  try { execSync(`git config --global --add safe.directory '*'`, { timeout: 5000 }) } catch {}
+  // obj 902465: no global `safe.directory '*'` any more. ensureWorktree trusts
+  // each project checkout by its exact path (ensureProjectSafeDirectory), and
+  // control-plane git inside a card worktree goes through session-git.
   try {
     execSync('id ccuser 2>/dev/null || useradd -m -s /bin/bash ccuser', { timeout: 5000 })
     // Give ccuser access to project dirs and transcripts

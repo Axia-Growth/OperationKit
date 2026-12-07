@@ -96,7 +96,7 @@ describe('HighAgencySection', () => {
     expect(requests[0]).toMatchObject({ method: 'GET', url: '/api/agent-chat/agents/acme-cto/high-agency' })
     expect(host.textContent).toContain('High Agency')
     expect(host.textContent).toContain('Off')
-    expect(host.textContent).toContain('This bot never wakes on its own.')
+    expect(host.textContent).toContain('This agent never wakes on its own.')
     expect(sw().getAttribute('aria-checked')).toBe('false')
     const s = slider()
     expect(s.type).toBe('range')
@@ -152,6 +152,9 @@ describe('HighAgencySection', () => {
     expect(host.textContent).toContain('At most 1 new project card per wake')
     expect(host.textContent).toContain('claude-opus-5-5')
     expect(host.textContent).toContain('those go to your decision queue')
+    expect(host.textContent).toContain('standing merge or Full Auto')
+    expect(host.textContent).toContain("merge its own passed PRs")
+    expect(host.textContent).not.toContain('never sends email, merges, deploys')
   })
 
   it('Save stays disabled until something changes', async () => {
@@ -177,7 +180,8 @@ describe('HighAgencySection', () => {
     current = { ...PAUSED }
     await render(true)
     expect(host.textContent).toContain('On · paused')
-    expect(host.textContent).toContain('paused on the Jobs page (5 consecutive failures)')
+    expect(host.textContent).toContain('paused on the Workflows page (5 consecutive failures)')
+    expect(host.textContent).not.toContain('paused on the Jobs page')
     expect(host.textContent).not.toContain('Save here to resume')
     expect(button('Save High Agency')!.disabled).toBe(true) // nothing changed, nothing to save
     await click(button('Resume wakes')!)
@@ -199,7 +203,8 @@ describe('HighAgencySection', () => {
   it('a non-admin sees the paused notice without a Resume button', async () => {
     current = { ...PAUSED }
     await render(false)
-    expect(host.textContent).toContain('paused on the Jobs page')
+    expect(host.textContent).toContain('paused on the Workflows page')
+    expect(host.textContent).not.toContain('paused on the Jobs page')
     expect(button('Resume wakes')).toBeUndefined()
   })
 

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
+import { openHeaderMenu, pickHeaderMenuItem } from './botHeaderTestUtils'
 
 /* obj 900859 — bot-to-bot threads, on the screen.
 
@@ -23,6 +24,13 @@ Element.prototype.scrollTo = function scrollTo() {}
 
 async function settle(n = 12) {
   for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0))
+}
+
+/** Wait for a rendered outcome instead of a fixed tick count: under CI load a
+   navigation (setParams) can commit after a fixed settle() has run out. */
+async function until(ok: () => boolean, max = 400) {
+  for (let i = 0; i < max && !ok(); i++) await new Promise(r => setTimeout(r, 0))
+  expect(ok(), 'rendered').toBe(true)
 }
 
 const bot = (slug: string, name: string) => ({
@@ -70,7 +78,6 @@ function mount(path = '/chat/alpha') {
 }
 
 const buttons = () => [...host.querySelectorAll('button')]
-const byText = (t: string) => buttons().find(b => (b.textContent ?? '').trim() === t)
 const panel = () => host.querySelector('#bot-messages-panel')
 
 beforeEach(() => {
@@ -106,15 +113,14 @@ afterEach(() => {
 })
 
 describe('Bot messages panel', () => {
-  it('is closed until the header button opens it, then lists this bot’s threads', async () => {
+  it('is closed until the ⋯ menu item opens it, then lists this bot’s threads', async () => {
     await mount()
     await settle()
     expect(panel()).toBeNull()
-    const open = byText('Bot messages')!
-    expect(open.getAttribute('aria-expanded')).toBe('false')
-    open.click()
-    await settle()
-    expect(open.getAttribute('aria-expanded')).toBe('true')
+    await pickHeaderMenuItem(host, 'Agent messages')
+    await until(() => (panel()?.textContent ?? '').includes('To Beta'))
+    // obj 902441: the same item now reads "Hide agent messages".
+    expect(await openHeaderMenu(host)).toContain('Hide agent messages')
     expect(calls.some(c => c.url === '/api/agent-chat/bot-conversations?bot=alpha')).toBe(true)
     expect(panel()?.textContent).toContain('To Beta')
     expect(panel()?.textContent).toContain('Deploys go out on Tuesdays.')
@@ -124,20 +130,20 @@ describe('Bot messages panel', () => {
   it('opens one thread with the message, the tools the other bot used, its reply and the delivery status', async () => {
     await mount()
     await settle()
-    byText('Bot messages')!.click()
-    await settle()
+    await pickHeaderMenuItem(host, 'Agent messages')
+    await until(() => (panel()?.textContent ?? '').includes('To Beta'))
     ;[...panel()!.querySelectorAll('button')].find(b => (b.textContent ?? '').includes('To Beta'))!.click()
-    await settle()
+    await until(() => /Alpha\s*and\s*Beta/.test(panel()?.textContent ?? '') && (panel()?.textContent ?? '').includes('Deploys go out on Tuesdays.'))
     const text = panel()!.textContent ?? ''
     expect(text).toMatch(/Alpha\s*and\s*Beta/)
-    expect(text).toContain('Bot conversation #41 · ops · Deploy days')
+    expect(text).toContain('Agent conversation #41 · ops · Deploy days')
     expect(text).toContain('What day do deploys go out?')
     expect(text).toContain('Answered')
     expect(text).toContain('for operator')
     expect(panel()!.querySelector('[data-testid="bot-thread-tool"]')?.textContent).toContain('Beta used search')
     expect(text).toContain('Deploys go out on Tuesdays.')
     // Back to the list.
-    buttons().find(b => b.getAttribute('aria-label') === 'Back to all bot messages')!.click()
+    buttons().find(b => b.getAttribute('aria-label') === 'Back to all agent messages')!.click()
     await settle()
     expect(panel()?.textContent).toContain('To Beta')
     // Read-only: the panel never writes.
@@ -147,14 +153,14 @@ describe('Bot messages panel', () => {
   it('chat rows link to their thread, and a relayed reply says where it came from', async () => {
     await mount()
     await settle()
-    const links = buttons().filter(b => (b.textContent ?? '').trim() === 'Open bot thread #41')
+    const links = buttons().filter(b => (b.textContent ?? '').trim() === 'Open agent thread #41')
     // The message_bot tool line AND the relayed reply each link to the thread.
     expect(links).toHaveLength(2)
     const answeredBy = [...host.querySelectorAll('[data-testid="answered-by"]')].map(n => n.textContent ?? '')
-    expect(answeredBy.some(t => t.includes('From a bot thread'))).toBe(true)
+    expect(answeredBy.some(t => t.includes('From an agent thread'))).toBe(true)
     expect(answeredBy.some(t => t.includes('Answered by unknown'))).toBe(false)
     links[0].click()
-    await settle()
+    await until(() => /Alpha\s*and\s*Beta/.test(panel()?.textContent ?? ''))
     expect(panel()?.textContent).toMatch(/Alpha\s*and\s*Beta/)
     expect(calls.some(c => c.url === '/api/agent-chat/bot-conversations/41')).toBe(true)
   })

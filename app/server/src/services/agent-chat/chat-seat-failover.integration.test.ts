@@ -4,6 +4,7 @@ import os from 'os'
 import path from 'path'
 import http from 'http'
 import { spawnSync } from 'child_process'
+import { mkdtempExec } from '../../__fixtures__/exec-tmpdir.js'
 
 // obj 900624 — agent chat answered "Not logged in · Please run /login" (as an
 // HTTP 200 with role=error) while card sessions were running on the same
@@ -84,24 +85,16 @@ process.stdin.on('end', () => {
 
 // The fake must really be the one that runs. Some machines mount /tmp noexec,
 // and then execvp silently falls through to the next PATH entry — a real
-// `claude`. So: put it in the first dir where it actually executes, and make
-// it the ONLY thing on PATH, so a failure is ENOENT, never the real CLI.
-const EXTRA_DIRS: string[] = []
-function installFakeClaude(): string {
-  const candidates = [path.join(TMP, 'bin'), path.join(process.cwd(), `.cc-test-fake-claude-${process.pid}`)]
-  for (const dir of candidates) {
-    fs.mkdirSync(dir, { recursive: true })
-    if (!dir.startsWith(TMP)) EXTRA_DIRS.push(dir)
-    const bin = path.join(dir, 'claude')
-    fs.writeFileSync(bin, FAKE_CLAUDE, { mode: 0o755 })
-    // An extensionless script under a "type": "module" package would load as ESM.
-    fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"commonjs"}')
-    const r = spawnSync(bin, ['--probe'], { encoding: 'utf8' })
-    if (r.status === 0 && r.stdout.trim() === 'fake-claude') return dir
-  }
+// `claude`. So: put it in an executable tempdir (via mkdtempExec), probe it,
+// and make it the ONLY thing on PATH, so a failure is ENOENT, never the real CLI.
+const BIN = mkdtempExec('cc-test-fake-claude-', { commonjs: true })
+const fakeBin = path.join(BIN, 'claude')
+fs.writeFileSync(fakeBin, FAKE_CLAUDE, { mode: 0o755 })
+const probe = spawnSync(fakeBin, ['--probe'], { encoding: 'utf8' })
+if (probe.status !== 0 || probe.stdout.trim() !== 'fake-claude') {
+  fs.rmSync(BIN, { recursive: true, force: true })
   throw new Error('could not install an executable fake claude')
 }
-const BIN = installFakeClaude()
 process.env.CC_CLI_BIN_DIR = BIN
 process.env.PATH = BIN
 
@@ -200,7 +193,7 @@ afterAll(async () => {
   try { getDb().close() } catch { /* closed */ }
   vi.restoreAllMocks()
   fs.rmSync(TMP, { recursive: true, force: true })
-  for (const d of EXTRA_DIRS) fs.rmSync(d, { recursive: true, force: true })
+  fs.rmSync(BIN, { recursive: true, force: true })
 })
 
 beforeEach(async () => {

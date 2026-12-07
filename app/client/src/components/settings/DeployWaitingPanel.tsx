@@ -9,9 +9,9 @@
  * deploy or restart button here, on purpose.
  */
 import { useCallback, useEffect, useState } from 'react'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
 import { Alert, Badge, Button, Card, Skeleton } from '../ui'
-import { formatDateTime } from '../../lib/format'
+import { errText, formatDateTime } from '../../lib/format'
 import { Switch } from '../ui/Switch'
 
 export interface DeployWaitingEntry {
@@ -44,11 +44,6 @@ export interface DeployStatusView {
   note?: string
   ahead?: number
   dirty_served_files?: string[]
-}
-
-function errText(err: unknown): string {
-  if (err instanceof ApiError || err instanceof Error) return err.message || 'Could not load what is waiting for a deploy.'
-  return 'Could not load what is waiting for a deploy.'
 }
 
 export interface ChatDeployRowView {
@@ -94,7 +89,7 @@ export function ChatDeploySection() {
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
-    api.get<ChatDeployView>('/admin/chat-deploy').then(setView).catch(err => setError(errText(err)))
+    api.get<ChatDeployView>('/admin/chat-deploy').then(setView).catch(err => setError(errText(err, 'Could not load what is waiting for a deploy.')))
   }, [])
 
   const toggle = async (enabled: boolean) => {
@@ -103,7 +98,7 @@ export function ChatDeploySection() {
     try {
       setView(await api.put<ChatDeployView>('/admin/chat-deploy', { enabled }))
     } catch (err) {
-      setError(errText(err))
+      setError(errText(err, 'Could not load what is waiting for a deploy.'))
     } finally {
       setBusy(false)
     }
@@ -164,7 +159,7 @@ export function DeployWaitingPanel() {
     setError('')
     api.get<DeployStatusView>('/admin/deploy-status')
       .then(setState)
-      .catch(err => setError(errText(err)))
+      .catch(err => setError(errText(err, 'Could not load what is waiting for a deploy.')))
       .finally(() => setLoading(false))
   }, [])
   useEffect(load, [load])

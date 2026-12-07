@@ -61,10 +61,18 @@
       "how": "Open a card on the Board (or paste its number into search)."
     },
     {
+      "path": "/preview/components",
+      "title": "Components preview",
+      "click_path": [],
+      "audience": "everyone",
+      "tabs": [],
+      "panels": [],
+      "how": "Type /preview/components in the address bar. Every shared component in light, dark and the Clay brand, with sample words only; no menu entry."
+    },
+    {
       "path": "/system",
       "title": "System",
       "click_path": [
-        "Avatar menu (top right)",
         "System"
       ],
       "audience": "admin",
@@ -84,160 +92,17 @@
     },
     {
       "path": "/chat",
-      "title": "Bots",
+      "title": "Agents",
       "click_path": [
-        "Bots"
+        "Agents"
       ],
       "audience": "everyone",
       "tabs": [],
       "panels": [
         {
-          "name": "Other machines and terminals",
-          "trail": [],
-          "audience": "everyone",
-          "settings": [
-            "Message to"
-          ]
-        },
-        {
           "name": "Needs fixing",
           "trail": [],
           "audience": "admin"
-        },
-        {
-          "name": "Links in this decision",
-          "trail": [],
-          "audience": "everyone"
-        },
-        {
-          "name": "Bot settings",
-          "trail": [],
-          "audience": "everyone"
-        },
-        {
-          "name": "Model and tools",
-          "trail": [],
-          "under": [
-            "Bot settings"
-          ],
-          "audience": "everyone",
-          "settings": [
-            "Default model",
-            "AI provider",
-            "Tools",
-            "Workspace",
-            "All secrets in this workspace",
-            "Read only (GET, HEAD)",
-            "Read and write (also POST, PUT, PATCH, DELETE)"
-          ]
-        },
-        {
-          "name": "Workspace access",
-          "trail": [],
-          "under": [
-            "Bot settings"
-          ],
-          "audience": "everyone",
-          "settings": [
-            "Grant a workspace"
-          ]
-        },
-        {
-          "name": "Full access",
-          "trail": [],
-          "under": [
-            "Bot settings"
-          ],
-          "audience": "everyone",
-          "settings": [
-            "Full access",
-            "Expires",
-            "Not included unless you switch it on"
-          ]
-        },
-        {
-          "name": "Secret access",
-          "trail": [],
-          "under": [
-            "Bot settings"
-          ],
-          "audience": "admin"
-        },
-        {
-          "name": "Approve on my behalf",
-          "trail": [],
-          "under": [
-            "Bot settings"
-          ],
-          "audience": "everyone",
-          "settings": [
-            "Register as",
-            "Approve on my behalf",
-            "New grant",
-            "Workspace",
-            "Expires after",
-            "Merge without asking me each time"
-          ]
-        },
-        {
-          "name": "High Agency",
-          "trail": [],
-          "under": [
-            "Bot settings"
-          ],
-          "audience": "everyone",
-          "settings": [
-            "High Agency settings",
-            "High Agency on",
-            "High Agency level",
-            "Wake cards go to",
-            "File and run its next project"
-          ]
-        },
-        {
-          "name": "Card wakes",
-          "trail": [],
-          "under": [
-            "Bot settings"
-          ],
-          "audience": "everyone",
-          "settings": [
-            "Wake this bot for its cards"
-          ]
-        },
-        {
-          "name": "Long replies",
-          "trail": [],
-          "under": [
-            "Bot settings"
-          ],
-          "audience": "everyone",
-          "settings": [
-            "Steps per reply",
-            "Minutes per reply"
-          ]
-        },
-        {
-          "name": "Operator tools",
-          "trail": [],
-          "under": [
-            "Bot settings"
-          ],
-          "audience": "everyone",
-          "settings": [
-            "Let this bot merge, deploy, close cards and change Cloudflare"
-          ]
-        },
-        {
-          "name": "GitHub repo rights",
-          "trail": [],
-          "under": [
-            "Bot settings"
-          ],
-          "audience": "everyone",
-          "settings": [
-            "Add a repo (owner/name)"
-          ]
         },
         {
           "name": "How to use",
@@ -260,6 +125,22 @@
           "audience": "everyone"
         },
         {
+          "name": "Needs you",
+          "trail": [],
+          "audience": "everyone",
+          "settings": [
+            "Or answer in your own words"
+          ]
+        },
+        {
+          "name": "Work",
+          "trail": [],
+          "audience": "everyone",
+          "settings": [
+            "Or answer in your own words"
+          ]
+        },
+        {
           "name": "Last 24 hours",
           "trail": [],
           "audience": "everyone"
@@ -272,24 +153,155 @@
         {
           "name": "Report",
           "trail": [],
+          "under": [
+            "Work"
+          ],
           "audience": "everyone"
         },
         {
           "name": "Full run summary",
           "trail": [],
+          "under": [
+            "Work"
+          ],
           "audience": "everyone"
         },
         {
           "name": "Cards this wake filed",
           "trail": [],
+          "under": [
+            "Work"
+          ],
           "audience": "everyone"
         },
         {
-          "name": "Thread",
+          "name": "Agent settings",
           "trail": [],
+          "audience": "everyone"
+        },
+        {
+          "name": "Model and tools",
+          "trail": [],
+          "under": [
+            "Agent settings"
+          ],
           "audience": "everyone",
           "settings": [
-            "Reply in this thread"
+            "Default model",
+            "AI provider",
+            "Tools",
+            "Workspace",
+            "All secrets in this workspace",
+            "Read only (GET, HEAD)",
+            "Read and write (also POST, PUT, PATCH, DELETE)"
+          ]
+        },
+        {
+          "name": "Workspace access",
+          "trail": [],
+          "under": [
+            "Agent settings"
+          ],
+          "audience": "everyone",
+          "settings": [
+            "Grant a workspace"
+          ]
+        },
+        {
+          "name": "Full access",
+          "trail": [],
+          "under": [
+            "Agent settings"
+          ],
+          "audience": "everyone",
+          "settings": [
+            "Full access",
+            "Expires",
+            "Not included unless you switch it on"
+          ]
+        },
+        {
+          "name": "Secret access",
+          "trail": [],
+          "under": [
+            "Agent settings"
+          ],
+          "audience": "admin"
+        },
+        {
+          "name": "Approve on my behalf",
+          "trail": [],
+          "under": [
+            "Agent settings"
+          ],
+          "audience": "everyone",
+          "settings": [
+            "Register as",
+            "Approve on my behalf",
+            "New grant",
+            "Workspace",
+            "Expires after",
+            "Merge without asking me each time"
+          ]
+        },
+        {
+          "name": "High Agency",
+          "trail": [],
+          "under": [
+            "Agent settings"
+          ],
+          "audience": "everyone",
+          "settings": [
+            "High Agency settings",
+            "High Agency on",
+            "High Agency level",
+            "Wake cards go to",
+            "File and run its next project"
+          ]
+        },
+        {
+          "name": "Card wakes",
+          "trail": [],
+          "under": [
+            "Agent settings"
+          ],
+          "audience": "everyone",
+          "settings": [
+            "Wake this agent for its cards"
+          ]
+        },
+        {
+          "name": "Long replies",
+          "trail": [],
+          "under": [
+            "Agent settings"
+          ],
+          "audience": "everyone",
+          "settings": [
+            "Steps per reply",
+            "Minutes per reply"
+          ]
+        },
+        {
+          "name": "Operator tools",
+          "trail": [],
+          "under": [
+            "Agent settings"
+          ],
+          "audience": "everyone",
+          "settings": [
+            "Let this agent merge, deploy, close cards and change Cloudflare"
+          ]
+        },
+        {
+          "name": "GitHub repo rights",
+          "trail": [],
+          "under": [
+            "Agent settings"
+          ],
+          "audience": "everyone",
+          "settings": [
+            "Add a repo (owner/name)"
           ]
         }
       ],
@@ -297,24 +309,40 @@
     },
     {
       "path": "/chat/:slug",
-      "title": "Bots (one bot)",
+      "title": "Agents (one agent)",
       "click_path": [
-        "Bots"
+        "Agents"
       ],
       "audience": "everyone",
       "tabs": [],
       "panels": [],
-      "how": "Pick a bot in the list on the Bots page. Its settings are behind the Settings button of that bot.",
+      "how": "Pick an agent in the list on the Agents page. The page is the conversation. Its header has a Needs-you chip, a Work chip (\"4 loops · 6 runs\": the Work panel with Loops while loops are on, Runs and Activity; ?view=loops|work|activity) and a More menu (Setup = the agent settings, ?view=setup; Agent messages; read replies aloud; How to use; side threads; Clear conversation). Card wakes fold into one row; side threads show as \"N replies\" and open in a pane (?thread=<id>, ?thread=card-wakes).",
       "same_as": "/chat"
     },
     {
       "path": "/knowledge",
-      "title": "Context",
+      "title": "Memory",
       "click_path": [
-        "Context"
+        "Memory"
       ],
       "audience": "everyone",
-      "tabs": [],
+      "tabs": [
+        {
+          "label": "Notes",
+          "trail": [],
+          "audience": "everyone"
+        },
+        {
+          "label": "Graph",
+          "trail": [],
+          "audience": "everyone"
+        },
+        {
+          "label": "Tags & access",
+          "trail": [],
+          "audience": "everyone"
+        }
+      ],
       "panels": [
         {
           "name": "Ask about your files",
@@ -427,13 +455,9 @@
           ]
         },
         {
-          "name": "How your Context connects",
+          "name": "Who can see what",
           "trail": [],
-          "audience": "everyone",
-          "settings": [
-            "Workspace",
-            "Unconnected pages"
-          ]
+          "audience": "everyone"
         }
       ]
     },
@@ -441,7 +465,7 @@
       "path": "/knowledge/setup",
       "title": "Set up your Context",
       "click_path": [
-        "Context"
+        "Memory"
       ],
       "audience": "everyone",
       "tabs": [],
@@ -477,7 +501,57 @@
           "audience": "everyone"
         }
       ],
-      "how": "On the Context page, press Set up."
+      "how": "On the Memory page, press Set up."
+    },
+    {
+      "path": "/knowledge/calls",
+      "title": "Calls",
+      "click_path": [
+        "Memory"
+      ],
+      "audience": "everyone",
+      "tabs": [],
+      "panels": [
+        {
+          "name": "Add a transcript",
+          "trail": [],
+          "audience": "everyone",
+          "settings": [
+            "Transcript file",
+            "Title",
+            "When it started"
+          ]
+        },
+        {
+          "name": "Recent calls",
+          "trail": [],
+          "audience": "everyone"
+        },
+        {
+          "name": "Forget and keep",
+          "trail": [],
+          "audience": "admin"
+        },
+        {
+          "name": "How long memory is kept",
+          "trail": [],
+          "audience": "admin"
+        },
+        {
+          "name": "Intake tokens",
+          "trail": [],
+          "audience": "admin",
+          "settings": [
+            "Name"
+          ]
+        },
+        {
+          "name": "Calls waiting for a workspace",
+          "trail": [],
+          "audience": "admin"
+        }
+      ],
+      "how": "On the Memory page, press Calls. Intake tokens and calls waiting for a workspace show for admins."
     },
     {
       "path": "/jobs",
@@ -505,7 +579,7 @@
           "audience": "admin"
         },
         {
-          "label": "Mermaid",
+          "label": "Map",
           "trail": [
             "Workflows"
           ],
@@ -592,13 +666,32 @@
             "Runs"
           ],
           "audience": "admin"
+        },
+        {
+          "name": "Memory log health",
+          "trail": [
+            "Runs"
+          ],
+          "audience": "admin"
+        },
+        {
+          "name": "Ingest and backfill",
+          "trail": [
+            "Runs"
+          ],
+          "under": [
+            "Memory log health"
+          ],
+          "audience": "admin"
         }
       ]
     },
     {
       "path": "/needs-you",
       "title": "Needs you",
-      "click_path": [],
+      "click_path": [
+        "Needs you"
+      ],
       "audience": "everyone",
       "tabs": [],
       "panels": [
@@ -621,34 +714,198 @@
           "audience": "everyone"
         },
         {
-          "name": "Where things stand",
-          "trail": [],
-          "audience": "everyone"
-        },
-        {
-          "name": "The decision",
-          "trail": [],
-          "audience": "everyone"
-        },
-        {
           "name": "Links in this decision",
           "trail": [],
           "audience": "everyone"
         }
       ],
-      "how": "Press the Needs you badge in the top bar."
+      "how": "Needs you is the first entry in the sidebar (the first bottom tab on a phone). Review on a decision opens it in a pop-up."
+    },
+    {
+      "path": "/feed",
+      "title": "Feed",
+      "click_path": [
+        "Feed"
+      ],
+      "audience": "everyone",
+      "tabs": [],
+      "panels": [
+        {
+          "name": "Needs a decision",
+          "trail": [],
+          "audience": "everyone",
+          "settings": [
+            "Or answer in your own words"
+          ]
+        },
+        {
+          "name": "Recent work",
+          "trail": [],
+          "audience": "everyone"
+        },
+        {
+          "name": "The goal next to what was done",
+          "trail": [],
+          "audience": "everyone"
+        },
+        {
+          "name": "Goal · what you asked for",
+          "trail": [],
+          "under": [
+            "The goal next to what was done"
+          ],
+          "audience": "everyone"
+        },
+        {
+          "name": "Original goal",
+          "trail": [],
+          "under": [
+            "The goal next to what was done"
+          ],
+          "audience": "everyone"
+        },
+        {
+          "name": "The original request",
+          "trail": [],
+          "under": [
+            "The goal next to what was done"
+          ],
+          "audience": "everyone"
+        },
+        {
+          "name": "Linked cards",
+          "trail": [],
+          "under": [
+            "The goal next to what was done"
+          ],
+          "audience": "everyone"
+        },
+        {
+          "name": "Goal · what you asked for",
+          "trail": [],
+          "audience": "everyone"
+        },
+        {
+          "name": "Needs you",
+          "trail": [],
+          "audience": "everyone",
+          "settings": [
+            "Or answer in your own words"
+          ]
+        },
+        {
+          "name": "Cards",
+          "trail": [],
+          "audience": "everyone",
+          "settings": [
+            "Card numbers",
+            "Bring their child cards too",
+            "Or answer in your own words"
+          ]
+        },
+        {
+          "name": "Timeline",
+          "trail": [],
+          "audience": "everyone"
+        },
+        {
+          "name": "Decisions attached",
+          "trail": [],
+          "audience": "everyone"
+        }
+      ],
+      "how": "Every loop you can see: loops that need a decision pinned on top with Review, then the rest by latest work (open, ready to close, closed). More load as you scroll. Filters: owner bot, who asked, Mine. Shown while loops are on."
+    },
+    {
+      "path": "/loops/:id",
+      "title": "Loop",
+      "click_path": [],
+      "audience": "everyone",
+      "tabs": [],
+      "panels": [
+        {
+          "name": "The goal next to what was done",
+          "trail": [],
+          "audience": "everyone"
+        },
+        {
+          "name": "Goal · what you asked for",
+          "trail": [],
+          "under": [
+            "The goal next to what was done"
+          ],
+          "audience": "everyone"
+        },
+        {
+          "name": "Original goal",
+          "trail": [],
+          "under": [
+            "The goal next to what was done"
+          ],
+          "audience": "everyone"
+        },
+        {
+          "name": "The original request",
+          "trail": [],
+          "under": [
+            "The goal next to what was done"
+          ],
+          "audience": "everyone"
+        },
+        {
+          "name": "Linked cards",
+          "trail": [],
+          "under": [
+            "The goal next to what was done"
+          ],
+          "audience": "everyone"
+        },
+        {
+          "name": "Goal · what you asked for",
+          "trail": [],
+          "audience": "everyone"
+        },
+        {
+          "name": "Needs you",
+          "trail": [],
+          "audience": "everyone",
+          "settings": [
+            "Or answer in your own words"
+          ]
+        },
+        {
+          "name": "Cards",
+          "trail": [],
+          "audience": "everyone",
+          "settings": [
+            "Card numbers",
+            "Bring their child cards too",
+            "Or answer in your own words"
+          ]
+        },
+        {
+          "name": "Timeline",
+          "trail": [],
+          "audience": "everyone"
+        },
+        {
+          "name": "Decisions attached",
+          "trail": [],
+          "audience": "everyone"
+        }
+      ],
+      "how": "Press a loop in the Feed or a \"Part of this loop L-12\" chip on a card, or a \"Loop L-12\" chip on a decision in Needs you. Shows the goal, the request, the linked cards and the timeline; a loop waiting for sign-off opens on its review (Close loop / Send back)."
     },
     {
       "path": "/agents",
-      "title": "Bot setup",
+      "title": "Agent setup",
       "click_path": [
-        "Avatar menu (top right)",
-        "Bot setup"
+        "Agent setup"
       ],
       "audience": "admin",
       "tabs": [
         {
-          "label": "Bots",
+          "label": "Agents",
           "trail": [],
           "audience": "admin",
           "url": "?tab=registry"
@@ -725,7 +982,7 @@
         {
           "name": "Assign agent / skill to a scope",
           "trail": [
-            "Bots"
+            "Agents"
           ],
           "audience": "admin",
           "settings": [
@@ -810,7 +1067,6 @@
       "path": "/settings/models",
       "title": "Models",
       "click_path": [
-        "Avatar menu (top right)",
         "Settings",
         "Models"
       ],
@@ -888,7 +1144,6 @@
       "path": "/settings/api-mcp",
       "title": "API & MCP",
       "click_path": [
-        "Avatar menu (top right)",
         "Settings",
         "API & MCP"
       ],
@@ -962,7 +1217,6 @@
       "path": "/settings/secrets",
       "title": "Secrets",
       "click_path": [
-        "Avatar menu (top right)",
         "Settings",
         "Secrets"
       ],
@@ -1010,7 +1264,6 @@
       "path": "/settings/integrations",
       "title": "Integrations",
       "click_path": [
-        "Avatar menu (top right)",
         "Settings",
         "Integrations"
       ],
@@ -1091,7 +1344,6 @@
       "path": "/settings/workspaces",
       "title": "Workspaces",
       "click_path": [
-        "Avatar menu (top right)",
         "Settings",
         "Workspaces"
       ],
@@ -1110,15 +1362,11 @@
       ],
       "panels": [
         {
-          "name": "Workspaces",
+          "name": "Knowledge folder",
           "trail": [
             "Workspaces"
           ],
-          "audience": "admin",
-          "settings": [
-            "Name",
-            "Slug"
-          ]
+          "audience": "admin"
         },
         {
           "name": "Knowledge",
@@ -1212,7 +1460,6 @@
       "path": "/settings/branding",
       "title": "Branding",
       "click_path": [
-        "Avatar menu (top right)",
         "Settings",
         "Branding"
       ],
@@ -1220,23 +1467,7 @@
       "tabs": [],
       "panels": [
         {
-          "name": "Brand",
-          "trail": [],
-          "audience": "admin",
-          "settings": [
-            "Product name",
-            "Show a small “Powered by” credit for the underlying platform on the sign-in page",
-            "Accent color",
-            "Auto (from accent)"
-          ]
-        },
-        {
           "name": "Live preview",
-          "trail": [],
-          "audience": "admin"
-        },
-        {
-          "name": "Logos & favicon",
           "trail": [],
           "audience": "admin"
         },
@@ -1260,7 +1491,6 @@
       "path": "/settings/email",
       "title": "Email",
       "click_path": [
-        "Avatar menu (top right)",
         "Settings",
         "Email"
       ],
@@ -1312,13 +1542,21 @@
       "path": "/settings/knowledge-search",
       "title": "Knowledge search",
       "click_path": [
-        "Avatar menu (top right)",
         "Settings",
         "Knowledge search"
       ],
       "audience": "admin",
       "tabs": [],
       "panels": [
+        {
+          "name": "Capture layout",
+          "trail": [],
+          "audience": "admin",
+          "description": "Choose where sessions save new decision captures. Audit reports target audits/. Switching this setting does not move existing files.",
+          "settings": [
+            "Organize new decision captures by month (log/YYYY-MM/)"
+          ]
+        },
         {
           "name": "Embedding provider",
           "trail": [],
@@ -1351,7 +1589,6 @@
       "path": "/settings/full-auto",
       "title": "Full Auto",
       "click_path": [
-        "Avatar menu (top right)",
         "Settings",
         "Full Auto"
       ],
@@ -1367,6 +1604,35 @@
           "name": "Always asks you, even with Full Auto on",
           "trail": [],
           "audience": "admin"
+        }
+      ]
+    },
+    {
+      "path": "/settings/phone-app",
+      "title": "Phone app",
+      "click_path": [
+        "Settings",
+        "Phone app"
+      ],
+      "audience": "everyone",
+      "tabs": [],
+      "panels": [
+        {
+          "name": "Add the app to your Home Screen",
+          "trail": [],
+          "audience": "everyone",
+          "description": "It then opens full screen, like an app, instead of as a browser tab."
+        },
+        {
+          "name": "Connect a phone",
+          "trail": [],
+          "audience": "everyone",
+          "description": "A one-time code for the app's Connect page. It works once and lasts 10 minutes."
+        },
+        {
+          "name": "Connected phones",
+          "trail": [],
+          "audience": "everyone"
         }
       ]
     }
@@ -1406,11 +1672,7 @@
     },
     {
       "from": "/loops",
-      "to": "/"
-    },
-    {
-      "from": "/feed",
-      "to": "/"
+      "to": "/feed"
     },
     {
       "from": "/strategies",
@@ -1501,17 +1763,21 @@
     "components/KnowledgeImport.tsx: a section whose title is computed (title={status ? `${files.length} file${files.length === 1 ? '' : 's'} · ${noteCo)",
     "components/ModelsModule.tsx: a section whose title is computed (title={g.label})",
     "components/account-settings/CodingAgentSetup.tsx: a section whose title is computed (title={`Setup prompt for ${agentLabel}`})",
-    "components/agent-chat/AgentChatPage.tsx: a <h2> heading whose text is computed ({agent.name})",
     "components/agent-chat/AgentInfoPanel.tsx: a <h3> heading whose text is computed (About {agent.name})",
+    "components/agent-chat/BotLoopsTab.tsx: a <h2> heading whose text is computed (Loops owned by {agent.name})",
+    "components/agent-chat/BotLoopsTab.tsx: a <h3> heading whose text is computed ({title})",
     "components/agent-chat/BotMessagesPanel.tsx: a <h3> heading whose text is computed ({c && other ? ( <span className=\"inline-flex items-center ga)",
     "components/agent-chat/BotSidebar.tsx: a <h2> heading whose text is computed ({g.title})",
     "components/agent-chat/BotWorkTab.tsx: a <h3> heading whose text is computed ({WORK_GROUP_LABELS[g]} <span className=\"font-mono text-fg-3\")",
+    "components/agent-chat/ConversationHeader.tsx: a <h2> heading whose text is computed ({agent.name})",
+    "components/agent-chat/ConversationView.tsx: a <h2> heading whose text is computed (Setup · {agent.name})",
+    "components/agent-chat/ReplyThreadPanel.tsx: a <h3> heading whose text is computed ({side?.pinned && <Pin aria-label=\"Pinned\" className=\"h-3.5 w)",
     "components/agents/CreateAgentGuide.tsx: a <h3> heading whose text is computed (Ask {devBotName})",
     "components/config/AgentsSkillsTab.tsx: a <h3> heading whose text is computed ({agent?.label || formatName(selected.key)})",
     "components/config/AgentsSkillsTab.tsx: a <h3> heading whose text is computed ({formatName(selected.key)})",
     "components/config/AssignmentsTab.tsx: a <h3> heading whose text is computed ({resourceType} assignments)",
+    "components/config/WorkspaceDetailCard.tsx: a <h3> heading whose text is computed ({ws.name})",
     "components/config/WorkspacesTab.tsx: a <h3> heading whose text is computed ({r.name || r.slug})",
-    "components/config/WorkspacesTab.tsx: a <h3> heading whose text is computed ({ws.name})",
     "components/config/WorkspacesTab.tsx: a section whose title is computed (title={`Archived workspaces (${archivedWorkspaces.length})`})",
     "components/connectors/BuiltIntegrationsSection.tsx: a <h4> heading whose text is computed ({b.name})",
     "components/connectors/ConnectorCard.tsx: a <h3> heading whose text is computed ({c.name})",
@@ -1519,7 +1785,9 @@
     "components/connectors/NewIntegrationPanel.tsx: a <h4> heading whose text is computed ({e.name})",
     "components/connectors/NewIntegrationPanel.tsx: a section whose title is computed (title={step === 'browse' ? 'Browse integrations' : step === 'make' ? 'Make my ow)",
     "components/decisions/DecisionBriefing.tsx: a <h3> heading whose text is computed ({b.question ? <LinkedText text={b.question} /> : 'What is be)",
-    "components/decisions/NeedsYouPage.tsx: a <h2> heading whose text is computed ({b.question ? <LinkedText text={b.question} /> : 'What is be)",
+    "components/decisions/DecisionPopup.tsx: a <h2> heading whose text is computed (<LinkedText text={b.question || 'Decision'} />)",
+    "components/decisions/InlineDecision.tsx: a <h3> heading whose text is computed ({b.question})",
+    "components/decisions/NeedsYouPage.tsx: a <h2> heading whose text is computed ({title})",
     "components/email/EmailSettingsPanel.tsx: a section whose title is computed (title={<>What {check.domain} publishes now</>})",
     "components/email/EmailSettingsPanel.tsx: a section whose title is computed (title={`Records for ${dns.domain}`})",
     "components/jobs/FlowRunWaitsPanel.tsx: a <h4> heading whose text is computed (Run #{runId} is waiting for)",
@@ -1529,11 +1797,19 @@
     "components/jobs/WorkflowsPanel.tsx: a <h4> heading whose text is computed (Steps of run #{runDetail.run.id}{runDetail.run.mode !== 'liv)",
     "components/kb-setup/KbSetupPage.tsx: a section whose title is computed (title={title})",
     "components/kb-wiki/WikiBrowser.tsx: a <h4> heading whose text is computed ({g.label} <span className=\"font-mono text-xs font-normal tex)",
+    "components/loop-page/LoopCardsSection.tsx: a <h3> heading whose text is computed ({g.label} <span className=\"tabular-nums text-tertiary\">{g.ro)",
+    "components/loop-page/LoopPage.tsx: a <h2> heading whose text is computed (<MessageSquareQuote className=\"h-3.5 w-3.5\" aria-hidden=\"tru)",
+    "components/loop-page/LoopReviewPanel.tsx: a <h3> heading whose text is computed (Done · what {ownerName} reports)",
+    "components/memory/NoteDetails.tsx: a <h2> heading whose text is computed ({note.title})",
     "components/secrets/RotationFlagsPanel.tsx: a section whose title is computed (title={<span className=\"text-status-review\">Rotate later · {flags.length}</span>)",
     "components/session-viewer/ViewerHeader.tsx: a <h3> heading whose text is computed ({objective.title})",
+    "components/settings/BrandingPanel.tsx: a <h3> heading whose text is computed ({title})",
     "components/settings/SeatDeviceLogin.tsx: a section whose title is computed (title={`Sign in to ${engine}`})",
     "components/settings/SettingsFullAuto.tsx: a <h3> heading whose text is computed ({w.name} <span className=\"ml-2 text-xs font-normal text-fg-3)",
     "components/settings/SettingsSeats.tsx: a <h4> heading whose text is computed ({name})",
-    "components/settings/SettingsSeats.tsx: a section whose title is computed (title={<>{name} <span className=\"font-mono text-xs font-normal text-fg-3\">{seats)"
+    "components/settings/SettingsSeats.tsx: a section whose title is computed (title={<>{name} <span className=\"font-mono text-xs font-normal text-fg-3\">{seats)",
+    "preview/PreviewBoard.tsx: a <h2> heading whose text is computed ({LANE_META[lane].label})",
+    "preview/PreviewComponents.tsx: a <h2> heading whose text is computed ({t.label})",
+    "preview/PreviewComponents.tsx: a <h3> heading whose text is computed ({title})"
   ]
 }

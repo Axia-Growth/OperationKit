@@ -21,11 +21,13 @@
 // The bot's answer lands in the lane as an ordinary assistant row, so the person
 // sees it without typing anything.
 import { getDb } from '../../db/index.js'
+import { sqlTime } from '../../lib/sqlite-util.js'
 import { frameAndScan } from '../injection-telemetry.js'
 import { addMessage, ChatBusyError, ChatUnavailableError, findAgent, laneTurnState, runTurn, workspaceFor, type ChatMessageRow } from './engine.js'
 import type { ChatAgent } from './agent-defs.js'
 import type { ProviderDeps } from './providers.js'
-import { agentHasTool, getBoardCard, type ToolContext } from './tools.js'
+import { getBoardCard } from './board-read-tools.js'
+import { agentHasTool, type ToolContext } from './tool-types.js'
 import type { WebToolDeps } from './web-tools.js'
 import {
   auditFollowup,
@@ -38,7 +40,6 @@ import {
   laneOfFollowup,
   maxFollowupHops,
   serverClock,
-  sqlTime,
   type FollowupRow,
 } from './followups.js'
 

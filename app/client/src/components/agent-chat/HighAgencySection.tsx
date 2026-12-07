@@ -29,7 +29,7 @@ import { Select } from '../ui/Select'
    Level 1 = one wake at night, level 10 = every hour, in between 4…21 wakes a
    day spread across the whole day — all in the install timezone. The schedule
    is a managed routine the server derives from these settings, so every wake
-   also shows on Jobs → Executions. Saving here is the only way to change it.
+   also shows on Workflows → Executions. Saving here is the only way to change it.
    Non-admins see the same section read-only.
 
    obj 900914 (Operator's CTO bot went from level 10 to level 1 with no one choosing
@@ -110,7 +110,7 @@ function grantOfferFrom(e: unknown): GrantOffer | null {
   const body = (e as { body?: unknown } | null)?.body as { error?: string; code?: string; grant_options?: unknown } | null | undefined
   if (!body || (body.code !== 'no_wake_workspace' && body.code !== 'workspace_not_granted')) return null
   const options = Array.isArray(body.grant_options) ? body.grant_options.filter((x): x is string => typeof x === 'string') : []
-  return { message: body.error || (e instanceof Error ? e.message : 'This bot has no workspace it may wake in.'), options }
+  return { message: body.error || (e instanceof Error ? e.message : 'This agent has no workspace it may wake in.'), options }
 }
 
 export function HighAgencySection({
@@ -315,7 +315,7 @@ export function HighAgencySection({
         </span>
       </div>
       <p className="text-xs text-fg-2">
-        On each wake this bot runs its area like an owner: it orients on its objectives and data, closes out the cards it owns first, then picks at most one next project and runs it to done — or says nothing is worth doing and stops. No busywork. Each wake is a board card this bot works, on its own model. Off by default.
+        On each wake this agent runs its area like an owner: it orients on its objectives and data, closes out the cards it owns first, then picks at most one next project and runs it to done — or says nothing is worth doing and stops. No busywork. Each wake is a board card this agent works, on its own model. Off by default.
       </p>
 
       {loadError && <Alert tone="alarm">{loadError}</Alert>}
@@ -333,7 +333,7 @@ export function HighAgencySection({
         <p id={id('help')} className="-mt-2 px-3 text-xs text-fg-2">
           {enabled && preview.length
             ? `Level ${level}: wakes ${summary.charAt(0).toLowerCase()}${summary.slice(1)}.`
-            : 'This bot never wakes on its own.'}
+            : 'This agent never wakes on its own.'}
         </p>
 
         <div>
@@ -370,29 +370,29 @@ export function HighAgencySection({
               <tr><td className="pr-2">Wakes / day</td>{HIGH_AGENCY_LEVELS.map(l => <td key={l} className="px-1">{runsPerDay(l)}</td>)}</tr>
             </tbody>
           </table>
-          <p className="mt-1">Level 1 wakes once at night; level 10 every hour. Wakes are spread across the whole day on the hour (minute fixed per bot), in the install timezone.</p>
+          <p className="mt-1">Level 1 wakes once at night; level 10 every hour. Wakes are spread across the whole day on the hour (minute fixed per agent), in the install timezone.</p>
         </details>
         {info?.wake_model !== undefined && (
           <p className="-mt-1 text-xs text-fg-2">
-            {info.wake_model ? <>Wakes run on this bot&apos;s model, <code>{info.wake_model}</code>.</> : 'Wakes run on the board’s default model (this bot has no model set that the board can run).'}
+            {info.wake_model ? <>Wakes run on this agent&apos;s model, <code>{info.wake_model}</code>.</> : 'Wakes run on the board’s default model (this agent has no model set that the board can run).'}
           </p>
         )}
 
         <div>
           <label htmlFor={id('workspace')} className="mb-1 block text-xs font-medium text-fg-1">Wake cards go to</label>
           <Select className="w-full" id={id('workspace')} value={workspace} onChange={v => edit('workspace', v)}>
-            {!workspace && <option value="">First workspace this bot may use</option>}
+            {!workspace && <option value="">First workspace this agent may use</option>}
             {[...new Set([...(workspace ? [workspace] : []), ...workspaces])].map(w => <option key={w} value={w}>{w}</option>)}
           </Select>
         </div>
 
         <div className="flex flex-col gap-1">
-          <p className="text-xs font-medium text-fg-1">On each wake, this bot may</p>
+          <p className="text-xs font-medium text-fg-1">On each wake, this agent may</p>
           <label className="flex items-start gap-2 px-1 py-1">
             <input type="checkbox" checked={allowCards} onChange={e => edit('allow_cards', e.target.checked)} className="mt-0.5" />
             <span>
               <span className="block text-sm text-fg-0">File and run its next project</span>
-              <span className="block text-xs text-fg-2">At most {maxProjects} new project card per wake, owned and started by this bot, after it has closed out its own cards.</span>
+              <span className="block text-xs text-fg-2">At most {maxProjects} new project card per wake, owned and started by this agent, after it has closed out its own cards.</span>
             </span>
           </label>
           <label className="flex items-start gap-2 px-1 py-1">
@@ -402,7 +402,9 @@ export function HighAgencySection({
               <span className="block text-xs text-fg-2">When its next project is recurring work. A proposal is a draft: nothing runs until you publish it.</span>
             </span>
           </label>
-          <p className="px-1 text-xs text-fg-2">It never sends email, merges, deploys, spends money or publishes a workflow — those go to your decision queue.</p>
+          <p className="px-1 text-xs text-fg-2">
+            It never sends email, deploys, spends money or publishes a workflow — those go to your decision queue. With a merge grant plus standing merge or Full Auto on for its workspace, it can merge its own passed PRs.
+          </p>
         </div>
       </fieldset>
 
@@ -418,7 +420,7 @@ export function HighAgencySection({
         <Alert tone="amber">
           <div className="flex flex-wrap items-center gap-2" data-testid="high-agency-paused">
             <p>
-              The wake schedule is paused on the Jobs page{info?.routine?.auto_pause_reason ? ` (${info.routine.auto_pause_reason})` : ''}.
+              The wake schedule is paused on the Workflows page{info?.routine?.auto_pause_reason ? ` (${info.routine.auto_pause_reason})` : ''}.
               {isAdmin ? ' Saving here does not resume it.' : ''}
             </p>
             {isAdmin && (

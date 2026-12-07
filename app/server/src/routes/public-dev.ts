@@ -1,7 +1,7 @@
 /**
  * Public ingest + public feed for the Universal Development API (obj-704214).
  * Spec: universal-development-api.md §3 (auth/CORS/rate-limit/idempotency) and
- * §4 (P1-P4). Mounted at `/api/public` behind `devIngestCors`.
+ * §4 (P1-P4). Mounted at `/api/public`; runs `devIngestCors` itself (below).
  *
  *   P1  POST /dev-items                       submit an item from a widget
  *   P2  POST /dev-items/:id/attachment        upload bytes CC stores itself
@@ -40,6 +40,7 @@ import {
   decodeCursor,
 } from '../lib/dev-api-envelope.js'
 import {
+  devIngestCors,
   requireDevIngestToken,
   resolveIngestToken,
   getDevelopmentIntegration,
@@ -63,6 +64,13 @@ import {
 } from '../services/dev-items.js'
 
 const router: Router = Router()
+
+// CORS (api.md §3.5) lives here, not on the `/api/public` mount: the P4 feed
+// falls back to its `:workspace` param for the origin list, and that param is
+// bound only on a route-pattern match (F10, obj 902474). The feed path goes
+// first; `devIngestCors` is idempotent, so the catch-all skips it there.
+router.use('/changelog/:workspace/feed.json', devIngestCors)
+router.use(devIngestCors)
 
 // ── Constants ───────────────────────────────────────────────────────────────
 
@@ -571,10 +579,12 @@ function loadAttachmentTarget(req: Request, res: Response, next: NextFunction): 
 
 /** Magic-byte sniff for the formats that have one: the declared Content-Type of
  *  a multipart part is client-supplied and therefore not trusted (api.md §4.2). */
-function sniffMatches(declared: string, filePath: string): boolean {
+export function sniffMatches(declared: string, filePath: string): boolean {
+  const safePath = uploadedFilePath(filePath)
+  if (!safePath) return false
   let head: Buffer
   try {
-    const fd = fs.openSync(filePath, 'r')
+    const fd = fs.openSync(safePath, 'r')
     head = Buffer.alloc(12)
     fs.readSync(fd, head, 0, 12, 0)
     fs.closeSync(fd)
@@ -596,10 +606,24 @@ function sniffMatches(declared: string, filePath: string): boolean {
   }
 }
 
-function unlinkQuietly(filePath: string | undefined): void {
+/**
+ * An uploaded file's path resolved, or null when it is not strictly inside the
+ * upload folder. multer only ever writes there; this keeps a path that came with
+ * the request from reaching an fs call anywhere else (CodeQL js/path-injection,
+ * obj 902541).
+ */
+export function uploadedFilePath(filePath: string): string | null {
+  const root = path.resolve(uploadRoot())
+  const resolved = path.resolve(filePath)
+  return resolved.startsWith(root + path.sep) ? resolved : null
+}
+
+export function unlinkQuietly(filePath: string | undefined): void {
   if (!filePath) return
+  const safePath = uploadedFilePath(filePath)
+  if (!safePath) return
   try {
-    fs.unlinkSync(filePath)
+    fs.unlinkSync(safePath)
   } catch {
     /* best effort — a stray temp file must not fail the request */
   }
@@ -873,7 +897,9 @@ router.get(
       )
       .digest('hex')}"`
 
-    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=3600')
+    // Audit F4: only a public feed may sit in a shared cache. A token-gated
+    // feed is one workspace's private data, so no proxy or CDN may keep it.
+    res.setHeader('Cache-Control', isPublic ? 'public, max-age=300, stale-while-revalidate=3600' : 'private, no-store')
     res.setHeader('ETag', etag)
     if (req.header('if-none-match') === etag) {
       requestId(req, res)

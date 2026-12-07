@@ -1,5 +1,5 @@
 /**
- * Users Settings tab — extracted from ConfigPage.tsx (behavior frozen).
+ * Users Settings tab — extracted from the old Config page (behavior frozen).
  */
 import { useState, useEffect, useCallback } from 'react'
 import { Link } from 'react-router-dom'

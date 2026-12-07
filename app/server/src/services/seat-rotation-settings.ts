@@ -15,7 +15,8 @@
 // The account router holds no DB handle, so this module hands it the two
 // cool-down numbers through registerSeatCooldownConfig (same pattern as
 // registerSeatCredentialCheck in seat-credentials.ts).
-import { readSetting } from '../lib/install-defaults.js'
+import { getDb } from '../db/index.js'
+import { readSettingTrimmed } from '../lib/settings.js'
 import * as accountRouter from './account-router.js'
 
 export const SEAT_ROTATION_SETTING = {
@@ -70,7 +71,7 @@ function one(key: Key, env: NodeJS.ProcessEnv, read: (k: string) => string | und
 
 export function seatRotationSettings(
   env: NodeJS.ProcessEnv = process.env,
-  read: (k: string) => string | undefined = k => readSetting(k),
+  read: (k: string) => string | undefined = k => readSettingTrimmed(getDb, k) ?? undefined,
 ): SeatRotationSettings {
   return {
     limitCooldownMinutes: one('limitCooldownMinutes', env, read),
@@ -80,7 +81,7 @@ export function seatRotationSettings(
 }
 
 /** The install timezone (same order as high-agency's installTimeZone), for times shown to people. */
-export function seatDisplayTimeZone(env: NodeJS.ProcessEnv = process.env, read: (k: string) => string | undefined = k => readSetting(k)): string {
+export function seatDisplayTimeZone(env: NodeJS.ProcessEnv = process.env, read: (k: string) => string | undefined = k => readSettingTrimmed(getDb, k) ?? undefined): string {
   for (const tz of [(env.CC_INSTALL_TIMEZONE || '').trim(), (read('install_timezone') || '').trim()]) {
     if (!tz) continue
     try {

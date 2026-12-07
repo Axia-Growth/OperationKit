@@ -3,7 +3,6 @@
  * Auto-resume *functions* stay in session-manager (they call sendFollowUp);
  * the counters they share live here so handleSessionDeath can reset them.
  */
-import fs from 'fs'
 import path from 'path'
 import type { Objective } from '@operationkit/shared'
 import { TRANSCRIPT_DIR } from '../config.js'
@@ -26,12 +25,13 @@ import {
 } from './account-router.js'
 import { queueExtraction } from './session-intel-pipeline.js'
 import { classifySeatFailure } from './seat-pool.js'
-import { normalizeAgyEventForDeathScan } from './antigravity-engine.js'
+import { agyStepToolCall, normalizeAgyEventForDeathScan } from './antigravity-engine.js'
 import { extractFinalUsage } from './session-usage.js'
 import { extractClaudeSessionId } from './session-jsonl.js'
 import { activeSessions, forgetSpawnClock, spawnSegmentOffset } from './session-registry.js'
 import { computeIsolation } from './session-worktree.js'
 import { scanStreamTelemetry } from './session-telemetry.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 function persistSessionRuntime(sessionId: string, jsonlPath: string, accountId: string | null): void {
   const claudeSessionId = extractClaudeSessionId(jsonlPath)
@@ -99,13 +99,28 @@ export interface SessionDeathResult {
  */
 export function countToolCalls(lines: string[]): number {
   let n = 0
+  const seenAgy = new Set<string>()
+  let agyInitSeq = 0
   for (const line of lines) {
-    if (!line.includes('tool_use')) continue
+    if (!line.includes('tool_use') && !line.includes('step_update') && !line.includes('"init"')) continue
     try {
       const ev = JSON.parse(line)
+      if (ev?.event === 'init' && ev?.type === undefined) {
+        agyInitSeq++
+        continue
+      }
       const content = ev?.message?.content
       if (ev?.type === 'assistant' && Array.isArray(content)) {
         n += content.filter((c: { type?: string }) => c?.type === 'tool_use').length
+        continue
+      }
+      const agyTool = agyStepToolCall(ev)
+      if (agyTool) {
+        const key = agyTool.stepIndex !== null ? `${agyTool.conversationId || `init#${agyInitSeq}`}:${agyTool.stepIndex}` : null
+        if (key === null || !seenAgy.has(key)) {
+          if (key !== null) seenAgy.add(key)
+          n++
+        }
       }
     } catch {}
   }
@@ -265,7 +280,7 @@ export function handleSessionDeath(sessionId: string): SessionDeathResult {
       // and were already attributed to that account on its own death — re-reading
       // them here would falsely bench the current account. Unknown offset (e.g. a
       // session re-adopted after a server restart) → fall back to the whole-file tail.
-      const allLines = fs.readFileSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim())
+      const allLines = readTranscriptSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim())
       const segOffset = spawnSegmentOffset.get(sessionId)
       const tail = (segOffset != null ? allLines.slice(segOffset) : allLines).slice(-5)
       for (const line of tail) {
@@ -368,7 +383,7 @@ export function handleSessionDeath(sessionId: string): SessionDeathResult {
   // Fail-safe-open: any read/parse error leaves turnsExhausted false, so the
   // session simply routes to review as before rather than wedging the poller.
   try {
-    const allLines = fs.readFileSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim())
+    const allLines = readTranscriptSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim())
     const segOffset = spawnSegmentOffset.get(sessionId)
     const tail = (segOffset != null ? allLines.slice(segOffset) : allLines).slice(-5)
     turnsExhausted = detectTurnsExhausted(tail)

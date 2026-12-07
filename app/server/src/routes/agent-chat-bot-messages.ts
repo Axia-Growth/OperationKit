@@ -18,6 +18,7 @@ import { Router } from 'express'
 import type { AuthRequest } from '../middleware/auth.js'
 import { getUserWorkspaces } from '../middleware/workspace.js'
 import { getDb } from '../db/index.js'
+import type { BotConversationEntry } from '@operationkit/shared'
 import { conversationInScope, conversationMessages, listConversations, type BotMessage } from '../services/agent-chat/bot-messaging.js'
 
 const router: Router = Router()
@@ -58,7 +59,7 @@ function usernames(ids: number[]): Map<number, string> {
   return new Map(rows.map(r => [r.id, r.username]))
 }
 
-function publicEntry(m: BotMessage, names: Map<number, string>) {
+function publicEntry(m: BotMessage, names: Map<number, string>): BotConversationEntry {
   return {
     id: m.id,
     kind: m.kind,

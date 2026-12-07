@@ -1,9 +1,10 @@
 # Guarded auto-deploy for Operation Kit Dev merges
 
 Card #901466. Owner decision #53 on card #901383 (option B, "Merges and deploys").
-Status: **design for the owner to approve.** The pull request also carries the guard
-(the decision code and its tests, `services/dev-ops/auto-deploy-guard.ts`), switched
-off and not wired to anything. Nothing deploys because of this pull request.
+Status: **design for the owner to approve.** The pull request also carried the guard
+(the decision code and its tests), switched off and not wired to anything. Nothing ever
+called it, so it was removed as dead code in card #902469 (audit F5); it is in git history
+before that change. Nothing deploys because of this design.
 
 ## Summary (one page)
 
@@ -107,7 +108,7 @@ runs a `main` nobody tested as a whole.
 
 ## 3. Hard refusals
 
-Each has one code in `decideDevAutoDeploy` and one test in `auto-deploy-guard.test.ts`.
+Each had one code in `decideDevAutoDeploy` and one test beside it (removed with the unwired guard in #902469; rebuild it from git history when this is wired).
 
 | refusal | code | exact check |
 |---|---|---|
@@ -210,10 +211,11 @@ mind later is a settings change, not code.
 
 ## Build status and follow-up cards
 
-**In this pull request:** `services/dev-ops/auto-deploy-guard.ts`: the decision
+**In the design pull request (#901466):** the guard module: the decision
 (`decideDevAutoDeploy`), the per-commit proof (`commitProvenanceGap`), the migration rule,
 the window and the policy reader (`readDevAutoDeployPolicy`, off without a row), with a test
-for every refusal above. **Nothing calls it.** No setting is written, no route or panel is
+for every refusal above. **Nothing called it**, so card #902469 (audit F5) removed it as dead
+code; it is in git history before that change. No setting is written, no route or panel is
 added, the tick is unchanged.
 
 **Follow-up cards (to file after the owner approves this design):**

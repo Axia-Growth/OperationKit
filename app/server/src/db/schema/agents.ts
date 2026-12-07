@@ -246,10 +246,10 @@ export function initAgentsSchema(db: Database.Database): void {
   }
 
   // Drop the agent_context CHECK. SQLite cannot ALTER a constraint, so the table
-  // is rebuilt column-for-column with the constraint omitted.
+  // is rebuilt from its stored SQL with only that CHECK removed.
   if (objectivesHasAgentContextCheck(db)) {
     console.log('[db] Rebuilding objectives table to DROP the agent_context CHECK constraint (registry is now the source of truth)...')
-    rebuildObjectivesTable(db, {})
+    rebuildObjectivesTable(db, {}, { stripChecks: ['agent_context'] })
   }
 
   adoptLegacyAgentRows(db)

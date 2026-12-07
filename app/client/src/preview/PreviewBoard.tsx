@@ -5,7 +5,6 @@ import { EmptyState } from '../components/ui/EmptyState'
 import { Skeleton } from '../components/ui/Skeleton'
 import { BoardSkeleton } from './BoardSkeleton'
 import {
-  OBJECTIVE_STATUSES,
   type Objective,
   type ObjectiveStatus,
   type Workspace,
@@ -17,7 +16,7 @@ import { useAuth } from '../context/AuthContext'
 import { useNavigate } from '../context/nav'
 import { groupObjectives } from '../lib/groupObjectives'
 import { scopeObjectives } from '../lib/scopeObjectives'
-import { boardColumnOf, orderBoardColumns } from '../lib/boardColumns'
+import { boardLaneOf, orderBoardLanes, LANE_META, type BoardLane } from '../lib/boardColumns'
 import {
   UNASSIGNED_TOKEN,
   matchesAssigneeFilter,
@@ -39,32 +38,55 @@ import { useWorkspaces } from '../hooks/useWorkspaces'
 import { ProjectFilterBar } from '../components/ProjectFilterBar'
 import { OwnerFilterSelect } from '../components/OwnerFilterSelect'
 import { api } from '../lib/api'
-import { STATUS_META } from '../components/design/primitives'
 import { SessionViewer } from '../components/SessionViewer'
 import { ObjectiveModal } from '../components/ObjectiveModal'
 import { ObjectiveSearchPanel } from '../components/lazy-overlays'
 import { NewWorkflowDialog } from '../components/jobs/NewWorkflowDialog'
-import { Button, Eyebrow } from '../components/ui'
+import { Button, StatusChip, Tabs } from '../components/ui'
 import { PreviewCard } from './PreviewCard'
 import { NeedsYouTriageBar } from '../components/NeedsYouTriageBar'
 import { pruneSelection, toggleSelection } from '../lib/triage'
 import { ColumnScroller } from './ColumnScroller'
+import { BoardCardDrawer } from './BoardCardDrawer'
 
 interface PreviewBoardProps {
   /** Selected org slugs. Empty = All organizations. */
   workspaces: Workspace[]
 }
 
-/** Empty-column copy (polish F8): a calm line about what lands here, instead
- *  of a blank strip under the column header. */
-const COLUMN_EMPTY: Record<ObjectiveStatus, { title: string; description: string }> = {
-  planning: { title: 'Nothing in planning', description: 'Project cards get a plan here for you to approve.' },
-  queue: { title: 'Queue is empty', description: 'Press New and describe the outcome you want. It waits here until a session starts.' },
-  working: { title: 'Nothing running', description: 'Cards with a live session show up here.' },
-  ai_review: { title: 'Nothing in AI review', description: 'Finished work is checked here before it reaches you.' },
-  review: { title: 'Nothing needs you', description: 'Cards waiting on your decision land here.' },
+/** Empty-lane copy (polish F8): a calm line about what lands here, instead
+ *  of a blank strip under the lane header. */
+const LANE_EMPTY: Record<BoardLane, { title: string; description: string }> = {
+  planning: { title: 'Nothing waiting to start', description: 'Press New and describe the outcome you want. Cards wait here until a session starts.' },
+  working: { title: 'Nothing running', description: 'Cards a bot is working on show up here.' },
+  needs: { title: 'Nothing needs you', description: 'Cards a bot is stuck on, or that ask you to decide, land here.' },
+  ready: { title: 'Nothing to review', description: 'Finished work waits here for you to look at it.' },
   done: { title: 'Nothing done yet', description: 'Finished cards collect here.' },
-  cancelled: { title: 'Nothing retired', description: 'Retired cards collect here.' },
+}
+
+/** Lane count chip: a quiet number; the two lanes that wait on a person carry their colour. */
+function LaneCount({ lane, count }: { lane: BoardLane; count: number }) {
+  if ((lane === 'needs' || lane === 'ready') && count > 0) {
+    return (
+      <StatusChip tone={LANE_META[lane].tone} dot={false} size="sm" className="tabular-nums">
+        <span data-testid={`column-count-${lane}`}>{count}</span>
+      </StatusChip>
+    )
+  }
+  return (
+    <span data-testid={`column-count-${lane}`} className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-pill bg-inset px-1.5 text-caption tabular-nums text-secondary">
+      {count}
+    </span>
+  )
+}
+
+/** The dot before a lane name: the lane's signal colour. */
+const LANE_DOT: Record<BoardLane, string> = {
+  planning: 'bg-[color:var(--text-tertiary)]',
+  working: 'bg-accent-solid',
+  needs: 'bg-sig-needs',
+  ready: 'bg-sig-review',
+  done: 'bg-sig-ok',
 }
 
 export function PreviewBoard({ workspaces }: PreviewBoardProps) {
@@ -77,6 +99,9 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
   const { user } = useAuth()
   const navigate = useNavigate()
   const [sessionObjective, setSessionObjective] = useState<Objective | null>(null)
+  // obj 902312: a card click opens the Calm card drawer; "Open full card" in it
+  // opens the full viewer (sessionObjective) exactly as a click used to.
+  const [drawerObjective, setDrawerObjective] = useState<Objective | null>(null)
   const [modalOpen, setModalOpen] = useState(false)
   const [editingObjective, setEditingObjective] = useState<Objective | null>(null)
   const [searchOpen, setSearchOpen] = useSlashSearch()
@@ -243,12 +268,12 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
   )
 
   const grouped = useMemo(() => {
-    const map: Record<ObjectiveStatus, Objective[]> = {
-      planning: [], queue: [], working: [], ai_review: [], review: [], done: [], cancelled: [],
+    const map: Record<BoardLane, Objective[]> = {
+      planning: [], working: [], needs: [], ready: [], done: [],
     }
     for (const obj of filteredTopLevel) {
-      const col = boardColumnOf(obj, childrenByParent.get(obj.id))
-      map[col]?.push(obj)
+      const lane = boardLaneOf(obj, childrenByParent.get(obj.id))
+      if (lane) map[lane].push(obj)
     }
     const seen = new Set(map.done.map(o => o.id))
     for (const o of doneObjectives) {
@@ -265,15 +290,18 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
     return map
   }, [filteredTopLevel, childrenByParent, doneObjectives, selectedAssignees, projectSel])
 
-  const columns = useMemo(() => {
-    const transient: ObjectiveStatus[] = ['planning', 'ai_review']
-    const cols = OBJECTIVE_STATUSES.filter(s => {
-      if (s === 'cancelled') return false
-      if (transient.includes(s)) return grouped[s].length > 0
-      return true
-    })
-    return orderBoardColumns(cols, isMobile)
-  }, [grouped, isMobile])
+  // obj 902312 (Figma 36:2923): always the same five lanes, Planning · Working ·
+  // Needs you · Ready for review · Done. A phone shows one lane at a time
+  // under a tab row (Figma 38:395) in that same order; it opens on the lane
+  // that waits on the person (Needs you, else Ready for review, else Working).
+  const columns = orderBoardLanes(isMobile)
+  const [mobileLane, setMobileLane] = useState<BoardLane | null>(null)
+  const shownMobileLane: BoardLane = mobileLane
+    ?? (grouped.needs.length > 0 ? 'needs' : grouped.ready.length > 0 ? 'ready' : 'working')
+
+  // The cards that wait on a person: Needs you + Ready for review. Together
+  // they are exactly the old Needs You column (review cards with nobody on them).
+  const personCards = useMemo(() => [...grouped.needs, ...grouped.ready], [grouped.needs, grouped.ready])
 
   // ── Needs You bulk triage (obj 900869) ───────────────────────────────────
   // Selection lives only in this view. It is always pruned to the cards the
@@ -282,11 +310,11 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
   const [triageMode, setTriageMode] = useState(false)
   const [triageSel, setTriageSel] = useState<Set<number>>(() => new Set())
   const [triageAnchor, setTriageAnchor] = useState<number | null>(null)
-  const needsYouIds = useMemo(() => grouped.review.map(o => o.id), [grouped.review])
+  const needsYouIds = useMemo(() => personCards.map(o => o.id), [personCards])
   const triageSelected = useMemo(() => {
     const live = pruneSelection(triageSel, needsYouIds)
-    return grouped.review.filter(o => live.has(o.id))
-  }, [triageSel, needsYouIds, grouped.review])
+    return personCards.filter(o => live.has(o.id))
+  }, [triageSel, needsYouIds, personCards])
   const toggleTriage = useCallback((id: number, shift: boolean) => {
     setTriageSel(prev => toggleSelection(pruneSelection(prev, needsYouIds), id, { range: shift, anchor: triageAnchor, order: needsYouIds }))
     setTriageAnchor(id)
@@ -301,7 +329,7 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
   }, [triageMode, needsYouIds.length, exitTriage])
 
   const handleOpen = useCallback((o: Objective) => {
-    setSessionObjective(o)
+    setDrawerObjective(o)
   }, [])
 
   const handleNewObjective = useCallback(() => {
@@ -330,11 +358,115 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
   const openObjectiveById = useCallback(async (id: number) => {
     try {
       const full = await api.get<Objective>(`/objectives/${id}`)
-      setSessionObjective(full)
+      setDrawerObjective(full)
     } catch {
       /* search result may 404 if RBAC hides it */
     }
   }, [])
+
+  // The card open in the drawer, read from the live lists so a status move
+  // (or a push from another tab) shows in the drawer straight away.
+  const liveDrawerObjective = useMemo(() => {
+    if (!drawerObjective) return null
+    const id = drawerObjective.id
+    const fromLists = objectives.find(o => o.id === id) ?? doneObjectives.find(o => o.id === id)
+    return fromLists ? { ...drawerObjective, ...fromLists } : drawerObjective
+  }, [drawerObjective, objectives, doneObjectives])
+
+  const renderLane = (lane: BoardLane, mobile: boolean) => {
+    const cards = grouped[lane]
+    const waitsOnPerson = lane === 'needs' || lane === 'ready'
+    return (
+      <section
+        key={lane}
+        data-status={lane}
+        aria-label={LANE_META[lane].label}
+        className={mobile
+          ? 'cc-ws-col min-h-0 w-full flex-1 overflow-hidden'
+          // Five lanes share the width (all five fit at 1440); below ~256px each the
+          // strip scrolls sideways with the ColumnScroller arrows.
+          : 'cc-ws-col max-h-full w-[256px] max-w-[360px] flex-1 shrink-0 overflow-hidden'}
+      >
+        {/* Header text sits on the same left edge as the card text below:
+            the list's px-2 + the card's 1px border + its px-3 (polish F4). */}
+        <div className="flex items-center px-2 pb-2 pt-3">
+          <div className="flex flex-1 items-center gap-2 border-x border-transparent px-3">
+            <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-pill ${LANE_DOT[lane]}`} />
+            <h2 className="text-label text-primary">{LANE_META[lane].label}</h2>
+            <LaneCount lane={lane} count={cards.length} />
+            {waitsOnPerson && cards.length > 0 && !triageMode && (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => setTriageMode(true)}
+                data-testid="triage-toggle"
+                title="Select cards that wait on you to approve, reassign or dismiss them in a batch"
+                leftIcon={<ListChecks className="h-3.5 w-3.5" aria-hidden="true" />}
+                className="-my-1 ml-auto text-secondary"
+              >
+                Select
+              </Button>
+            )}
+          </div>
+        </div>
+        {/* obj 901131: the list scrolls down only. overflow-y:auto alone makes
+            overflow-x auto too, so one over-wide card used to scroll the
+            whole lane sideways and the tiles drifted left. */}
+        <div data-testid={`column-list-${lane}`} className="min-h-0 min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden px-2 pb-3">
+          {cards.length === 0 && (lane !== 'done' || (doneLoaded && !doneLoading && !doneHasMore)) && (
+            <EmptyState
+              compact
+              icon={<Inbox className="h-5 w-5" aria-hidden="true" />}
+              title={LANE_EMPTY[lane].title}
+              description={LANE_EMPTY[lane].description}
+              className="px-2"
+            />
+          )}
+          {cards.map(obj => (
+            <PreviewCard
+              key={obj.id}
+              objective={obj}
+              lane={lane}
+              children={childrenByParent.get(obj.id)}
+              onOpen={handleOpen}
+              onChangeStatus={handleChangeStatus}
+              selectable={triageMode && waitsOnPerson}
+              selected={triageMode && waitsOnPerson && triageSel.has(obj.id)}
+              onToggleSelect={toggleTriage}
+              active={drawerObjective?.id === obj.id}
+            />
+          ))}
+          {lane === 'done' && (
+            <>
+              {doneLoading && (
+                <div className="space-y-2" role="status" aria-busy="true" aria-label="Loading done cards">
+                  <Skeleton className="h-14 w-full rounded-md" />
+                  <Skeleton className="h-14 w-full rounded-md" />
+                </div>
+              )}
+              {!doneLoading && (doneHasMore || !doneLoaded) && (
+                <Button
+                  size="sm"
+                  onClick={() => loadMoreDone()}
+                  className="w-full border-dashed bg-transparent text-caption text-secondary"
+                >
+                  {doneLoaded ? 'Load more done' : 'Load done'}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => navigate('/archive')}
+                className="w-full text-caption text-secondary"
+              >
+                View full archive
+              </Button>
+            </>
+          )}
+        </div>
+      </section>
+    )
+  }
 
   if (loading) {
     return <BoardSkeleton />
@@ -383,17 +515,26 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
         </div>
 
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          {/* obj 900669 — the "need you" count is the Needs You column's own
-              length (same array, same filters), so the header can never report
-              fewer cards than the column shows. Cards with an agent still
-              running on them sit in Working, not here (boardColumnOf). */}
-          {grouped.review.length > 0 && (
+          {/* obj 900669 / 902312 — each count is its lane's own length (same
+              array, same filters), so the header can never disagree with the
+              lanes. Needs you is orange, Ready for review is violet. Cards with
+              an agent still running on them sit in Working (boardColumnOf). */}
+          {grouped.needs.length > 0 && (
             <span
               data-testid="board-needs-you-count"
-              className="hidden items-center gap-1 whitespace-nowrap text-xs text-fg-1 sm:inline-flex"
+              className="hidden items-center gap-1 whitespace-nowrap text-caption text-secondary sm:inline-flex"
             >
-              <span className="font-mono font-semibold text-accent">{grouped.review.length}</span>
+              <span className="font-mono font-semibold text-sig-needs-text">{grouped.needs.length}</span>
               need you
+            </span>
+          )}
+          {grouped.ready.length > 0 && (
+            <span
+              data-testid="board-ready-count"
+              className="hidden items-center gap-1 whitespace-nowrap text-caption text-secondary sm:inline-flex"
+            >
+              <span className="font-mono font-semibold text-sig-review-text">{grouped.ready.length}</span>
+              to review
             </span>
           )}
           <span
@@ -498,7 +639,7 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
       {triageMode && (
         <NeedsYouTriageBar
           selected={triageSelected}
-          columnCount={grouped.review.length}
+          columnCount={personCards.length}
           onSelectAll={() => setTriageSel(new Set(needsYouIds))}
           onClear={() => setTriageSel(new Set())}
           onExit={exitTriage}
@@ -510,89 +651,26 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
           }}
         />
       )}
-      <ColumnScroller className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-3 sm:p-4">
-        {columns.map(status => (
-          <section key={status} data-status={status} className="cc-ws-col max-h-full w-[300px] shrink-0 overflow-hidden">
-            {/* Header text sits on the same left edge as the card text below:
-                the list's px-2 + the card's 1px border + its px-3 (polish F4). */}
-            <div className="flex items-center px-2 pb-2 pt-2.5">
-              <div className="flex flex-1 items-center border-x border-transparent px-3">
-                <Eyebrow className="text-fg-2">{STATUS_META[status].label}</Eyebrow>
-                {status === 'review' && grouped.review.length > 0 && !triageMode && (
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => setTriageMode(true)}
-                    data-testid="triage-toggle"
-                    title="Select cards in Needs You to approve, reassign or dismiss them in a batch"
-                    leftIcon={<ListChecks className="h-3.5 w-3.5" aria-hidden="true" />}
-                    className="-my-1 ml-2 text-fg-2"
-                  >
-                    Select
-                  </Button>
-                )}
-                <span data-testid={`column-count-${status}`} className="ml-auto text-xs tabular-nums text-fg-3">{grouped[status].length}</span>
-              </div>
-            </div>
-            {/* obj 901131: the list scrolls down only. overflow-y:auto alone makes
-                overflow-x auto too, so one over-wide card used to scroll the
-                whole lane sideways and the tiles drifted left. */}
-            <div data-testid={`column-list-${status}`} className="min-h-0 min-w-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden px-2 pb-3">
-              {grouped[status].length === 0 && (status !== 'done' || (doneLoaded && !doneLoading && !doneHasMore)) && (
-                <EmptyState
-                  compact
-                  icon={<Inbox className="h-5 w-5" aria-hidden="true" />}
-                  title={COLUMN_EMPTY[status].title}
-                  description={COLUMN_EMPTY[status].description}
-                  className="px-2"
-                />
-              )}
-              {grouped[status].map(obj => (
-                <PreviewCard
-                  key={obj.id}
-                  objective={obj}
-                  children={childrenByParent.get(obj.id)}
-                  onOpen={handleOpen}
-                  onEdit={handleEditObjective}
-                  onChangeStatus={handleChangeStatus}
-                  showOrgChip={workspaces.length !== 1}
-                  workspaceLabel={orgLabelOf}
-                  selectable={triageMode && status === 'review'}
-                  selected={triageMode && status === 'review' && triageSel.has(obj.id)}
-                  onToggleSelect={toggleTriage}
-                />
-              ))}
-              {status === 'done' && (
-                <>
-                  {doneLoading && (
-                    <div className="space-y-2" role="status" aria-busy="true" aria-label="Loading done cards">
-                      <Skeleton className="h-14 w-full rounded-md" />
-                      <Skeleton className="h-14 w-full rounded-md" />
-                    </div>
-                  )}
-                  {!doneLoading && (doneHasMore || !doneLoaded) && (
-                    <Button
-                      size="sm"
-                      onClick={() => loadMoreDone()}
-                      className="w-full border-dashed bg-transparent text-xs text-fg-2"
-                    >
-                      {doneLoaded ? 'Load more done' : 'Load done'}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => navigate('/archive')}
-                    className="w-full text-xs text-fg-2"
-                  >
-                    View full archive
-                  </Button>
-                </>
-              )}
-            </div>
-          </section>
-        ))}
-      </ColumnScroller>
+      {isMobile ? (
+        // Phone (Figma 38:395): one lane at a time under a tab row.
+        <div className="flex min-h-0 flex-1 flex-col">
+          <Tabs
+            label="Board lanes"
+            items={columns.map(l => ({ key: l, label: LANE_META[l].short, count: grouped[l].length }))}
+            value={shownMobileLane}
+            onChange={k => setMobileLane(k as BoardLane)}
+            className="px-3"
+            rootClassName="flex min-h-0 flex-1 flex-col"
+            panelClassName="flex min-h-0 flex-1 flex-col p-3"
+          >
+            {renderLane(shownMobileLane, true)}
+          </Tabs>
+        </div>
+      ) : (
+        <ColumnScroller className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-3 sm:p-4">
+          {columns.map(lane => renderLane(lane, false))}
+        </ColumnScroller>
+      )}
       </>)}
 
       {/* Mounted only while open, like ObjectiveModal below: the board does not
@@ -628,6 +706,23 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
             void handleChangeStatus(id, target)
             handleModalClose()
           }}
+        />
+      )}
+
+      {liveDrawerObjective && !sessionObjective && (
+        <BoardCardDrawer
+          key={liveDrawerObjective.id}
+          objective={liveDrawerObjective}
+          subCards={childrenByParent.get(liveDrawerObjective.id)}
+          onClose={() => setDrawerObjective(null)}
+          onChangeStatus={handleChangeStatus}
+          onOpenFull={o => setSessionObjective(o)}
+          onEdit={o => {
+            setDrawerObjective(null)
+            handleEditObjective(o)
+          }}
+          onOpenCard={c => setDrawerObjective(c)}
+          workspaceLabel={orgLabelOf}
         />
       )}
 

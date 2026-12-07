@@ -104,6 +104,7 @@ export function extractObjectiveId(branch: string | null | undefined, title: str
 // ESC byte as the LITERAL two-char caret sequence `^[` (0x5e 0x5b), NOT the 0x1b control
 // byte — so we match BOTH forms. Also drop the `⎯` box-drawing decoration vitest wraps
 // around its "Failed Tests N" banner, and any orphan trailing `^[`.
+// eslint-disable-next-line no-control-regex -- intentional: strips ANSI escapes
 const ANSI_RE = /(?:\x1b|\^\[)\[[0-9;]*[A-Za-z]/g
 const DECORATION_RE = /[⎯─]{2,}/g
 /** `gh run view --log-failed` prefixes every line with `<job>\t<step>\t<ISO ts> `.

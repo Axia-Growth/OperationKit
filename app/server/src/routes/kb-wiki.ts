@@ -27,6 +27,8 @@
  *   GET  /api/kb-wiki/graph/related?workspace=&page=&depth=   pages connected to one page (link graph, obj 720162)
  *   GET  /api/kb-wiki/graph/who-knows?workspace=&topic=      people linked to a topic, best-sourced first
  *   GET  /api/kb-wiki/graph/unresolved?workspace=&limit=     links that point at no indexed page (obj 900815)
+ *   GET  /api/kb-wiki/graph/access?workspace=          who can see what: roles + the folders each reaches (Memory page, obj 902314)
+ *   GET  /api/kb-wiki/notes?workspace=&q=&offset=&limit=   one page of notes from the graph index, newest first (obj 902314)
  *
  * Internal (localhost only), for board-card sessions filing answers with curl:
  *   POST /api/internal/kb-wiki/answers {workspace, question, answer, sources, filed_by}
@@ -39,7 +41,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import multer from 'multer'
-import { requireAuth, requireAdmin, type AuthRequest } from '../middleware/auth.js'
+import { isBrowserPerson, requireAuth, requireAdmin, type AuthRequest } from '../middleware/auth.js'
 import { userHasWorkspace } from '../middleware/workspace.js'
 import { isLocalhost } from '../lib/is-localhost.js'
 import { getDb } from '../db/index.js'
@@ -47,9 +49,10 @@ import { getWorkspace } from '../services/workspaces.js'
 import { workspaceKbRoot } from '../services/doc-ingest/kb-paths.js'
 import { ingestEnabled, startDrain } from '../services/doc-ingest/service.js'
 import { generatedPagePath, onWikiCompiled, readPage, scanWiki } from '../services/kb-wiki/wiki.js'
-import { MAX_RELATED_DEPTH, MAX_WORKSPACE_GRAPH_NODES, kbRelated, kbWhoKnows, kbWorkspaceGraph, readUnresolved, syncGraph } from '../services/kb-wiki/graph.js'
-import { graphScanOptions, syncWorkspaceGraph, workspaceForKbRoot } from '../services/kb-wiki/graph-sync.js'
+import { MAX_RELATED_DEPTH, MAX_WORKSPACE_GRAPH_NODES, kbRelated, kbWhoKnows, kbWorkspaceGraph, readUnresolved } from '../services/kb-wiki/graph.js'
+import { invalidateGraphSync, syncWorkspaceGraph, workspaceForKbRoot } from '../services/kb-wiki/graph-sync.js'
 import { workspaceGraphLayout } from '../services/kb-wiki/graph-layout.js'
+import { MAX_NOTES_PAGE, memoryAccess, memoryNotesPage } from '../services/kb-wiki/memory-access.js'
 import { checkAndFileAnswer } from '../services/kb-wiki/answers.js'
 import { listHeldAnswers, reviewAnswer, type ReviewDecision } from '../services/kb-wiki/answer-check.js'
 import { wikiLlm } from '../services/kb-wiki/llm.js'
@@ -59,7 +62,6 @@ import { getWikiSettings, saveWikiSettings, type WikiSettings } from '../service
 import { rebuildWiki } from '../services/kb-wiki/rebuild.js'
 import { CuratorError, acceptLightTouch, acceptProposal, readCuratorState, rejectProposal, type Decider } from '../services/kb-wiki/curator.js'
 import { runCuratorForWorkspace } from '../services/kb-wiki/scheduler.js'
-import { authenticatedViaCookie } from '../lib/message-provenance.js'
 import { IMPORTS_STATE_DIR, INDEX_PAGE, LOG_PAGE, isProtectedPath } from '../services/kb-wiki/paths.js'
 import {
   ImportNotFoundError, cancelImport, createImport, isImporting, listImports, listItems, pauseImport,
@@ -147,7 +149,10 @@ router.get('/page', (req: AuthRequest, res) => {
 // answers, lint, rebuild) refreshes that workspace's rows, re-reading only changed files.
 onWikiCompiled(kb => {
   const ws = workspaceForKbRoot(kb)
-  if (ws) syncGraph(getDb(), ws, kb, graphScanOptions(ws))
+  if (ws) {
+    invalidateGraphSync(ws)
+    syncWorkspaceGraph(ws)
+  }
 })
 
 function intArg(v: unknown, dflt: number, min: number, max: number): number {
@@ -206,6 +211,30 @@ router.get('/graph/unresolved', (req: AuthRequest, res) => {
   try {
     syncWorkspaceGraph(ws)
     res.json(readUnresolved(getDb(), ws, { limit: intArg(req.query.limit, 200, 1, 1000) }))
+  } catch (err) { fail(res, err, 500) }
+})
+
+// ── Memory page (obj 902314): who can see what, and the notes list ─────────
+// Both read-only and bounded. Access follows folders: there is no per-note tag rule on the server.
+
+router.get('/graph/access', (req: AuthRequest, res) => {
+  const ws = resolveWorkspace(req, res); if (!ws) return
+  try {
+    syncWorkspaceGraph(ws)
+    res.setHeader('Cache-Control', 'private, no-cache')
+    res.json({ root: workspaceKbRoot(ws), ...memoryAccess(getDb(), ws, workspaceKbRoot(ws)) })
+  } catch (err) { fail(res, err, 500) }
+})
+
+router.get('/notes', (req: AuthRequest, res) => {
+  const ws = resolveWorkspace(req, res); if (!ws) return
+  try {
+    syncWorkspaceGraph(ws)
+    const q = typeof req.query.q === 'string' ? req.query.q : ''
+    res.json({
+      root: workspaceKbRoot(ws),
+      ...memoryNotesPage(getDb(), ws, { q, offset: intArg(req.query.offset, 0, 0, 1_000_000), limit: intArg(req.query.limit, 50, 1, MAX_NOTES_PAGE) }),
+    })
   } catch (err) { fail(res, err, 500) }
 })
 
@@ -463,7 +492,7 @@ function deciderFor(req: AuthRequest): Decider {
     admin: u.role === 'admin',
     // A person = signed in as a user (cookie or a user's own bearer JWT). Agent keys, legacy API keys
     // and card-browser sessions are bots, never a person deciding.
-    browser: !req.agentKey && req.authVia === 'session' && authenticatedViaCookie(req),
+    browser: isBrowserPerson(req),
     person: !req.agentKey && req.authVia === 'session',
   }
 }

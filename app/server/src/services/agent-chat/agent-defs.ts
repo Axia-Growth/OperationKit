@@ -21,12 +21,23 @@ import { ALL_TOOLS_TOKENS, KNOWN_TOOL_NAMES } from './tool-names.js'
 import type { BotConfig, BotFileDefaults } from './bot-config.js'
 import { DEFAULT_BRAND_NAME, resolveBrandName } from '../branding-config.js'
 
-export const CHAT_PROVIDERS = ['claude', 'anthropic', 'openai', 'xai', 'openai-compatible', 'demo'] as const
-export type ChatProviderId = (typeof CHAT_PROVIDERS)[number]
+import {
+  AGENT_COLOURS,
+  CHAT_PROVIDERS,
+  type AgentColour,
+  type AgentLoadProblem,
+  type AgentSource,
+  type ChatProviderId,
+} from '../../../../shared/types-agent-chat.js'
 
-/** Named colours → the agent-* design tokens on the client. */
-export const AGENT_COLOURS = ['blue', 'pink', 'green', 'amber', 'grey'] as const
-export type AgentColour = (typeof AGENT_COLOURS)[number]
+export {
+  AGENT_COLOURS,
+  CHAT_PROVIDERS,
+  type AgentColour,
+  type AgentLoadProblem,
+  type AgentSource,
+  type ChatProviderId,
+} from '../../../../shared/types-agent-chat.js'
 
 export interface AgentSchedule { name: string; cron: string; prompt: string }
 
@@ -63,20 +74,6 @@ export interface ChatAgent {
    * owner_bot or chat reference written as "Operation Kit Dev" keeps resolving.
    */
   aliases?: string[]
-}
-
-export type AgentSource = 'file' | 'demo' | 'builtin'
-
-export interface AgentLoadProblem {
-  slug: string
-  file: string
-  errors: string[]
-  /**
-   * Set when this is a broken INSTALL file whose slug also ships with the app
-   * (obj 900954). The shipped bot is held back rather than quietly taking the
-   * broken file's place, so the bot is missing until the file is fixed.
-   */
-  withheld?: 'builtin' | 'demo'
 }
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/

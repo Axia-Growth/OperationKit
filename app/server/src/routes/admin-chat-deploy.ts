@@ -5,17 +5,16 @@
  *
  *   GET /api/admin/chat-deploy → { enabled, can_manage, bots, last }
  *   PUT /api/admin/chat-deploy { enabled } → owner signed in in the browser ONLY
- *       (isOwnerBrowserSession: admin + session cookie, no agent key / bearer).
+ *       (isBrowserAdmin: admin + session cookie, no agent key / bearer / card browser).
  *
  * Switching it on deploys nothing: it only lets the chat tool act when the owner
  * asks for a deploy in chat. Off by default.
  */
 import { Router } from 'express'
-import type { AuthRequest } from '../middleware/auth.js'
+import { isBrowserAdmin, type AuthRequest } from '../middleware/auth.js'
 import { getDb } from '../db/index.js'
 import { chatDeployBots, isChatDeployEnabled, lastChatDeploy, setChatDeployEnabled } from '../services/chat-deploy.js'
-import { isOwnerBrowserSession } from './agent-chat-delegations.js'
-import { logActivity } from './feed.js'
+import { logActivity } from '../services/activity-log.js'
 
 const router = Router()
 
@@ -23,14 +22,14 @@ router.get('/chat-deploy', (req: AuthRequest, res) => {
   const db = getDb()
   res.json({
     enabled: isChatDeployEnabled(db),
-    can_manage: isOwnerBrowserSession(req),
+    can_manage: isBrowserAdmin(req),
     bots: chatDeployBots(db),
     last: lastChatDeploy(db),
   })
 })
 
 router.put('/chat-deploy', (req: AuthRequest, res) => {
-  if (!isOwnerBrowserSession(req)) {
+  if (!isBrowserAdmin(req)) {
     res.status(403).json({ error: 'Only the owner, signed in in the browser, can switch deploy on your word on or off.', code: 'owner_only' })
     return
   }

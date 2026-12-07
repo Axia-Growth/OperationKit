@@ -10,14 +10,16 @@ import { getDb } from '../db/index.js'
 import { type AuthRequest } from '../middleware/auth.js'
 import type { Objective, SessionMessage, ThreadTimeline } from '@operationkit/shared'
 import { buildThreadTimelineCached } from '../services/thread-timeline.js'
+import { lastNonNote } from '../services/stream-parser.js'
 import { isVerifiedOwner, senderFromRequest } from '../lib/message-provenance.js'
-import { SESSION_SECRET_ACCESS_FLAG, readSettingFlag } from '../lib/session-trust.js'
+import { SESSION_SECRET_ACCESS_FLAG } from '../lib/session-trust.js'
+import { readFlag } from '../lib/settings.js'
 import { captureOwnerPastedSecrets } from '../services/chat-secret-capture.js'
 import { getSessionOutput, getSessionJsonlPath, sendFollowUp, recordFollowUpInJsonl, followUpSessionText, getSessionState, transcriptPathFor } from '../services/session-manager.js'
 import { holdPollerForRespawn, respawnHoldGraceMs } from '../services/session-followup.js'
 import { checkHumanTerminalReactivation } from '../services/objective-audit.js'
 import { broadcast } from '../ws/index.js'
-import { mapObjective, requireOwnership } from './objectives-helpers.js'
+import { mapObjective, requireOwnership } from '../services/objectives-helpers.js'
 import { listObjectiveThreadSessionIds, resolveFollowUpSessionId } from '../services/objective-sessions.js'
 import { isLockedStatus, runMachineStatusUpdate } from '../lib/status-lock.js'
 
@@ -43,10 +45,10 @@ import {
 import { appendVisibleError } from '../services/unanswered-followup.js'
 import { decideDelegatedApproval, recordDelegatedApproval } from '../services/delegated-approvals.js'
 import { cardHasPr } from '../services/grant-merge.js'
-import { runGrantApprovedMerge } from './grant-merge-route.js'
+import { agentKeyMergeOwnCardRefusal, runGrantApprovedMerge } from '../services/grant-merge-approved.js'
 import { chatBotForDeclared } from '../services/bots/register-chat-bot.js'
 import { listAgents } from '../services/agent-chat/engine.js'
-import { logActivity } from './feed.js'
+import { logActivity } from '../services/activity-log.js'
 
 // Default cap on the non-incremental first-open payload: the most recent N
 // messages. Older history loads on demand via ?from&to; the live tail via
@@ -175,8 +177,10 @@ router.get('/:id/output', (req: AuthRequest, res) => {
   const needsEndIndicator = (() => {
     if (objective.status === 'working') return false
     if (allMessages.length === 0) return false
-    const last = allMessages[allMessages.length - 1]
-    if (last.type === 'result') return false
+    // An informational note written after the result (obj 902431, e.g. the
+    // CI-cost push count) is not a missing completion message.
+    const last = lastNonNote(allMessages)
+    if (!last || last.type === 'result') return false
     const recentResult = [...allMessages].reverse().find(m => m.type === 'result' || m.type === 'error')
     if (recentResult?.text && /hit your limit|rate.?limit|usage limit/i.test(recentResult.text)) return false
     return true
@@ -406,6 +410,13 @@ router.post('/:id/message', async (req: AuthRequest, res) => {
   // merges nothing, leaves the card where it is, and is not delivered to the
   // worker. auto_merge_enabled is not involved.
   if (delegation.kind === 'allowed' && delegation.action === 'merge' && cardHasPr(objective) && req.agentKey) {
+    // obj 902378 — only the bot's OWN card, the same rule as chat and standing merge.
+    const notOwn = agentKeyMergeOwnCardRefusal(objective, delegation, String(message), { id: req.agentKey.id, label: req.agentKey.label }, req.user?.username ?? 'unknown',
+      botId => chatBotForDeclared(botId, listAgents().agents, db)?.bot.agent_slugs ?? [])
+    if (notOwn) {
+      res.status(notOwn.status).json(notOwn.body)
+      return
+    }
     const r = await runGrantApprovedMerge(req, objective, delegation, String(message))
     res.status(r.status).json(r.body)
     return
@@ -479,7 +490,7 @@ router.post('/:id/message', async (req: AuthRequest, res) => {
   }
   // obj 718944: the verified owner pasted a credential → move it into the
   // workspace store, send/store only [REDACTED:NAME], flag it to rotate later.
-  if (isVerifiedOwner(sender) && readSettingFlag(SESSION_SECRET_ACCESS_FLAG)) {
+  if (isVerifiedOwner(sender) && readFlag(getDb, SESSION_SECRET_ACCESS_FLAG)) {
     fullMessage = captureOwnerPastedSecrets(objective, fullMessage, { id: req.user!.id, username: req.user!.username }).text
   }
 
@@ -539,6 +550,27 @@ router.post('/:id/message', async (req: AuthRequest, res) => {
   // cleanup on the session we are about to respawn — the one message is in the
   // thread but the card never visibly starts.
   const releaseRespawnHold = holdPollerForRespawn(existingSessionId)
+  // Write the follow-up into jsonl BEFORE the status flip and the 200, so the
+  // next timeline poll can show the bubble even if spawn is still in flight (or
+  // later throws). F10 (obj 902474): this used to run AFTER the card was set to
+  // `working` and broadcast, so a disk error (ENOSPC, EACCES) answered 500/507
+  // and left the card stuck in `working` with no worker. Failing first means
+  // nothing has changed yet; the carried queue goes back for the next try.
+  try {
+    recordFollowUpInJsonl(existingSessionId, fullMessage, undefined, sender)
+    noteDelegatedApproval(existingSessionId)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    console.error('[objectives] message → jsonl write failed for %s:', req.params.id, err)
+    releaseRespawnHold()
+    if (carried.length > 0) { try { releaseFollowUps(db, carried.map(c => c.id)) } catch { /* ignore */ } }
+    if (code === 'ENOSPC') {
+      res.status(507).json({ error: 'Disk is full — message not sent. Cleanup is running; retry in a minute.' })
+      return
+    }
+    res.status(500).json({ error: 'Failed to record message' })
+    return
+  }
   runMachineStatusUpdate(
     db,
     "UPDATE objectives SET status = 'working', session_id = ?, updated_at = datetime('now') WHERE id = ?",
@@ -549,22 +581,6 @@ router.post('/:id/message', async (req: AuthRequest, res) => {
     db.prepare('SELECT * FROM objectives WHERE id = ?').get(req.params.id) as Objective
   )
   broadcast({ type: 'objective_updated', payload: updated })
-  // Write the follow-up into jsonl BEFORE 200 so the next timeline poll can
-  // show the bubble even if spawn is still in flight (or later throws).
-  try {
-    recordFollowUpInJsonl(existingSessionId, fullMessage, undefined, sender)
-    noteDelegatedApproval(existingSessionId)
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException)?.code
-    console.error('[objectives] message → jsonl write failed for %s:', req.params.id, err)
-    releaseRespawnHold()
-    if (code === 'ENOSPC') {
-      res.status(507).json({ error: 'Disk is full — message not sent. Cleanup is running; retry in a minute.' })
-      return
-    }
-    res.status(500).json({ error: 'Failed to record message' })
-    return
-  }
   res.json(updated)
 
   // Defer the spawn so it runs after the response is flushed. A throw here can no

@@ -25,33 +25,25 @@
  */
 import { Router, type Response } from 'express'
 import type { DelegationGrantsResponse } from '@operationkit/shared'
-import type { AuthRequest } from '../middleware/auth.js'
+import { isBrowserAdmin, type AuthRequest } from '../middleware/auth.js'
 import { getDb } from '../db/index.js'
 import { findAgent } from '../services/agent-chat/engine.js'
 import type { ChatAgent } from '../services/agent-chat/agent-defs.js'
 import type { BotDefinition } from '../services/bots/bot-registry.js'
 import { chatBotIdentity, registerChatBot, registrationOptions, type ChatBotIdentity } from '../services/bots/register-chat-bot.js'
 import { listWorkspaces } from '../services/workspaces.js'
-import { authenticatedViaCookie } from '../lib/message-provenance.js'
 import {
   createGrant,
   DelegationError,
   listGrantsForBot,
   revokeGrant,
 } from '../services/delegated-approvals.js'
-import { logActivity } from './feed.js'
+import { logActivity } from '../services/activity-log.js'
 
 const router: Router = Router()
 
 /** The signed-in owner, in the browser. Everything else is refused. */
-export function isOwnerBrowserSession(req: AuthRequest): boolean {
-  return (
-    req.user?.role === 'admin' &&
-    req.authVia === 'session' &&
-    !req.agentKey &&
-    authenticatedViaCookie(req)
-  )
-}
+export const isOwnerBrowserSession = isBrowserAdmin
 
 function ownerOr403(req: AuthRequest, res: Response): boolean {
   if (isOwnerBrowserSession(req)) return true

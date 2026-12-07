@@ -179,8 +179,10 @@ describe('normalizeAnchor + fingerprint (spec §C.2 dedup)', () => {
     expect(fingerprint('cc', 'tool_error', 'same')).not.toBe(fingerprint('other', 'tool_error', 'same'))
   })
 
-  it('is a 40-char sha1 hex digest', () => {
-    expect(fingerprint('cc', 'tool_error', 'x')).toMatch(/^[0-9a-f]{40}$/)
+  it('is a 64-char sha256 hex digest (obj 902541: no longer sha1)', () => {
+    expect(fingerprint('cc', 'tool_error', 'x')).toMatch(/^[0-9a-f]{64}$/)
+    // sha256('cc|tool_error|x'), pinned so a silent hash change is caught.
+    expect(fingerprint('cc', 'tool_error', 'x')).toBe('eac2516c33f8e7423c62bfdf7e73480bafee3f5683a10a9282e505ded53a5d46')
   })
 })
 

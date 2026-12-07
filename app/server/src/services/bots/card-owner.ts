@@ -64,6 +64,15 @@ export interface OwnedCard {
 export interface CardOwnerOptions {
   /** Installed chat bots. Default: the agent files loaded on this install. */
   chatBots?: ChatBotRef[]
+  /**
+   * The chat bot the caller is acting as (a chat turn, a bot's Work tab). It is
+   * installed by definition, so it counts as a chat bot even when the agent-file
+   * list does not carry it (e.g. a bot-page-only or test bot). It also answers
+   * to the registry bot `botForAgentSlug` gives it: that is the `owner_bot` the
+   * platform writes on the cards this bot files (`ownerBotName`), matched by
+   * id or name when no registry entry lists its slug.
+   */
+  actingBot?: ChatBotRef
 }
 
 const CHAT_BOT_CACHE_MS = 30_000
@@ -101,7 +110,9 @@ const lower = (v: unknown): string => String(v ?? '').trim().toLowerCase()
 export function cardOwnerResolver(db: Database, opts: CardOwnerOptions = {}): (card: OwnedCard) => CardOwnerBot | null {
   let bots: BotDefinition[]
   try { bots = listBots(db) } catch { bots = listBots() }
-  const chatBots = opts.chatBots ?? installedChatBots()
+  const listed = opts.chatBots ?? installedChatBots()
+  const acting = opts.actingBot
+  const chatBots = acting && !listed.some(c => lower(c.slug) === lower(acting.slug)) ? [...listed, acting] : listed
 
   const highAgency = new Set<string>()
   try {
@@ -111,8 +122,16 @@ export function cardOwnerResolver(db: Database, opts: CardOwnerOptions = {}): (c
   let filedBy: { get(id: number): unknown } | null = null
   try { filedBy = db.prepare('SELECT agent_slug FROM agent_chat_cards WHERE objective_id = ?') } catch { filedBy = null }
 
-  const fromRegistry = (b: BotDefinition, via: CardOwnerBot['via']): CardOwnerBot =>
-    ({ botId: b.id, name: b.name, slugs: b.agent_slugs.map(lower), via })
+  const actingKey = acting ? registryKey(acting.slug) : ''
+  const actingReg = acting
+    ? bots.find(b => b.agent_slugs.some(s => registryKey(s) === actingKey)) ??
+      bots.find(b => registryKey(b.id) === actingKey || registryKey(b.name) === actingKey)
+    : undefined
+  const fromRegistry = (b: BotDefinition, via: CardOwnerBot['via']): CardOwnerBot => {
+    const slugs = b.agent_slugs.map(lower)
+    if (acting && b === actingReg && !slugs.includes(lower(acting.slug))) slugs.push(lower(acting.slug))
+    return { botId: b.id, name: b.name, slugs, via }
+  }
   /** The registry bot a chat slug belongs to. Slug match only: never by id or name. */
   const bySlug = (slug: string): BotDefinition | undefined => {
     const k = registryKey(slug)

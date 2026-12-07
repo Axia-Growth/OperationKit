@@ -3,6 +3,7 @@ import { getDb } from '../db/index.js'
 import { requireAuth, type AuthRequest } from '../middleware/auth.js'
 import type { User } from '@operationkit/shared'
 import { escapeLike } from '../lib/dev-api-envelope.js'
+import { parseModelJsonObject } from '../lib/model-json.js'
 import { parseCardNumberQuery } from '../../../shared/card-number.js'
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -453,13 +454,8 @@ Include at most 20 results. If nothing matches, return {"results":[]}.`
 
   if (!raw) return res.status(502).json({ error: 'ai search unavailable' })
 
-  let parsed: { results?: Array<{ id?: number; reason?: string }> } | null = null
-  try {
-    const start = raw.indexOf('{')
-    const end = raw.lastIndexOf('}')
-    const json = start >= 0 && end > start ? raw.slice(start, end + 1) : raw
-    parsed = JSON.parse(json)
-  } catch {
+  const parsed = parseModelJsonObject(raw) as { results?: Array<{ id?: number; reason?: string }> } | null
+  if (!parsed) {
     return res.status(502).json({ error: 'ai search unavailable' })
   }
 

@@ -138,6 +138,13 @@ export function sessionFileAuth(req: AuthRequest, res: Response, next: NextFunct
     return
   }
 
+  // Audit F4: a token whose acting user was deleted is revoked. It must not
+  // fall through to an anonymous `session:<id>` principal.
+  if (claims.actingUserId != null && !user) {
+    res.status(403).json({ error: 'The person this card acts for no longer exists, so its session token is revoked', code: 'user_revoked' })
+    return
+  }
+
   // The LIVE row, never the claim: a card moved between workspaces must follow
   // the move, and a token minted before the move must not keep the old scope.
   const workspace = (objective.workspace || '').trim()

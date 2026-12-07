@@ -56,7 +56,6 @@ describe('no plain-text loaders in the audited files', () => {
     'preview/DesignCanvas.tsx',
     'components/DocsPage.tsx',
     'components/FileEditorOverlay.tsx',
-    'components/StrategyGovernancePanel.tsx',
     'components/ThreadTimeline.tsx',
     'components/jobs/ExecutionsPanel.tsx',
   ]

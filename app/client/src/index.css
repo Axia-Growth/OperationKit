@@ -7,178 +7,259 @@
 @tailwind utilities;
 
 /* ─────────────────────────────────────────────────────────
-   Type (obj 900750). UI text uses the platform's own system
-   face — the GitHub / enterprise-tool stack: crisp hinting on
-   every OS, zero font download, and nothing brand-specific to
-   swap when an install is white-labeled. Machine data stays in
-   the self-hosted JetBrains Mono (variable woff2 + OFL licence
-   in src/fonts) so ids, paths and logs align the same everywhere.
+   Type (Calm redesign, obj 902309). UI text is Inter (self-hosted
+   variable woff2 + OFL licence in src/fonts, so no font download from a
+   third party and nothing to change when an install is white-labeled).
+   Machine data stays in the self-hosted JetBrains Mono so ids, paths and
+   logs align the same everywhere.
    ───────────────────────────────────────────────────────── */
+@font-face{font-family:"Inter";src:url(./fonts/inter-var.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
 @font-face{font-family:"JetBrains Mono";src:url(./fonts/jetbrains-mono-var.woff2) format("woff2");font-weight:100 800;font-display:swap}
 
 /* ─────────────────────────────────────────────────────────
-   Design tokens (obj 900750 — enterprise neutral overhaul).
+   Calm design tokens (obj 902309). Source of truth: the Calm Figma
+   file, page "10 Tokens + logo" (colour light 40:198, dark 40:353,
+   type 40:2, spacing / radius / elevation 40:40). Names are the Figma
+   variable names, exactly.
 
-   Structure: NEUTRAL surfaces, hairlines and text in both themes
-   (GitHub-style cool greys — no brand tint anywhere in the page
-   chrome), plus exactly ONE configurable brand accent and four
-   semantic status colours (success / warning / danger / info).
+   Structure: a black-and-white core (bg-*, text-*, line-*), five
+   signal colours (sig-ok / warn / bad / needs / review, each with a
+   -text and a -tint), and exactly ONE accent token set for
+   white-labeling (accent-solid, -solid-hover, -solid-press, -tint,
+   -on-solid, -text, -focus). Operator's rules: "Needs you" is ORANGE
+   (sig-needs), "Ready for review" is VIOLET (sig-review), and text on a
+   solid accent button is white (accent-on-solid).
 
-   White-labeling = set the accent (+ upload a logo/favicon).
-   useBranding.applyBrandTokens sets --accent / --accent-hover /
-   --accent-press / --accent-fg and the derived per-theme accent
-   text colours (--brand-accent-text[-dark], shared/brand-color.ts);
-   nothing else here needs to change for a new brand.
+   White-labeling = Settings › Branding sets ONE accent hex.
+   hooks/useBranding.ts brandTokenVars() (and the server's
+   brandTokenCssVars for the first paint) publish the whole accent set
+   from it: hover / press / on-solid come from the saved tokens,
+   accent-text and accent-focus are derived per theme so they clear
+   contrast on these grounds (shared/brand-color.ts deriveAccent).
 
-   Layers (every consumer reads these semantic names, never a hex):
-     surface-0       page ground, header, board lanes
-     surface-1/2     raised: cards, panels, menus, inputs, modals
-     surface-3       hover / chip fill (visible on 0, 1 AND 2)
-     surface-4       pressed / strongest neutral fill
-     surface-inset   recessed well inside a card (code, paths)
-     surface-selected  selected nav / list row — NEUTRAL, the
-                       accent only appears as the 2-3px indicator bar
-
-   Contrast (WCAG 2.1, measured on surface-0, -1, -3 and -4):
-     fg-0  primary text     ≥ 12:1
-     fg-1  secondary        ≥ 8:1
-     fg-2  meta             ≥ 4.9:1  (AA)
-     fg-3  hints / disabled ≥ 4.5:1  (AA)
-     accent-text            ≥ 4.5:1 for ANY install accent (derived), on
-                            every ground incl. hover, pressed, selected
-     --t-* status text      ≥ 4.8:1 on its own 10-12% tint
+   The older semantic names (surface-*, fg-*, line, accent, success,
+   st-*, shadow-*) are kept as ALIASES of the Calm tokens so every
+   existing screen picks the Calm palette up without a layout change.
+   New code uses the Calm names (Tailwind: bg-canvas, text-primary,
+   border-line-default, bg-sig-needs-tint, bg-accent-solid, …).
    ───────────────────────────────────────────────────────── */
+/* The four branding INPUTS live on :root only, so a scoped theme
+   (.theme-scope-light / .theme-scope-dark below) keeps the install's
+   accent: the branding hook writes these on <html> as inline style. */
 :root {
-  /* ── neutral ramp — light ── */
-  --gray-0:   #ffffff;
-  --gray-50:  #f6f8fa;
-  --gray-100: #eef1f4;
-  --gray-150: #e6eaef;
-  --gray-200: #d1d9e0;
-  --gray-300: #b7c0c9;
-  --gray-500: #5f6873;
-  --gray-600: #59636e;
-  --gray-700: #3d444d;
-  --gray-900: #1f2328;
-
-  /* legacy brand-1.0 names — now neutral aliases so any older consumer
-     renders grey, never cream/indigo (the warm Shell/Paper/Putty and
-     Ink-navy surfaces were the "brand colour on every surface" problem). */
-  --ok-paper: var(--gray-0);
-  --ok-shell: var(--gray-50);
-  --ok-putty: var(--gray-200);
-  --ok-ink: var(--gray-900);
-  --ok-ink-800: #151b23; --ok-ink-700: #212830; --ok-ink-600: #3d444d; --ok-ink-300: #9198a1;
-  --ok-warm-grey: var(--gray-500); --ok-warm-grey-600: var(--gray-600);
-  --ok-signal: var(--accent);
-  --ok-ember:  var(--accent-press);
-  --ok-carbon: var(--gray-900);
-
-  /* ── surfaces — light ── */
-  --surface-0: var(--gray-50);
-  --surface-1: var(--gray-0);
-  --surface-2: var(--gray-0);
-  --surface-3: var(--gray-100);
-  --surface-4: var(--gray-150);
-  --surface-inset: var(--gray-50);
-  --surface-selected: #e1e6eb;  /* 1.11:1 vs hover (surface-3) — selected never reads as hover */
-  --surface-lane: var(--gray-50);
-  /* text fields / selects: white in light, canvas-black in dark (GitHub) */
-  --surface-field: var(--gray-0);
-
-  /* ── text — light ── */
-  --fg-0: var(--gray-900);
-  --fg-1: var(--gray-700);
-  --fg-2: var(--gray-600);
-  --fg-3: var(--gray-500);
-
-  /* ── hairlines — light ── */
-  --line:        var(--gray-200);
-  --line-soft:   #e1e6eb;
-  --line-strong: var(--gray-300);
-
-  /* ── the ONE brand accent (OK_BRAND_ACCENT / Settings › Branding) ── */
-  --accent:       #2B2BE8;
-  --accent-hover: color-mix(in srgb, var(--accent) 88%, black);
-  --accent-press: color-mix(in srgb, var(--accent) 78%, black);
+  --accent:       #1084fe;
+  --accent-hover: #0572e0;
+  --accent-press: #0460c2;
   --accent-fg:    #ffffff;
-  /* Accent as TEXT / icon / ring on the neutral grounds. The branding hook
-     sets --brand-accent-text[-dark] to a value derived to clear 4.5:1 for
-     the install's accent; the color-mix is the pre-JS fallback. */
-  --accent-text:  var(--brand-accent-text, color-mix(in srgb, var(--accent) 85%, var(--gray-900)));
-  --accent-tint:  color-mix(in srgb, var(--accent) 8%, transparent);
-  --accent-line:  color-mix(in srgb, var(--accent-text) 40%, transparent);
-  --focus-ring:   var(--accent-text);
+}
 
-  /* ── semantic status (colour carries meaning, never brand) ── */
-  --success: var(--brand-verify, #1a7f37);
-  --warning: #9a6700;
-  --danger:  var(--brand-caution, #d1242f);
-  /* Text on a solid danger fill (badges), both themes. */
-  --on-danger: #ffffff;
+/* .theme-scope-light / .theme-scope-dark (obj 902310): paint ONE subtree in
+   a theme whatever <html data-theme> says — the components preview shows
+   light and dark side by side. Every token below is re-declared on the scoped
+   element, so the derived names (surface-*, fg-*, accent-text …) resolve
+   there too. App screens never use it; <html data-theme> stays the switch. */
+:root,
+.theme-scope-light,
+.theme-scope-dark {
+  /* ── Calm core — light ── */
+  --bg-canvas:   #ffffff;
+  --bg-sidebar:  #f7f7f5;
+  --bg-raised:   #ffffff;
+  --bg-inset:    #f4f4f2;
+  --bg-hover:    #efefed;
+  --bg-field:    #ffffff;
+  --bg-inverse:  #2c2c2b;
+  --bg-scrim:    #00000040;
+  /* Two quiet steps the Figma set has no name for, kept for the legacy
+     pressed / selected surfaces (selected must never read as hover).
+     shared/brand-color.ts NEUTRAL_GROUNDS mirrors every bg-* here. */
+  --bg-press:    #e8e8e5;
+  --bg-selected: #e3e3e0;
+
+  --text-primary:    #2c2c2b;
+  --text-secondary:  #6b6b67;
+  --text-tertiary:   #9a9a95;
+  --text-disabled:   #bdbdb8;
+  --text-on-inverse: #ffffff;
+  --text-on-danger:  #ffffff;
+
+  --line-default: #edece9;
+  --line-strong:  #d9d8d4;
+
+  /* ── signals — light (sig-ok / -bad follow Settings › Branding's
+        success / danger colours when an install changed them) ── */
+  --sig-ok:          var(--brand-verify, #1f8a4c);
+  --sig-ok-text:     #1b7a43;
+  --sig-ok-tint:     #1f8a4c1a;
+  --sig-warn:        #c4850a;
+  --sig-warn-text:   #8a5a00;
+  --sig-warn-tint:   #c4850a22;
+  --sig-bad:         var(--brand-caution, #d12b2b);
+  --sig-bad-hover:   #b82424;
+  --sig-bad-text:    #b52424;
+  --sig-bad-tint:    #d12b2b1a;
+  --sig-needs:       #ea580c;   /* ORANGE — needs you */
+  --sig-needs-text:  #c2410c;
+  --sig-needs-tint:  #ffeddd;
+  --sig-review:      #7c5cff;   /* VIOLET — ready for review */
+  --sig-review-text: #6342e0;
+  --sig-review-tint: #efebff;
+
+  /* ── the ONE accent set (white-label). --accent / --accent-hover /
+        --accent-press / --accent-fg are the branding INPUTS the branding
+        hook and the server's first-paint style set; the Calm names below
+        are what components read. Default = the Calm "Blue" brand. ── */
+  --accent-solid:       var(--accent);
+  --accent-solid-hover: var(--accent-hover);
+  --accent-solid-press: var(--accent-press);
+  --accent-on-solid:    var(--accent-fg);
+  --accent-tint:        var(--brand-accent-tint, color-mix(in srgb, var(--accent-solid) 10%, transparent));
+  /* Accent as TEXT / icon on the grounds above. The branding hook sets
+     --brand-accent-text[-dark] to a value derived to clear 4.5:1 for the
+     install's accent; the color-mix is the pre-JS fallback. */
+  --accent-text:  var(--brand-accent-text, color-mix(in srgb, var(--accent) 85%, var(--text-primary)));
+  /* Focus ring: the solid accent when it clears 3:1 on the canvas, else
+     the readable accent text (derived, --brand-accent-focus[-dark]). */
+  --accent-focus: var(--brand-accent-focus, var(--accent-text));
+
+  /* ── type scale (Inter; mono = JetBrains Mono). size / line height /
+        weight / tracking per role, Tailwind: text-page-title … text-mono ── */
+  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --type-page-title: 600 32px/40px var(--font-ui);   --type-page-title-tracking: -0.5px;
+  --type-title:      600 24px/32px var(--font-ui);   --type-title-tracking: -0.3px;
+  --type-heading:    600 16px/24px var(--font-ui);
+  --type-body:       400 15px/24px var(--font-ui);
+  --type-body-strong: 500 15px/24px var(--font-ui);
+  --type-body-sm:    400 13px/20px var(--font-ui);
+  --type-label:      500 13px/16px var(--font-ui);
+  --type-caption:    400 12px/16px var(--font-ui);
+  --type-mono:       400 12px/16px var(--font-mono);
+
+  /* ── spacing (4px base; equals Tailwind's own 1 / 2 / 3 … steps) ── */
+  --sp-1: 4px;  --sp-2: 8px;  --sp-3: 12px; --sp-4: 16px; --sp-5: 20px;
+  --sp-6: 24px; --sp-8: 32px; --sp-10: 40px; --sp-12: 48px; --sp-16: 64px;
+
+  /* ── radius ── */
+  --radius-xs: 2px; --radius-sm: 4px; --radius-md: 6px; --radius-lg: 8px;
+  --radius-composer: 10px; --radius-xl: 12px; --radius-pill: 999px;
+
+  /* ── elevation — overlays only (cards never carry a shadow) ── */
+  --elevation-popover: 0 4px 12px #00000014, 0 1px 2px #0000000a;
+  --elevation-modal:   0 16px 40px -8px #00000029, 0 2px 6px #0000000f;
+  --elevation-drawer:  0 0 32px -4px #00000024;
+
+  /* ═════ legacy aliases → Calm (keep every existing class working) ═════ */
+  --gray-0:   var(--bg-canvas);
+  --gray-50:  var(--bg-sidebar);
+  --gray-100: var(--bg-hover);
+  --gray-150: var(--bg-press);
+  --gray-200: var(--line-strong);
+  --gray-300: var(--text-disabled);
+  --gray-500: var(--text-secondary);
+  --gray-600: var(--text-secondary);
+  --gray-700: color-mix(in srgb, var(--text-primary) 70%, var(--text-secondary));
+  --gray-900: var(--text-primary);
+
+  /* brand-1.0 names — neutral aliases */
+  --ok-paper: var(--bg-canvas);
+  --ok-shell: var(--bg-sidebar);
+  --ok-putty: var(--line-strong);
+  --ok-ink: var(--text-primary);
+  --ok-ink-800: #202020; --ok-ink-700: #2a2a2a; --ok-ink-600: #454541; --ok-ink-300: #a8a8a4;
+  --ok-warm-grey: var(--text-secondary); --ok-warm-grey-600: var(--text-secondary);
+  --ok-signal: var(--accent-solid);
+  --ok-ember:  var(--accent-solid-press);
+  --ok-carbon: var(--text-primary);
+
+  /* surfaces */
+  --surface-0: var(--bg-canvas);
+  --surface-1: var(--bg-raised);
+  --surface-2: var(--bg-raised);
+  --surface-3: var(--bg-hover);
+  --surface-4: var(--bg-press);
+  --surface-inset: var(--bg-inset);
+  --surface-selected: var(--bg-selected);  /* 1.12:1 vs hover (light), 1.14:1 (dark) */
+  --surface-lane: var(--bg-sidebar);
+  --surface-field: var(--bg-field);
+
+  /* text: fg-0 primary, fg-1 a step between, fg-2/fg-3 secondary (AA) */
+  --fg-0: var(--text-primary);
+  --fg-1: color-mix(in srgb, var(--text-primary) 70%, var(--text-secondary));
+  --fg-2: var(--text-secondary);
+  --fg-3: var(--text-secondary);
+
+  /* hairlines: plain grey, never tan */
+  --line:      var(--line-default);
+  --line-soft: var(--line-default);
+
+  /* accent extras */
+  --accent-line:  color-mix(in srgb, var(--accent-text) 40%, transparent);
+  --focus-ring:   var(--accent-focus);
+
+  /* semantic status */
+  --success: var(--sig-ok);
+  --warning: var(--sig-warn);
+  --danger:  var(--sig-bad);
+  --on-danger: var(--text-on-danger);
   --info:    #0969da;
-  /* back-compat names for the same four */
   --ok-verify: var(--success);
   --ok-amber:  var(--warning);
   --ok-alarm:  var(--danger);
   --ok-caution: var(--danger);
-  --ok-verify-on-dark: var(--brand-verify-on-dark, #3fb950);
-  --ok-caution-on-dark: var(--brand-caution-on-dark, #f85149);
+  --ok-verify-on-dark: var(--brand-verify-on-dark, #4fbf7f);
+  --ok-caution-on-dark: var(--brand-caution-on-dark, #f26b6b);
   --ok-cadmium: var(--warning); --ok-cadmium-800: var(--warning);
 
-  /* ── 7-status pipeline: machine states neutral, live work = info,
-        review = warning, needs-you = the accent, shipped = success ── */
-  --st-planning:  var(--gray-600);
-  --st-queue:     var(--gray-500);
+  /* 7-status pipeline: machine states neutral, live work = info,
+     AI review / ready for review = VIOLET, needs you = ORANGE, done = ok */
+  --st-planning:  var(--text-secondary);
+  --st-queue:     var(--text-secondary);
   --st-working:   var(--info);
-  --st-ai:        #8250df;
-  --st-review:    var(--warning);
-  --st-human:     var(--accent-text);
+  --st-ai:        var(--sig-review);
+  --st-review:    var(--sig-needs);
+  --st-human:     var(--sig-needs);
   --st-done:      var(--success);
-  --st-cancelled: var(--gray-500);
+  --st-cancelled: var(--text-secondary);
   --status-human: var(--st-human);
 
-  /* Text versions: 20% toward fg-0 in light so a label on its own tint
-     stays ≥ AA. human uses the derived accent text (any accent). */
-  --t-success: color-mix(in srgb, var(--success) 80%, var(--gray-900));
-  --t-warning: color-mix(in srgb, var(--warning) 80%, var(--gray-900));
-  --t-danger:  color-mix(in srgb, var(--danger) 80%, var(--gray-900));
-  --t-info:    color-mix(in srgb, var(--info) 80%, var(--gray-900));
+  --t-success: var(--sig-ok-text);
+  --t-warning: var(--sig-warn-text);
+  --t-danger:  var(--sig-bad-text);
+  --t-info:    color-mix(in srgb, var(--info) 80%, var(--text-primary));
   --t-verify: var(--t-success);
   --t-amber:  var(--t-warning);
   --t-alarm:  var(--t-danger);
-  --t-planning:  var(--gray-700);
-  --t-queue:     var(--gray-600);
+  --t-planning:  var(--fg-1);
+  --t-queue:     var(--text-secondary);
   --t-working:   var(--t-info);
-  --t-ai:        color-mix(in srgb, var(--st-ai) 85%, var(--gray-900));
-  --t-review:    var(--t-warning);
-  --t-human:     var(--accent-text);
+  --t-ai:        var(--sig-review-text);
+  --t-review:    var(--sig-needs-text);
+  --t-human:     var(--sig-needs-text);
   --t-done:      var(--t-success);
-  --t-cancelled: var(--gray-600);
+  --t-cancelled: var(--text-secondary);
 
-  /* ── agent identity (desaturated; never competes with status) ── */
+  /* agent identity (desaturated; never competes with status) */
   --agent-cto: #3F5F9E; --agent-cmo: #93466D; --agent-coo: #2F7350;
-  --agent-cfo: #85591A; --agent-general: var(--gray-600);
-  --t-agent-cto: color-mix(in srgb, var(--agent-cto) 85%, var(--gray-900));
-  --t-agent-cmo: color-mix(in srgb, var(--agent-cmo) 85%, var(--gray-900));
-  --t-agent-coo: color-mix(in srgb, var(--agent-coo) 85%, var(--gray-900));
-  --t-agent-cfo: color-mix(in srgb, var(--agent-cfo) 85%, var(--gray-900));
-  --t-agent-general: var(--gray-700);
+  --agent-cfo: #85591A; --agent-general: var(--text-secondary);
+  --t-agent-cto: color-mix(in srgb, var(--agent-cto) 85%, var(--text-primary));
+  --t-agent-cmo: color-mix(in srgb, var(--agent-cmo) 85%, var(--text-primary));
+  --t-agent-coo: color-mix(in srgb, var(--agent-coo) 85%, var(--text-primary));
+  --t-agent-cfo: color-mix(in srgb, var(--agent-cfo) 85%, var(--text-primary));
+  --t-agent-general: var(--fg-1);
 
-  /* ── elevation — overlays only (cards never carry a shadow) ── */
-  --shadow-pop:    0 1px 3px rgba(31,35,40,.12), 0 1px 0 rgba(31,35,40,.04);
-  --shadow-float:  0 8px 24px rgba(66,74,83,.12), 0 1px 3px rgba(31,35,40,.12);
-  --shadow-drawer: -12px 0 32px rgba(66,74,83,.14);
-  --scrim:         rgba(31,35,40,.40);
+  /* elevation / scrim */
+  --shadow-pop:    var(--elevation-popover);
+  --shadow-float:  var(--elevation-modal);
+  --shadow-drawer: var(--elevation-drawer);
+  --scrim:         var(--bg-scrim);
 
-  /* ── type ── */
-  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  /* type families */
   --font-brand:   var(--font-ui);
   --font-display: var(--font-ui);
   --font-body:    var(--font-ui);
-  --font-mono:    "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 
-  /* ── motion ── */
+  /* motion */
   --dur-fast: 110ms;
   --dur-base: 150ms;
   --dur-slow: 240ms;
@@ -188,67 +269,64 @@
   color-scheme: light;
 }
 
-/* Dark — GitHub-dark neutral greys (not the brand's indigo Ink). */
-:root[data-theme="dark"] {
+/* Dark — Calm dark (node 40:353): warm-neutral greys, same structure. */
+:root[data-theme="dark"],
+.theme-scope-dark {
   color-scheme: dark;
 
-  --gray-0:   #0d1117;
-  --gray-50:  #151b23;
-  --gray-100: #212830;
-  --gray-150: #2a313c;
-  --gray-200: #3d444d;
-  --gray-300: #545d68;
-  --gray-500: #959da8;
-  --gray-600: #9ea7b3;
-  --gray-700: #d1d7e0;
-  --gray-900: #f0f6fc;
+  --bg-canvas:   #191919;
+  --bg-sidebar:  #202020;
+  --bg-raised:   #202020;
+  --bg-inset:    #2a2a2a;
+  --bg-hover:    #2f2f2f;
+  --bg-field:    #1c1c1c;
+  --bg-inverse:  #ebebea;
+  --bg-scrim:    #00000080;
+  --bg-press:    #353533;
+  --bg-selected: #383836;
 
-  --surface-0: #0d1117;
-  --surface-1: #151b23;
-  --surface-2: #181f28;
-  --surface-3: #212830;
-  --surface-4: #2a313c;
-  --surface-inset: #010409;
-  --surface-selected: #2d3540;  /* 1.20:1 vs hover (surface-3) */
-  --surface-lane: #0d1117;
-  --surface-field: #0d1117;
+  --text-primary:    #ebebea;
+  --text-secondary:  #a8a8a4;
+  --text-tertiary:   #7a7a76;
+  --text-disabled:   #55554f;
+  --text-on-inverse: #191919;
+  --text-on-danger:  #191919;
 
-  --fg-0: #f0f6fc;
-  --fg-1: #d1d7e0;
-  --fg-2: #9ea7b3;
-  --fg-3: #959da8;
+  --line-default: #2f2f2f;
+  --line-strong:  #454541;
 
-  --line:        #3d444d;
-  --line-soft:   #2a313c;
-  --line-strong: #545d68;
+  --sig-ok:          var(--brand-verify-on-dark, #4fbf7f);
+  --sig-ok-text:     #6fd09a;
+  --sig-ok-tint:     #4fbf7f26;
+  --sig-warn:        #e0a33a;
+  --sig-warn-text:   #e8b455;
+  --sig-warn-tint:   #e0a33a26;
+  --sig-bad:         var(--brand-caution-on-dark, #f26b6b);
+  --sig-bad-hover:   #e55353;
+  --sig-bad-text:    #f58a8a;
+  --sig-bad-tint:    #f26b6b26;
+  --sig-needs:       #ff8a3d;
+  --sig-needs-text:  #ffa766;
+  --sig-needs-tint:  #3a2414;
+  --sig-review:      #a28bff;
+  --sig-review-text: #b8a6ff;
+  --sig-review-tint: #2a2442;
 
-  --accent-text: var(--brand-accent-text-dark, color-mix(in srgb, var(--accent) 50%, white));
-  --accent-tint: color-mix(in srgb, var(--accent) 18%, transparent);
-  --accent-line: color-mix(in srgb, var(--accent-text) 45%, transparent);
+  --accent-tint:  var(--brand-accent-tint, color-mix(in srgb, var(--accent-solid) 18%, transparent));
+  --accent-text:  var(--brand-accent-text-dark, color-mix(in srgb, var(--accent) 70%, white));
+  --accent-focus: var(--brand-accent-focus-dark, var(--accent-text));
 
-  --success: var(--brand-verify-on-dark, #3fb950);
-  --warning: #d29922;
-  --danger:  var(--brand-caution-on-dark, #f85149);
+  /* Dark elevation: the light shadows vanish on #191919, so each overlay
+     also gets a hairline ring in line-strong. */
+  --elevation-popover: 0 0 0 1px var(--line-strong), 0 4px 12px #00000066;
+  --elevation-modal:   0 0 0 1px var(--line-strong), 0 16px 40px -8px #000000b3;
+  --elevation-drawer:  0 0 32px -4px #000000a6;
+
   --info:    #4493f8;
-  --st-ai:   #ab7df8;
-
-  --t-success: color-mix(in srgb, var(--success) 85%, var(--gray-900));
-  --t-warning: color-mix(in srgb, var(--warning) 85%, var(--gray-900));
-  --t-danger:  color-mix(in srgb, var(--danger) 85%, var(--gray-900));
-  --t-info:    color-mix(in srgb, var(--info) 85%, var(--gray-900));
-  --t-ai:      color-mix(in srgb, var(--st-ai) 85%, var(--gray-900));
+  --t-info:  color-mix(in srgb, var(--info) 85%, var(--text-primary));
 
   --agent-cto: #8FB0E8; --agent-cmo: #DE9BBE; --agent-coo: #80C49C;
   --agent-cfo: #DDB066;
-  --t-agent-cto: color-mix(in srgb, var(--agent-cto) 85%, var(--gray-900));
-  --t-agent-cmo: color-mix(in srgb, var(--agent-cmo) 85%, var(--gray-900));
-  --t-agent-coo: color-mix(in srgb, var(--agent-coo) 85%, var(--gray-900));
-  --t-agent-cfo: color-mix(in srgb, var(--agent-cfo) 85%, var(--gray-900));
-
-  --shadow-pop:    0 0 0 1px #3d444d, 0 6px 12px -3px rgba(1,4,9,.4);
-  --shadow-float:  0 0 0 1px #3d444d, 0 16px 32px rgba(1,4,9,.85);
-  --shadow-drawer: -16px 0 40px rgba(1,4,9,.7);
-  --scrim:         rgba(1,4,9,.65);
 }
 
 /* ─────────────────────────────────────────────────────────
@@ -261,40 +339,95 @@
    (light) and dark definitions above — keep them in sync.
    ───────────────────────────────────────────────────────── */
 .brand-scope {
-  --accent-text:  var(--brand-accent-text, color-mix(in srgb, var(--accent) 85%, var(--gray-900)));
-  --accent-tint:  color-mix(in srgb, var(--accent) 8%, transparent);
+  --accent-solid:       var(--accent);
+  --accent-solid-hover: var(--accent-hover);
+  --accent-solid-press: var(--accent-press);
+  --accent-on-solid:    var(--accent-fg);
+  --accent-text:  var(--brand-accent-text, color-mix(in srgb, var(--accent) 85%, var(--text-primary)));
+  --accent-tint:  var(--brand-accent-tint, color-mix(in srgb, var(--accent-solid) 10%, transparent));
+  --accent-focus: var(--brand-accent-focus, var(--accent-text));
   --accent-line:  color-mix(in srgb, var(--accent-text) 40%, transparent);
-  --focus-ring:   var(--accent-text);
-  --ok-signal: var(--accent);
-  --ok-ember:  var(--accent-press);
-  --success: var(--brand-verify, #1a7f37);
-  --danger:  var(--brand-caution, #d1242f);
+  --focus-ring:   var(--accent-focus);
+  --ok-signal: var(--accent-solid);
+  --ok-ember:  var(--accent-solid-press);
+  --sig-ok:  var(--brand-verify, #1f8a4c);
+  --sig-bad: var(--brand-caution, #d12b2b);
+  --success: var(--sig-ok);
+  --danger:  var(--sig-bad);
   --ok-verify: var(--success);
   --ok-alarm:  var(--danger);
   --ok-caution: var(--danger);
-  --ok-verify-on-dark: var(--brand-verify-on-dark, #3fb950);
-  --ok-caution-on-dark: var(--brand-caution-on-dark, #f85149);
-  --st-human:     var(--accent-text);
+  --ok-verify-on-dark: var(--brand-verify-on-dark, #4fbf7f);
+  --ok-caution-on-dark: var(--brand-caution-on-dark, #f26b6b);
   --st-done:      var(--success);
-  --status-human: var(--st-human);
-  --t-success: color-mix(in srgb, var(--success) 80%, var(--gray-900));
-  --t-danger:  color-mix(in srgb, var(--danger) 80%, var(--gray-900));
-  --t-human:   var(--accent-text);
+  --t-success: var(--sig-ok-text);
+  --t-danger:  var(--sig-bad-text);
 }
-:root[data-theme="dark"] .brand-scope {
-  --accent-text: var(--brand-accent-text-dark, color-mix(in srgb, var(--accent) 50%, white));
-  --accent-tint: color-mix(in srgb, var(--accent) 18%, transparent);
+:root[data-theme="dark"] .brand-scope,
+.theme-scope-dark.brand-scope,
+.theme-scope-dark .brand-scope {
+  --accent-text: var(--brand-accent-text-dark, color-mix(in srgb, var(--accent) 70%, white));
+  --accent-tint: var(--brand-accent-tint, color-mix(in srgb, var(--accent-solid) 18%, transparent));
+  --accent-focus: var(--brand-accent-focus-dark, var(--accent-text));
   --accent-line: color-mix(in srgb, var(--accent-text) 45%, transparent);
-  --success: var(--brand-verify-on-dark, #3fb950);
-  --danger:  var(--brand-caution-on-dark, #f85149);
-  --t-success: color-mix(in srgb, var(--success) 85%, var(--gray-900));
-  --t-danger:  color-mix(in srgb, var(--danger) 85%, var(--gray-900));
+  --sig-ok:  var(--brand-verify-on-dark, #4fbf7f);
+  --sig-bad: var(--brand-caution-on-dark, #f26b6b);
+  --success: var(--sig-ok);
+  --danger:  var(--sig-bad);
+  --t-success: var(--sig-ok-text);
+  --t-danger:  var(--sig-bad-text);
+}
+/* A light scope inside the dark app: back to the light derivations. */
+:root .theme-scope-light.brand-scope,
+:root .theme-scope-light .brand-scope {
+  --accent-text:  var(--brand-accent-text, color-mix(in srgb, var(--accent) 85%, var(--text-primary)));
+  --accent-tint:  var(--brand-accent-tint, color-mix(in srgb, var(--accent-solid) 10%, transparent));
+  --accent-focus: var(--brand-accent-focus, var(--accent-text));
+  --accent-line:  color-mix(in srgb, var(--accent-text) 40%, transparent);
+  --sig-ok:  var(--brand-verify, #1f8a4c);
+  --sig-bad: var(--brand-caution, #d12b2b);
+  --success: var(--sig-ok);
+  --danger:  var(--sig-bad);
+  --t-success: var(--sig-ok-text);
+  --t-danger:  var(--sig-bad-text);
+}
+.theme-scope-light,
+.theme-scope-dark {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
 }
 
 html, body, #root {
   height: 100%;
   background: var(--surface-0);
   color: var(--fg-0);
+}
+
+/* ─────────────────────────────────────────────────────────
+   Foldable two-pane (obj 902317, Figma Duo 38:772; lib/foldLayout.ts).
+   --shell-nav-w is the width the app's left nav takes (none on the
+   phone, the 56px icon rail from sm, the 240px sidebar from lg), so a
+   page can line its split up with the middle of the WINDOW, where a
+   foldable's fold is. .fold-panes is a two-column grid: the list ends
+   at the fold, the detail fills the other screen. On a device that
+   reports two viewport segments the columns follow the real screens,
+   with an empty column over the hinge.
+   ───────────────────────────────────────────────────────── */
+:root { --shell-nav-w: 0px; }
+@media (min-width: 640px) { :root { --shell-nav-w: 3.5rem; } }
+@media (min-width: 1024px) { :root { --shell-nav-w: 15rem; } }
+.fold-panes {
+  display: grid;
+  grid-template-columns: minmax(18rem, calc(50vw - var(--shell-nav-w))) minmax(0, 1fr);
+}
+@media (horizontal-viewport-segments: 2) {
+  .fold-panes {
+    grid-template-columns:
+      calc(env(viewport-segment-right 0 0, 50vw) - var(--shell-nav-w))
+      calc(env(viewport-segment-left 1 0, 50vw) - env(viewport-segment-right 0 0, 50vw))
+      minmax(0, 1fr);
+  }
+  .fold-panes > .fold-pane-detail { grid-column: 3; }
 }
 
 /* ─────────────────────────────────────────────────────────
@@ -332,8 +465,8 @@ body {
 /* Borderless / transparent fields (palette search, composers inside a framed
    box) are excluded — their wrapper owns the focus treatment. */
 :where(input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"], [type="file"]), textarea, select):where(:not([class*="border-0"], [class*="border-none"], [class*="bg-transparent"], [readonly])):focus {
-  border-color: var(--accent-text);
-  box-shadow: inset 0 0 0 1px var(--accent-text);
+  border-color: var(--accent-focus);
+  box-shadow: inset 0 0 0 1px var(--accent-focus);
 }
 /* Read-only fields are not editable, so they skip the edit-focus border
    above; keyboard focus still gets the standard ring. */
@@ -356,16 +489,16 @@ code, pre, .font-mono, .mono {
   user-select: text !important;
 }
 
-/* ── Scrollbar — quiet, on bg-1 ── */
+/* ── Scrollbar — quiet; line-strong so it shows on the Calm canvas ── */
 *::-webkit-scrollbar { width: 10px; height: 10px; }
 *::-webkit-scrollbar-track { background: transparent; }
 *::-webkit-scrollbar-thumb {
-  background: var(--line);
+  background: var(--line-strong);
   border-radius: 6px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
-*::-webkit-scrollbar-thumb:hover { background: var(--line-strong); background-clip: padding-box; border: 2px solid transparent; }
+*::-webkit-scrollbar-thumb:hover { background: var(--text-disabled); background-clip: padding-box; border: 2px solid transparent; }
 
 /* ─────────────────────────────────────────────────────────
    §06 — Four reused motion behaviours. The gating pattern:

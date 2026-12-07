@@ -16,9 +16,8 @@
 import type { Response, Router } from 'express'
 import type { Objective } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
-import type { AuthRequest } from '../middleware/auth.js'
-import { authenticatedViaCookie } from '../lib/message-provenance.js'
-import { canReadObjective, mapObjective, requireOwnership } from './objectives-helpers.js'
+import { isBrowserPerson, type AuthRequest } from '../middleware/auth.js'
+import { canReadObjective, mapObjective, requireOwnership } from '../services/objectives-helpers.js'
 import { applySpendSettings, buildSpendGuardView } from '../services/spend-guard.js'
 import { computeLiveObjectiveSpend } from '../services/session-usage.js'
 import { isFiniteCeiling } from '../services/job-accounting.js'
@@ -50,7 +49,7 @@ export function registerObjectiveSpendRoutes(router: Router): void {
   router.put('/:id/spend', (req: AuthRequest, res) => {
     const objective = loadReadable(req, res)
     if (!objective) return
-    if (req.agentKey || !authenticatedViaCookie(req) || !req.user) {
+    if (!isBrowserPerson(req)) {
       res.status(403).json({ error: 'Only a person signed in to the web app can change a card\'s spend ceiling' })
       return
     }
@@ -87,7 +86,7 @@ export function registerObjectiveSpendRoutes(router: Router): void {
       return
     }
     const db = getDb()
-    applySpendSettings(db, objective, { costUsd, degradeAllowed }, req.user.username || `user ${req.user.id}`)
+    applySpendSettings(db, objective, { costUsd, degradeAllowed }, req.user!.username || `user ${req.user!.id}`)
     const row = db.prepare('SELECT * FROM objectives WHERE id = ?').get(objective.id) as Objective
     try { broadcast({ type: 'objective_updated', payload: mapObjective(row) }) } catch { /* board refresh is best effort */ }
     res.json(buildSpendGuardView(db, row, measure(row)))

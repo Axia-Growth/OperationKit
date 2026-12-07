@@ -29,7 +29,7 @@ import type { NeedsSecretItem, Objective } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
 import { PATTERN_RULES, SECRET_NAME_RE as SECRETISH_NAME, isPlausibleSecretValue } from './secret-redaction.js'
 import { setSecret } from './secrets-store.js'
-import { logActivity } from '../routes/feed.js'
+import { logActivity } from './activity-log.js'
 import { resolveWriteWorkspace } from './workspaces.js'
 
 export interface PastedSecret {
@@ -44,7 +44,10 @@ export interface DetectResult {
 }
 
 const UPPER_SNAKE = /^[A-Z][A-Z0-9_]{1,63}$/
-const ASSIGN = /\b([A-Z][A-Z0-9_]{2,63})(\s*(?:=|:|\s+is)\s*)(["'`]?)([^\s"'`]{8,})\3/g
+// `NAME = value`, `NAME: value`, `NAME is value`. The separator is written as
+// `\s*[=:]` or `\s+is` (not `\s*(?:=|:|\s+is)`, whose `\s*\s+` overlap backtracks
+// polynomially on a long run of spaces; CodeQL js/polynomial-redos). Same matches.
+export const ASSIGN = /\b([A-Z][A-Z0-9_]{2,63})((?:\s*[=:]|\s+is)\s*)(["'`]?)([^\s"'`]{8,})\3/g
 const NOT_A_VALUE = /^(\[REDACTED|\$|\{\{|<|%|\*{3})|^(changeme|example|placeholder|xxx+)$/i
 
 /** Conventional store names for shapes that identify their vendor. */

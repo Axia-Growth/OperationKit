@@ -24,7 +24,6 @@ vi.mock('../hooks/useWorkspaces', () => ({
 }))
 vi.mock('./CommandPalette', () => ({ CommandPalette: () => null }))
 vi.mock('./AlertBell', () => ({ AlertBell: () => null }))
-vi.mock('../lib/optional-pages', () => ({ HAS_CHAT_PAGE: true }))
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = false
 
@@ -82,7 +81,7 @@ describe('usage chip in the app chrome (obj 901866)', () => {
     async path => {
       await renderAt(path)
       const chips = host.querySelectorAll('[data-testid="usage-chip"]')
-      // One in the desktop bar, one (compact) in the phone bar.
+      // One in the desktop sidebar (obj 902359), one (compact) in the phone bar.
       expect(chips.length).toBe(2)
     },
   )
@@ -92,14 +91,14 @@ describe('usage chip in the app chrome (obj 901866)', () => {
     expect(apiMock.get).toHaveBeenCalledWith('/admin/accounts')
     const expected = todayUsageTotals(ACCOUNTS)
     expect(expected).toEqual({ sessions: 5, tokens: 1_800_000, cost: 15.75 })
-    const desktop = host.querySelector('[data-testid="desktop-top-bar"] [data-testid="usage-chip"]')!
+    const desktop = host.querySelector('[data-testid="sidebar-tools"] [data-testid="usage-chip"]')!
     expect(Number(desktop.getAttribute('data-cost'))).toBe(expected.cost)
     expect(Number(desktop.getAttribute('data-tokens'))).toBe(expected.tokens)
     expect(desktop.querySelector('[data-testid="usage-chip-cost"]')?.textContent).toBe('$15.75')
     expect(desktop.querySelector('[data-testid="usage-chip-tokens"]')?.textContent).toBe('1.8M tokens')
     // The phone bar's compact chip: same totals, short dollars only.
     const chips = [...host.querySelectorAll('[data-testid="usage-chip"]')]
-    const phone = chips.find(c => !c.closest('[data-testid="desktop-top-bar"]'))!
+    const phone = chips.find(c => !c.closest('[data-testid="sidebar-tools"]'))!
     expect(Number(phone.getAttribute('data-cost'))).toBe(expected.cost)
     expect(phone.querySelector('[data-testid="usage-chip-cost"]')?.textContent).toBe('$16')
   })
@@ -112,7 +111,7 @@ describe('usage chip in the app chrome (obj 901866)', () => {
       expect(chip.getAttribute('title')).toContain(SPEND_DISCLAIMER)
       expect(chip.textContent).toContain('$')
     }
-    const desktop = host.querySelector('[data-testid="desktop-top-bar"] [data-testid="usage-chip"]')!
+    const desktop = host.querySelector('[data-testid="sidebar-tools"] [data-testid="usage-chip"]')!
     expect(desktop.textContent).toContain('est.')
   })
 

@@ -81,6 +81,27 @@ describe('auth + kill switch', () => {
     expect((await r.json()).error.code).toBe('invalid_api_key')
   })
 
+  it('accepts the key under any case of the Bearer scheme, padded (obj 902541)', async () => {
+    resetEnv()
+    expect((await fetch(`${base}/models`, { headers: { Authorization: `bearer ${KEY}` } })).status).toBe(200)
+    expect((await fetch(`${base}/models`, { headers: { Authorization: `BEARER \t ${KEY}` } })).status).toBe(200)
+    expect((await fetch(`${base}/models`, { headers: { Authorization: `Bearer${KEY}` } })).status).toBe(401)
+    expect((await fetch(`${base}/models`, { headers: { Authorization: 'Bearer' + ' '.repeat(5_000) + 'x' } })).status).toBe(401)
+  })
+
+  it('refuses a header built to backtrack the old Bearer regex, in linear time (obj 902541)', async () => {
+    resetEnv()
+    // A line break cannot travel in a real HTTP header, so drive the router directly.
+    const router = createLlmGatewayRouter({ backend, env, log: () => {}, logFile: LOG_FILE })
+    let status = 0
+    const res = { status(s: number) { status = s; return res }, json() { return res } }
+    const req = { method: 'GET', url: '/models', headers: { authorization: 'Bearer' + ' '.repeat(100_000) + 'x\ny' } }
+    const t0 = performance.now()
+    await new Promise<void>(resolve => { (router as any)(req, res, () => resolve()); if (status) resolve() })
+    expect(performance.now() - t0).toBeLessThan(200)
+    expect(status).toBe(401)
+  })
+
   it('LLM_GATEWAY_ENABLED=false → 503 even with a valid key', async () => {
     resetEnv()
     env.LLM_GATEWAY_ENABLED = 'false'

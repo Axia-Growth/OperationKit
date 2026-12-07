@@ -6,6 +6,7 @@
 
 import { Router } from 'express'
 import type { Request, Response } from 'express'
+import { safeEqual } from '../lib/crypto-util.js'
 import {
   collectFromMergedPR,
   translateEntry,
@@ -230,29 +231,56 @@ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;backgr
 
 const router = Router()
 
-// Embeddable JSON feed — always available (published-only), CORS-open.
-router.get('/feed.json', (_req: Request, res: Response) => {
-  res.set('Access-Control-Allow-Origin', '*')
+/** Only a dev/test process may serve the changelog with no gate configured. */
+function devOpenAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.NODE_ENV === 'development' || env.NODE_ENV === 'test'
+}
+
+type ChangelogAccess = { ok: true; public: boolean; devOpen: boolean } | { ok: false; status: 401 | 403 }
+
+/**
+ * One gate for the page AND the JSON feed (audit F4, obj 902468). FAILS
+ * CLOSED: CHANGELOG_PUBLIC=1 opens it; else a CHANGELOG_TOKEN must match
+ * (`?token=`); with neither set only a dev/test process serves it (banner),
+ * production answers 403.
+ */
+export function changelogAccess(req: Request, env: NodeJS.ProcessEnv = process.env): ChangelogAccess {
+  if (env.CHANGELOG_PUBLIC === '1') return { ok: true, public: true, devOpen: false }
+  const token = env.CHANGELOG_TOKEN
+  if (token) {
+    const provided = typeof req.query.token === 'string' ? req.query.token : ''
+    return provided && safeEqual(provided, token) ? { ok: true, public: false, devOpen: false } : { ok: false, status: 401 }
+  }
+  return devOpenAllowed(env) ? { ok: true, public: false, devOpen: true } : { ok: false, status: 403 }
+}
+
+// Embeddable JSON feed — published entries only. CORS-open ONLY when the
+// changelog is public; a private feed needs the same token as the page.
+router.get('/feed.json', (req: Request, res: Response) => {
+  const access = changelogAccess(req)
+  if (!access.ok) {
+    res.set('Cache-Control', 'private, no-store')
+    res.status(access.status).json({ error: 'This changelog is private' })
+    return
+  }
+  if (access.public) {
+    res.set('Access-Control-Allow-Origin', '*')
+  } else {
+    res.set('Cache-Control', 'private, no-store')
+  }
   res.json({ entries: listPublished() })
 })
 
 // Server-rendered HTML changelog page.
 router.get('/', (req: Request, res: Response) => {
-  const isPublic = process.env.CHANGELOG_PUBLIC === '1'
-  const token = process.env.CHANGELOG_TOKEN
-  let banner: string | undefined
-
-  if (!isPublic) {
-    if (token) {
-      const provided = typeof req.query.token === 'string' ? req.query.token : ''
-      if (provided !== token) {
-        return res.status(401).type('html').send(privatePage())
-      }
-    } else {
-      // dev default-allow with a banner.
-      banner = 'Dev mode: CHANGELOG_TOKEN is unset, so this page is open. Set CHANGELOG_TOKEN or CHANGELOG_PUBLIC=1 for production.'
-    }
+  const access = changelogAccess(req)
+  if (!access.ok) {
+    return res.status(access.status).type('html').send(privatePage())
   }
+  const banner = access.devOpen
+    ? 'Dev mode: CHANGELOG_TOKEN is unset, so this page is open. Set CHANGELOG_TOKEN or CHANGELOG_PUBLIC=1 for production.'
+    : undefined
+  if (!access.public) res.set('Cache-Control', 'private, no-store')
 
   const entries = listPublished({ limit: 200 })
   res.status(200).type('html').send(renderPage(entries, banner))

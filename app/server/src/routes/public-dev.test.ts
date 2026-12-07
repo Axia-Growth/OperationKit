@@ -17,7 +17,7 @@ const { initDb, getDb } = await import('../db/index.js')
 // obj 900803: a fresh DB no longer seeds the author's workspaces — this suite uses them.
 const { seedLegacyWorkspaces } = await import('../__fixtures__/legacy-workspaces.js')
 const { hashIngestToken, resetRateLimits } = await import('../middleware/dev-ingest-token.js')
-const { default: publicDevRouter } = await import('./public-dev.js')
+const { default: publicDevRouter, sniffMatches, unlinkQuietly, uploadedFilePath } = await import('./public-dev.js')
 
 // A real-shaped token: dvi_<slug>_<32 hex>. Only sha256(token) is persisted.
 const TOKEN = `dvi_example-project_${'9f3c1a77b2e04d6a8c15f0b3d7e29a4c'}`
@@ -414,6 +414,35 @@ describe('P2 POST /api/public/dev-items/:id/attachment', () => {
   })
 })
 
+describe('P2 upload path containment (CodeQL js/path-injection, obj 902541)', () => {
+  const PNG = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from('rest')])
+
+  it('reads and deletes a file inside the upload folder', () => {
+    const dir = path.join(TMP_UPLOADS, '991')
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, 'inside.png')
+    fs.writeFileSync(file, PNG)
+    expect(uploadedFilePath(file)).toBe(path.resolve(file))
+    expect(sniffMatches('image/png', file)).toBe(true)
+    unlinkQuietly(file)
+    expect(fs.existsSync(file)).toBe(false)
+  })
+
+  it('never opens or deletes a path outside the upload folder', () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-publicdev-outside-'))
+    const outside = path.join(outsideDir, 'victim.png')
+    fs.writeFileSync(outside, PNG)
+    const traversal = path.join(TMP_UPLOADS, '991', '..', '..', path.basename(outsideDir), 'victim.png')
+    for (const p of [outside, traversal, TMP_UPLOADS, `${TMP_UPLOADS}-sibling/x.png`]) {
+      expect(uploadedFilePath(p)).toBeNull()
+      expect(sniffMatches('image/png', p)).toBe(false)
+      unlinkQuietly(p)
+    }
+    expect(fs.existsSync(outside)).toBe(true)
+    fs.rmSync(outsideDir, { recursive: true, force: true })
+  })
+})
+
 describe('P3 GET /api/public/dev-items/mine', () => {
   it("returns the submitter's items and redacts internal fields", async () => {
     const mine = await post('/api/public/dev-items', VALID_BODY)
@@ -540,7 +569,57 @@ describe('P4 GET /api/public/changelog/:workspace/feed.json', () => {
     const res = await get('/api/public/changelog/example-project/feed.json', { token: null })
     expect(res.status).toBe(200)
     expect(res.json.data.length).toBe(1)
+    // Only a public feed may be cached by a shared cache.
+    expect(res.headers.get('cache-control')).toBe('public, max-age=300, stale-while-revalidate=3600')
     patchConfig('example-project', { feed_public: false })
+  })
+
+  // F10 (obj 902474): CORS used to be mounted at `/api/public`, before Express
+  // bound `:workspace`, so a public feed never got `Access-Control-Allow-Origin`.
+  it('sends Access-Control-Allow-Origin: * on a public feed GET and its preflight', async () => {
+    patchConfig('example-project', { feed_public: true, allowed_origins: [] })
+    insertEntry()
+    const origin = 'https://status.example.org'
+    const res = await get('/api/public/changelog/example-project/feed.json', {
+      token: null,
+      headers: { Origin: origin },
+    })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('access-control-allow-origin')).toBe('*')
+    expect(res.headers.get('vary')).toContain('Origin')
+
+    const pre = await fetch(`${baseUrl}/api/public/changelog/example-project/feed.json`, {
+      method: 'OPTIONS',
+      headers: { Origin: origin, 'Access-Control-Request-Method': 'GET' },
+    })
+    expect(pre.status).toBe(204)
+    expect(pre.headers.get('access-control-allow-origin')).toBe('*')
+    expect(pre.headers.get('access-control-allow-methods')).toContain('GET')
+    patchConfig('example-project', { feed_public: false })
+  })
+
+  it('echoes an allowed origin (and no other) on a private feed preflight + GET', async () => {
+    patchConfig('example-project', { feed_public: false, allowed_origins: ['https://widget.example-platform.test'] })
+    insertEntry()
+    const pre = await fetch(`${baseUrl}/api/public/changelog/example-project/feed.json`, {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://widget.example-platform.test', 'Access-Control-Request-Method': 'GET' },
+    })
+    expect(pre.status).toBe(204)
+    expect(pre.headers.get('access-control-allow-origin')).toBe('https://widget.example-platform.test')
+
+    const ok = await get('/api/public/changelog/example-project/feed.json', {
+      headers: { Origin: 'https://widget.example-platform.test' },
+    })
+    expect(ok.status).toBe(200)
+    expect(ok.headers.get('access-control-allow-origin')).toBe('https://widget.example-platform.test')
+
+    const evil = await get('/api/public/changelog/example-project/feed.json', {
+      token: null,
+      headers: { Origin: 'https://evil.example' },
+    })
+    expect(evil.status).toBe(401)
+    expect(evil.headers.get('access-control-allow-origin')).toBeNull()
   })
 
   it('honours If-None-Match with a 304 and no body', async () => {
@@ -548,7 +627,8 @@ describe('P4 GET /api/public/changelog/:workspace/feed.json', () => {
     const first = await get('/api/public/changelog/example-project/feed.json')
     const etag = first.headers.get('etag')
     expect(etag).toBeTruthy()
-    expect(first.headers.get('cache-control')).toBe('public, max-age=300, stale-while-revalidate=3600')
+    // A token-gated feed is private: no shared cache may keep it (audit F4).
+    expect(first.headers.get('cache-control')).toBe('private, no-store')
 
     const second = await fetch(`${baseUrl}/api/public/changelog/example-project/feed.json`, {
       headers: { Authorization: `Bearer ${TOKEN}`, 'If-None-Match': etag as string },

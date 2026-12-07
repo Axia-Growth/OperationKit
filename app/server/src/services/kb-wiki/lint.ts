@@ -11,6 +11,7 @@ import { deriveGraph, isolatedPages } from './graph.js'
 import { noteKbChanged } from '../kb-semantic/service.js'
 import { parseNote } from '../doc-ingest/notes.js'
 import { answerCheckStatus } from '../../lib/kb-answer-hold.js'
+import { parseModelJsonObject } from '../../lib/model-json.js'
 import { recordCheck, ruleCheck, staleSources, unsupportedReason, verifyAnswer, type AnswerCheck } from './answer-check.js'
 
 /**
@@ -203,10 +204,8 @@ export function contradictionCandidates(loaded: LoadedPage[], limit: number): Lo
 }
 
 export function parseContradictions(reply: string, allowed: Set<string>): Array<{ page: string; detail: string }> {
-  const s = reply.indexOf('{')
-  const e = reply.lastIndexOf('}')
-  if (s < 0 || e <= s) throw new Error('no JSON in reply')
-  const v = JSON.parse(reply.slice(s, e + 1)) as { contradictions?: unknown }
+  const v = parseModelJsonObject(reply) as { contradictions?: unknown } | null
+  if (!v) throw new Error('no JSON in reply')
   if (!Array.isArray(v.contradictions)) return []
   return v.contradictions
     .filter((c): c is { page: string; detail: string } => !!c && typeof c.page === 'string' && typeof c.detail === 'string' && allowed.has(c.page) && !!c.detail.trim())
@@ -224,10 +223,8 @@ const DUPLICATE_SYSTEM = [
 export const AI_DUPLICATE_PAGES = 400
 
 export function parseDuplicateGroups(reply: string, allowed: Map<string, string>): string[][] {
-  const s = reply.indexOf('{')
-  const e = reply.lastIndexOf('}')
-  if (s < 0 || e <= s) throw new Error('no JSON in reply')
-  const v = JSON.parse(reply.slice(s, e + 1)) as { duplicates?: unknown }
+  const v = parseModelJsonObject(reply) as { duplicates?: unknown } | null
+  if (!v) throw new Error('no JSON in reply')
   if (!Array.isArray(v.duplicates)) return []
   return v.duplicates
     .filter((g): g is string[] => Array.isArray(g))

@@ -36,12 +36,8 @@ export interface BotConfig {
   updated_at: string
 }
 
-/** What the agent file itself says, before any override. */
-export interface BotFileDefaults {
-  provider: ChatProviderId | null
-  model: string | null
-  tools: string[]
-}
+import type { BotFileDefaults } from '@operationkit/shared'
+export type { BotFileDefaults } from '@operationkit/shared'
 
 export class BotConfigError extends Error {
   readonly status = 400

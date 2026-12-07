@@ -150,10 +150,10 @@ export function DelegationSection({ agent, isAdmin }: { agent: Pick<ChatAgentInf
   const regChoice = registerAs ?? (reg?.suggested ?? (reg?.new_bot_id ? '' : reg?.existing[0]?.id ?? ''))
   const regOptions = reg
     ? [
-        ...(reg.new_bot_id ? [{ value: '', label: `A new bot named “${reg.new_bot_id}”` }] : []),
+        ...(reg.new_bot_id ? [{ value: '', label: `A new agent named “${reg.new_bot_id}”` }] : []),
         ...reg.existing.map(b => ({
           value: b.id,
-          label: `Existing bot: ${b.name}${b.name !== b.id ? ` (${b.id})` : ''}${b.id === reg.suggested ? ' · suggested' : ''}`,
+          label: `Existing agent: ${b.name}${b.name !== b.id ? ` (${b.id})` : ''}${b.id === reg.suggested ? ' · suggested' : ''}`,
         })),
       ]
     : []
@@ -184,7 +184,7 @@ export function DelegationSection({ agent, isAdmin }: { agent: Pick<ChatAgentInf
         )}
       </div>
       <p id={id('help')} className="text-xs text-fg-2">
-        Cards only accept a merge, prod migration or deploy approval from you. Let {agent.name} approve the actions you tick, in one workspace, until the date you pick. Each approval it sends is checked against the grant, written on the card and logged. Anything outside the grant is refused.
+        Cards only accept a merge, prod migration or deploy approval from you. Let {agent.name} approve the actions you tick, in one workspace, until the date you pick. Merge grants cover only {agent.name}&apos;s own cards, and deploy or prod migration grants do not run from chat (they only cover approval messages sent to a card). Each approval it sends is checked against the grant, written on the card and logged. Anything outside the grant is refused.
       </p>
 
       {!isAdmin && <p className="text-xs text-fg-2">Only the owner can set this.</p>}
@@ -198,7 +198,7 @@ export function DelegationSection({ agent, isAdmin }: { agent: Pick<ChatAgentInf
             <Select id={id('register-as')} value={regChoice} onChange={v => setRegisterAs(v)} disabled={busy !== null} className="w-full" options={regOptions} />
           </div>
           <Button variant="primary" size="sm" loading={busy === 'register'} disabled={busy !== null} onClick={() => void register()}>
-            Register this bot
+            Register this agent
           </Button>
         </div>
       )}
@@ -206,10 +206,10 @@ export function DelegationSection({ agent, isAdmin }: { agent: Pick<ChatAgentInf
       {data?.bot && (
         <>
           <p className="-mt-1 text-xs text-fg-2">
-            {data.bot_auto ? 'Registered automatically as ' : 'Grants are held by the registered bot '}
+            {data.bot_auto ? 'Registered automatically as ' : 'Grants are held by the registered agent '}
             <span className="font-medium text-fg-1">{data.bot.name}</span>
             {data.bot.name !== data.bot.id && <> (<code>{data.bot.id}</code>)</>}
-            {data.bot_auto?.linked && <>, the shipped bot {agent.name} is a copy of</>}
+            {data.bot_auto?.linked && <>, the shipped agent {agent.name} is a copy of</>}
             .{data.bot_auto && ' No setup needed: grants work now.'}
           </p>
           <Switch
@@ -221,7 +221,7 @@ export function DelegationSection({ agent, isAdmin }: { agent: Pick<ChatAgentInf
             label={<span className="font-medium text-fg-0">Approve on my behalf</span>}
           />
           {!canManage && (
-            <p className="-mt-2 text-xs text-fg-2">Sign in here in the browser to change grants. API keys and bots can't change them.</p>
+            <p className="-mt-2 text-xs text-fg-2">Sign in here in the browser to change grants. API keys and agents can't change them.</p>
           )}
 
           {active.length > 0 && (
@@ -294,7 +294,7 @@ export function DelegationSection({ agent, isAdmin }: { agent: Pick<ChatAgentInf
                     Merge without asking me each time
                   </label>
                   <p id={id('standing-help')} className="text-xs text-fg-2">
-                    When one of {agent.name}'s own cards passes its AI review and its checks are green, it merges the pull request by itself and tells you in this chat. It never deploys: merged code is not live until you deploy. Reserved and protected PRs are never merged this way.
+                    When one of {agent.name}&apos;s own cards passes its AI review and its checks are green, it merges the pull request by itself and tells you in this chat. If Full Auto is on for {agent.name} in this workspace, an active merge grant merges its own passed PRs automatically even with this box unchecked. It never deploys: merged code is not live until you deploy. Reserved and protected PRs are never merged this way.
                   </p>
                 </div>
               )}

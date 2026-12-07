@@ -11,10 +11,13 @@
  *  2. With `log-by-month` the capture path is `log/YYYY-MM/` and the capture-gap
  *     detector accepts a doc written there.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 import Database from 'better-sqlite3'
+
+// session-intel-pipeline.ts transitively reaches ws/index.ts (node-pty); nothing here opens a terminal.
+vi.mock('node-pty', () => ({ spawn: () => { throw new Error('node-pty is not available in this test') } }))
 import {
   activeFile,
   captureDir,
@@ -22,6 +25,7 @@ import {
   captureLayout,
   captureMonth,
   captureSubdir,
+  contactsDir,
   decisionsDir,
   indexFile,
   isCapturePath,
@@ -55,6 +59,9 @@ describe('vault-layout paths', () => {
     expect(workspaceDir(undefined)).toBe('personal')
     expect(decisionsDir('example')).toBe('workspaces/example/decisions')
     expect(decisionsDir(null)).toBe('personal/decisions')
+    expect(contactsDir('example')).toBe('workspaces/example/contacts')
+    expect(contactsDir('personal')).toBe('personal/contacts')
+    expect(contactsDir(null)).toBe('personal/contacts')
     expect(activeFile('example')).toBe('workspaces/example/active.md')
     expect(activeFile('personal')).toBe('personal/active.md')
     expect(indexFile('example')).toBe('workspaces/example/index.md')
@@ -136,6 +143,20 @@ describe('default layout is byte-identical to before the registry (snapshot)', (
       'second-brain/workspaces/',
       'second-brain/personal/insights/',
     ])
+  })
+
+  it('poller markers also follow a knowledge base with another folder name (obj 902485)', () => {
+    expect(knowledgePathMarkers('decisions', '/app/data/knowledge-base')).toEqual([
+      'second-brain/personal/decisions/',
+      'second-brain/workspaces/',
+      'second-brain/personal/insights/',
+      'knowledge-base/personal/decisions/',
+      'knowledge-base/workspaces/',
+      'knowledge-base/personal/insights/',
+    ])
+    // The legacy root (any path ending in it) gives exactly the old list.
+    expect(knowledgePathMarkers('decisions', '/srv/vault/second-brain/')).toEqual(knowledgePathMarkers('decisions'))
+    expect(knowledgePathMarkers('log-by-month', 'kb')).toContain('kb/personal/log/')
   })
 
   it("isCapturePath is the old filePath.includes('/decisions/')", () => {

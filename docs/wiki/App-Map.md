@@ -25,7 +25,7 @@ they go now.
 |---|---|
 | `App.tsx` | every `<Route>`: pages, nested routes (the Settings tabs), redirects |
 | `lib/routes.ts` | route constants and the redirect tables (imported, not parsed) |
-| `Layout.tsx` | `NAV_GROUPS` (main menu) and `ACCOUNT_MENU` (avatar menu), with their admin gates |
+| `Layout.tsx` | `NAV_ITEMS` (the sidebar: main menu plus its Admin rows, obj 902359), with their admin gates |
 | each page component, and the components it renders | `<Tabs>` / `<SegmentedControl>` sets and the `tab === 'x' && …` branches under them; admin guards (`isAdmin && …`, `if (role !== 'admin') return`); headings (`SettingsSection`, `SectionHeader`, `CardHeader`, `h2`–`h4`); field labels (`<label>`, `<legend>`, `label="…"`) |
 
 It holds static text from the client source only: page names, paths, headings and

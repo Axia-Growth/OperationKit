@@ -46,18 +46,8 @@ export const ANTIGRAVITY_DEFAULT_MODEL = 'gemini-4-neon-high'
 export const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export type AgyEffort = typeof AGY_EFFORTS[number]
 
-/**
- * The Neon rows the registry carries before any seat is connected. They stay
- * OUT of every picker until a Google subscription seat is signed in (see
- * listEnabledModels), and the first `agy models` run after sign-in replaces
- * them with what that subscription actually offers.
- */
-export const ANTIGRAVITY_SEED_MODELS: readonly { id: string; label: string; sort_order: number }[] = [
-  { id: 'gemini-4-neon-low', label: 'Gemini 4 Neon (low)', sort_order: 60 },
-  { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (medium)', sort_order: 61 },
-  { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (high)', sort_order: 62 },
-  { id: 'gemini-4-neon-xhigh', label: 'Gemini 4 Neon (xhigh)', sort_order: 63 },
-]
+/** Seed rows live in the import-free `lib/antigravity-catalog.ts` (obj 902473); re-exported here. */
+export { ANTIGRAVITY_SEED_MODELS } from '../lib/antigravity-catalog.js'
 
 /**
  * Env every agy process gets (sign-in and sessions): no self-update mid-run,
@@ -165,6 +155,7 @@ export type AgyLoginScreen =
   | { state: 'error'; message: string }
   | { state: 'unknown' }
 
+// eslint-disable-next-line no-control-regex -- intentional: strips ANSI escapes
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07/g
 const URL_CHARS_RE = /^[A-Za-z0-9%&=._~:/?#+\-@!$'()*,;[\]]+$/
 
@@ -327,8 +318,11 @@ export interface AgyResult {
   response: string
   error: string
   num_turns: number
+  duration_seconds: number
   input_tokens: number
   output_tokens: number
+  thinking_tokens: number
+  cache_read_tokens: number
 }
 
 /** The terminal `{"event":"result",…}` line, or null for any other line. */
@@ -344,9 +338,139 @@ export function parseAgyResult(event: unknown): AgyResult | null {
     response: typeof r.response === 'string' ? r.response : '',
     error: typeof r.error === 'string' ? r.error : '',
     num_turns: num(r.num_turns),
+    duration_seconds: num(r.duration_seconds),
     input_tokens: num(usage.input_tokens),
     output_tokens: num(usage.output_tokens),
+    thinking_tokens: num(usage.thinking_tokens),
+    cache_read_tokens: num(usage.cache_read_tokens),
   }
+}
+
+/** True for any Antigravity stream-json line (`{"event":"…"}`, no Claude `type`). */
+export function isAgyEvent(event: unknown): boolean {
+  if (!event || typeof event !== 'object') return false
+  const e = event as Record<string, unknown>
+  return typeof e.event === 'string' && e.event.length > 0 && e.type === undefined
+}
+
+/** True for a successful Antigravity terminal result (`{"event":"result","result":{"status":"SUCCESS",…}}`). */
+export function isAgyResultEvent(event: unknown): boolean {
+  const r = parseAgyResult(event)
+  return r !== null && r.status === 'SUCCESS'
+}
+
+/** Model slug from an Antigravity `{"event":"init",…}` line, or null. */
+export function parseAgyInitModel(event: unknown): string | null {
+  const e = event as { event?: unknown; type?: unknown; model?: unknown; init?: { model?: unknown } } | null
+  if (!e || e.event !== 'init' || e.type !== undefined) return null
+  const model =
+    (typeof e.init?.model === 'string' && e.init.model) ||
+    (typeof e.model === 'string' && e.model) ||
+    ''
+  return model.trim() || null
+}
+
+export interface AgyStepToolCall {
+  conversationId: string
+  stepIndex: number | null
+  state: string
+  toolName: string
+  parameters: Record<string, unknown>
+}
+
+/**
+ * Tool step from an Antigravity `{"event":"step_update","step_update":{"step_type":"tool",…}}` line,
+ * or null for non-tool / non-step_update lines.
+ */
+export function agyStepToolCall(event: unknown): AgyStepToolCall | null {
+  const e = event as {
+    event?: unknown
+    type?: unknown
+    conversation_id?: unknown
+    step_update?: Record<string, unknown>
+  } | null
+  if (!e || e.event !== 'step_update' || e.type !== undefined || !e.step_update || typeof e.step_update !== 'object') {
+    return null
+  }
+  const su = e.step_update
+  if (su.step_type !== 'tool') return null
+  const toolInfo = (su.tool_info && typeof su.tool_info === 'object' ? su.tool_info : {}) as Record<string, unknown>
+  const toolName =
+    (typeof su.tool_name === 'string' && su.tool_name) ||
+    (typeof toolInfo.name === 'string' && toolInfo.name) ||
+    ''
+  if (!toolName) return null
+  const conversationId =
+    (typeof su.conversation_id === 'string' && su.conversation_id) ||
+    (typeof e.conversation_id === 'string' && e.conversation_id) ||
+    ''
+  const stepIndex = typeof su.step_index === 'number' && Number.isFinite(su.step_index) ? su.step_index : null
+  const parameters =
+    toolInfo.parameters && typeof toolInfo.parameters === 'object'
+      ? (toolInfo.parameters as Record<string, unknown>)
+      : {}
+  return {
+    conversationId,
+    stepIndex,
+    state: typeof su.state === 'string' ? su.state : '',
+    toolName,
+    parameters,
+  }
+}
+
+/** Extract the file path parameter from an agy tool's parameters object, or ''. */
+export function agyToolPathParam(params: Record<string, unknown>): string {
+  for (const key of ['Path', 'path', 'TargetFile', 'target_file', 'AbsolutePath', 'absolute_path', 'file_path', 'FilePath', 'notebook_path']) {
+    const v = params[key]
+    if (typeof v === 'string' && v.trim()) return v
+  }
+  return ''
+}
+
+export interface AgyUsage {
+  inputTokens: number
+  outputTokens: number
+  thinkingTokens: number
+  cacheReadTokens: number
+  /** input + output + thinking + cache_read (aligned with Claude path counting cache reads). */
+  totalTokens: number
+}
+
+/** Token usage from an Antigravity `{"event":"result",…}` line, or null. */
+export function agyUsage(event: unknown): AgyUsage | null {
+  const r = parseAgyResult(event)
+  if (!r) return null
+  return {
+    inputTokens: r.input_tokens,
+    outputTokens: r.output_tokens,
+    thinkingTokens: r.thinking_tokens,
+    cacheReadTokens: r.cache_read_tokens,
+    totalTokens: r.input_tokens + r.output_tokens + r.thinking_tokens + r.cache_read_tokens,
+  }
+}
+
+/**
+ * Per-turn dedup key for feeding an agy result into ResultCostTracker:
+ * uses `event.uuid` when present, otherwise a deterministic key scoped by
+ * `initSeq` so a duplicated result line within the same run adds nothing
+ * while a subsequent turn still counts.
+ */
+export function agyResultDedupKey(event: Record<string, unknown>, parsed: AgyResult, initSeq: number): string {
+  if (typeof event.uuid === 'string' && event.uuid) return event.uuid
+  return [
+    'agy',
+    initSeq,
+    parsed.conversation_id,
+    parsed.status,
+    parsed.duration_seconds,
+    parsed.num_turns,
+    parsed.input_tokens,
+    parsed.output_tokens,
+    parsed.thinking_tokens,
+    parsed.cache_read_tokens,
+    parsed.response,
+    parsed.error,
+  ].join('|')
 }
 
 /**

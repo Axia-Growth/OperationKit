@@ -4,6 +4,7 @@ import { readManifest, requeue } from '../doc-ingest/ingest.js'
 import { CONVERSATION_SOURCES_DIR, TRASH_DIR, isProtectedPath } from './paths.js'
 import { requeueAllImports } from './imports.js'
 import { appendLog, compileWiki, pageRoots } from './wiki.js'
+import { noteKbChanged } from '../kb-semantic/service.js'
 
 /**
  * "Rebuild the wiki from the original files" (obj 720117). Compiled pages are
@@ -84,6 +85,7 @@ export function rebuildWiki(kbRoot: string, opts: { now?: Date } = {}): RebuildR
     moved += fs.statSync(from).isDirectory() ? countFiles(from) : 1
     fs.mkdirSync(path.dirname(to), { recursive: true })
     fs.renameSync(from, to)
+    noteKbChanged(from, to)
   }
 
   let docsRequeued = 0

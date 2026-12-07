@@ -2124,7 +2124,7 @@ async function defaultHostEngine(): Promise<FlowEngine> {
   const [{ getDb }, { redactForStorage }, { logActivity }, { broadcast }] = await Promise.all([
     import('../db/index.js'),
     import('./secret-redaction.js'),
-    import('../routes/feed.js'),
+    import('./activity-log.js'),
     import('../ws/index.js'),
   ])
   return new FlowEngine({

@@ -99,25 +99,38 @@ router.post('/:id/approve', (req: AuthRequest, res) => {
     return
   }
 
-  // Create the objective. created_by is set so member-scoped reads (Phase 5)
-  // see this objective without admin elevation.
-  const result = db.prepare(
-    `INSERT INTO objectives (title, description, workspace, status, agent_context, project, category, model, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, 'queue', 'general', 'operationkit', 'general', ?, ?, datetime('now'), datetime('now'))`
-  ).run(
-    item.title || 'Meeting action item',
-    item.description || '',
-    item.workspace,
-    getDefaultModelId(),
-    req.user!.id
-  )
+  // F10 (obj 902474): only a pending item can be approved. A replayed or
+  // double-clicked approve used to file a second card for the same item (and
+  // approve a dismissed one); approve-batch already skipped these.
+  if (item.status !== 'pending-review') {
+    res.status(409).json({ error: `Action item is already ${item.status}`, code: 'not_pending', status: item.status })
+    return
+  }
 
-  const objective = db.prepare('SELECT * FROM objectives WHERE id = ?').get(result.lastInsertRowid)
-
-  // Mark action item approved
-  db.prepare(
-    `UPDATE granola_action_items SET status = 'approved', reviewed_at = datetime('now') WHERE id = ?`
-  ).run(req.params.id)
+  // Claim the item and create the objective in ONE transaction, so two
+  // concurrent approves cannot both pass the check above. created_by is set so
+  // member-scoped reads (Phase 5) see this objective without admin elevation.
+  const objective = db.transaction(() => {
+    const claimed = db.prepare(
+      `UPDATE granola_action_items SET status = 'approved', reviewed_at = datetime('now') WHERE id = ? AND status = 'pending-review'`
+    ).run(req.params.id)
+    if (claimed.changes === 0) return null
+    const result = db.prepare(
+      `INSERT INTO objectives (title, description, workspace, status, agent_context, project, category, model, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, 'queue', 'general', 'operationkit', 'general', ?, ?, datetime('now'), datetime('now'))`
+    ).run(
+      item.title || 'Meeting action item',
+      item.description || '',
+      item.workspace,
+      getDefaultModelId(),
+      req.user!.id
+    )
+    return db.prepare('SELECT * FROM objectives WHERE id = ?').get(result.lastInsertRowid)
+  })()
+  if (!objective) {
+    res.status(409).json({ error: 'Action item is no longer pending', code: 'not_pending' })
+    return
+  }
 
   broadcast({ type: 'objective_updated', payload: objective as Objective })
   res.status(201).json(objective)

@@ -1,0 +1,18 @@
+/* Workflow map (obj 902548): lines and branch labels in our theme tokens, so the
+   map reads in light and dark. Layout + cards live in WorkflowMap.tsx. */
+.ok-map .react-flow__edge-path {
+  stroke: var(--line-strong);
+  stroke-width: 1.5;
+}
+.ok-map .react-flow__edge-textbg {
+  fill: var(--surface-2);
+  stroke: var(--line);
+}
+.ok-map .react-flow__edge-text {
+  fill: var(--fg-2);
+  font-size: 12px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+.ok-map .react-flow__node {
+  cursor: default;
+}

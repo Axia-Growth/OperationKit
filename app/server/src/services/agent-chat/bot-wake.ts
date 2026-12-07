@@ -20,22 +20,22 @@
 // Retry: no AI seat / a provider error → back to 'pending' with a backoff
 // (30s, 2m, 10m); after the last attempt → 'failed' and the sender's chat is
 // told. A reply never wakes anybody, so one message = at most one wake.
-import { withResolvedKnowledgeFolders } from './knowledge-folders.js'
 import { getDb } from '../../db/index.js'
+import { sqlTime } from '../../lib/sqlite-util.js'
 import { frameAndScan } from '../injection-telemetry.js'
-import { openLoopsPromptBlock } from './open-loops.js'
-import { botMemoryPromptBlock } from './bot-memory.js'
-import { findAgent, installDefaultProvider, knowledgeRoot, runModelLoop, systemPromptFor, type LoopRecord } from './engine.js'
+import { enqueueLoopWake } from './loop-wakes.js'
+import { frameLoopProse } from '../loops/prompt.js'
+import { activeHelpers, loopsEnabled, postLoopUpdate } from '../loops/index.js'
+import { formatLoopId, LOOP_UPDATE_MAX_CHARS, type LoopRow } from '../../../../shared/loops.js'
+import { buildTurn, findAgent, installDefaultProvider, knowledgeRoot, runModelLoop, type LoopRecord } from './engine.js'
 import type { ChatAgent } from './agent-defs.js'
 import { resolveConnectors } from './connectors.js'
 import { chooseProviderId, createProvider, type ChatMessage, type ProviderDeps } from './providers.js'
-import { mcpToolSetFor, type McpToolSet } from './mcp-tools.js'
-import { kbWorkspacesForChat, toolSpecsForContext, type ToolContext } from './tools.js'
-import { fullAccessPromptLine, withFullAccess } from './full-access-tools.js'
+import type { ToolContext } from './tool-types.js'
+import { botWorkspacesFor } from './bot-workspaces.js'
 import type { WebToolDeps } from './web-tools.js'
 import {
   auditBotMessage,
-  botMessageWorkspaces,
   botMessagingEnabled,
   conversationMessages,
   getBotMessage,
@@ -43,7 +43,6 @@ import {
   insertEntry,
   mapBotMessage,
   onBotMessageQueued,
-  sqlTime,
   type BotConversation,
   type BotMessage,
 } from './bot-messaging.js'
@@ -175,10 +174,10 @@ export function deliveryRefusal(msg: BotMessage, conversation: BotConversation |
   if (!findAgent(msg.to_slug, env)) return `the bot "${msg.to_slug}" is no longer on this install`
   if (msg.sent_by_user_id == null || username(msg.sent_by_user_id) === null) return 'the person it was sent for no longer exists'
   // Both ends are re-checked as the person the wake will act for.
-  if (!botMessageWorkspaces(msg.sent_by_user_id, msg.to_slug).includes(msg.workspace)) {
+  if (!botWorkspacesFor(msg.sent_by_user_id, msg.to_slug).includes(msg.workspace)) {
     return `${botName(msg.to_slug, env)} may no longer work in the ${msg.workspace} workspace for this person`
   }
-  if (!botMessageWorkspaces(msg.sent_by_user_id, msg.from_slug).includes(msg.workspace)) {
+  if (!botWorkspacesFor(msg.sent_by_user_id, msg.from_slug).includes(msg.workspace)) {
     return `${botName(msg.from_slug, env)} may no longer work in the ${msg.workspace} workspace for this person`
   }
   return null
@@ -237,6 +236,64 @@ export function wakeRules(p: { sender: string; senderSlug: string; person: strin
     .join('\n')
 }
 
+/** obj 902221: the loop a message is about (`meta.loop_id`), while loops are on and the loop is open or in review. */
+function loopOfMessage(msg: Pick<BotMessage, 'meta'>, conversation: Pick<BotConversation, 'workspace'>): LoopRow | null {
+  const id = Number((msg.meta as Record<string, unknown> | null)?.loop_id)
+  if (!Number.isInteger(id) || id <= 0) return null
+  try {
+    const db = getDb()
+    if (!loopsEnabled(db)) return null
+    const l = db.prepare('SELECT * FROM loops WHERE id = ?').get(id) as LoopRow | undefined
+    if (!l || l.workspace !== conversation.workspace || (l.state !== 'open' && l.state !== 'review')) return null
+    return l
+  } catch {
+    return null
+  }
+}
+
+/** The loop part of a bot-to-bot wake's rules (docs/design/LOOPS.md §8.2). '' when the message is about no loop. */
+function loopContextForWake(msg: BotMessage, conversation: BotConversation, recipient: string): string {
+  const l = loopOfMessage(msg, conversation)
+  if (!l) return ''
+  const role = l.owner_bot === recipient ? 'you OWN' : activeHelpers(getDb(), l.id).includes(recipient) ? 'you HELP on' : null
+  if (!role) return ''
+  return [
+    '',
+    `- This message is about loop ${formatLoopId(l.id)} "${l.title}", which ${role}. Your reply is also written on the loop's timeline${role === 'you HELP on' ? ` and wakes its owner, ${l.owner_bot}` : ''}. Do not post the same news again with post_loop_update.`,
+    frameLoopProse(getDb(), l, { reader: `bot:${recipient}`, updates: 3 }),
+  ].join('\n')
+}
+
+/**
+ * A reply to a message about a loop goes on the loop too (design §8.2): a
+ * helper's as `helper_reply`, the owner's as an `update`. A helper's reply also
+ * wakes the owner (§8.3 "a helper replied"). Best effort: the loop may have been
+ * closed, or the bot removed from it, since the message was sent.
+ */
+function noteReplyOnLoop(msg: BotMessage, conversation: BotConversation, recipient: string, userId: number, reply: BotMessage): void {
+  const l = loopOfMessage(msg, conversation)
+  if (!l) return
+  try {
+    const db = getDb()
+    const text = reply.body.trim()
+    if (!text) return
+    const body = text.length > LOOP_UPDATE_MAX_CHARS ? `${text.slice(0, LOOP_UPDATE_MAX_CHARS - 1)}…` : text
+    const posted = postLoopUpdate(db, l.id, { actor: { type: 'bot', slug: recipient, actsForUserId: userId }, body })
+    if (posted.kind === 'helper_reply') {
+      enqueueLoopWake(db, {
+        loopId: l.id,
+        kind: 'helper_reply',
+        why: `${recipient} replied on bot conversation #${conversation.id} about this loop; its reply is on the loop's timeline`,
+        userId,
+        sourceId: reply.id,
+        causedByBot: recipient,
+      })
+    }
+  } catch (err) {
+    console.log(`[bot-wake] reply #${reply.id} was not written on L-${l.id}: ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
 /** Deliver one claimed message: wake the recipient and store its reply. */
 async function wake(msg: BotMessage, conversation: BotConversation, opts: DrainOptions): Promise<DeliveryOutcome> {
   const env = opts.env ?? process.env
@@ -271,30 +328,18 @@ async function wake(msg: BotMessage, conversation: BotConversation, opts: DrainO
     web: { env, signal: ac.signal, ...opts.webDeps },
     botWake: { conversationId: conversation.id, depth: msg.depth },
   }
-  let mcpTools: McpToolSet = { specs: [], targets: new Map() }
-  try { mcpTools = mcpToolSetFor(recipient, conversation.workspace) } catch { /* no MCP tools rather than no wake */ }
-  const tools = [...toolSpecsForContext(ctx), ...mcpTools.specs]
-  const system =
-    systemPromptFor(withFullAccess({ ...ctx, agent: withResolvedKnowledgeFolders(recipient, ctx.kbRoot, kbWorkspacesForChat(ctx.userId, recipient.slug)) }).agent, {
-      fullAccess: fullAccessPromptLine(ctx),
-      // obj 901382: a bot that tracks open loops knows them when another bot wakes it too.
-      openLoops: openLoopsPromptBlock({ agent: withResolvedKnowledgeFolders(recipient, ctx.kbRoot, kbWorkspacesForChat(ctx.userId, recipient.slug)), kbRoot: ctx.kbRoot, userId, workspace: conversation.workspace, username: person }),
-      botMemory: botMemoryPromptBlock({ agent: withResolvedKnowledgeFolders(recipient, ctx.kbRoot, kbWorkspacesForChat(ctx.userId, recipient.slug)), kbRoot: ctx.kbRoot, userId, workspace: conversation.workspace, username: person }),
-      username: person,
-      now: now(),
-      connectors: [connectors.mail?.label, connectors.calendar?.label].filter((x): x is string => !!x),
-      workspace: conversation.workspace,
-      userId,
-    }) +
-    '\n' +
-    wakeRules({
-      sender,
-      senderSlug: msg.from_slug,
-      person,
-      workspace: conversation.workspace,
-      conversationId: conversation.id,
-      canMessage: tools.some(t => t.function.name === 'message_bot'),
-    })
+  // obj 902483: the same turn builder a chat turn uses, plus the wake's own rules.
+  const { system, tools, mcpTools } = buildTurn(ctx, {
+    rules: built =>
+      wakeRules({
+        sender,
+        senderSlug: msg.from_slug,
+        person,
+        workspace: conversation.workspace,
+        conversationId: conversation.id,
+        canMessage: built.some(t => t.function.name === 'message_bot'),
+      }) + loopContextForWake(msg, conversation, recipient.slug),
+  })
 
   // A holder, not a `let`: the loop assigns it from inside the record callback.
   const out: { reply: BotMessage | null } = { reply: null }
@@ -366,6 +411,7 @@ async function wake(msg: BotMessage, conversation: BotConversation, opts: DrainO
     bot_conversation_id: conversation.id,
     bot_message_id: r.id,
   })
+  noteReplyOnLoop(msg, conversation, recipient.slug, userId, r)
   auditBotMessage('bot_message_delivered', `${recipient.name} answered ${sender} (bot conversation #${conversation.id})`, {
     workspace: conversation.workspace,
     conversation_id: conversation.id,

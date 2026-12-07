@@ -15,6 +15,8 @@
  * execution statuses.)
  */
 
+import { isUnverifiableReviewHandoff } from '@operationkit/shared'
+
 /** The four states. `on_track` and `stalled` are derived; the rest are declared. */
 export type AccountabilityState = 'on_track' | 'waiting' | 'blocked' | 'stalled'
 
@@ -186,6 +188,18 @@ export function classifyAccountability(
   const secrets = secretCount(card.needs_secret)
   if (secrets > 0) {
     return { ...base, state: 'blocked', needs_human: true, why: `Blocked: waiting on ${secrets} secret${secrets === 1 ? '' : 's'} only a human can supply` }
+  }
+  // obj 902430: the reviewer could not run its checks, twice, and the card went
+  // back to its owner bot for an independent review. Declared, and the bot's —
+  // never a person's (a raised blocker still is, below).
+  if (isUnverifiableReviewHandoff(card) && !truthy(card.has_blockers)) {
+    return {
+      ...base,
+      waiting_on: { party: 'agent', name: null, raw: 'agent' },
+      state: 'waiting',
+      needs_human: false,
+      why: 'Waiting on the owner bot: an independent review (the AI reviewer could not run its checks)',
+    }
   }
   if (card.ai_review_verdict === 'blocked') {
     const detail = card.blocked_reason ? ` (${card.blocked_reason})` : ''

@@ -77,6 +77,16 @@ export function classifyNoOpSpawn(
     durationMs?: number; completedWithAnswer?: boolean
     /** obj 900038: set when the wrapper died before the agent ever started. */
     startupFailure?: StartupFailure | null
+    /**
+     * obj 902410 — real evidence (the worktree's own git state is dirty or has
+     * commits ahead of origin/main, or the card already carries a linked PR)
+     * that the session left something behind even though it made no Write/Edit
+     * tool call: a Bash-tool shell write (`cat >`, `tee`, a script) or a bare
+     * `git commit` both bypass the Write/Edit-only file count in
+     * session-intel-parse.ts. When true, the short-session rule below must NOT
+     * fire — this was NOT an empty-tree run.
+     */
+    hasRealChanges?: boolean
   },
   priorAttempts: number,
   maxRespawns: number = MAX_NOOP_RESPAWNS
@@ -99,8 +109,11 @@ export function classifyNoOpSpawn(
     if (priorAttempts < maxRespawns) return { isNoOp: true, action: 'respawn', attempt: priorAttempts + 1 }
     return { isNoOp: true, action: 'block' }
   }
-  // Ran, but produced no files and died almost immediately — the backstop
-  // metronome shape (reads, zero writes, <35s). Do not spawn a reviewer.
+  // Ran, but produced no files (by the Write/Edit count) and died almost
+  // immediately — the backstop metronome shape (reads, zero writes, <35s).
+  // Do not spawn a reviewer — UNLESS real evidence says the tree or branch
+  // actually changed (a shell write or a git commit the tool-call count can't
+  // see): that is not the empty-tree shape this rule exists for.
   const durationMs = intel.durationMs
   if (
     intel.filesCreated === 0 &&
@@ -109,6 +122,7 @@ export function classifyNoOpSpawn(
     durationMs > 0 &&
     durationMs < SHORT_SESSION_SKIP_REVIEWER_MS
   ) {
+    if (intel.hasRealChanges) return { isNoOp: false, action: 'none' }
     return { isNoOp: false, action: 'skip-reviewer' }
   }
   return { isNoOp: false, action: 'none' }

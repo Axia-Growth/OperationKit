@@ -4,7 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 /* obj 900327 — the nav entry for the bot chat page.
 
    The rename is only coherent if the chrome agrees with the page, so this
-   asserts the pair that must stay in lockstep: the LABEL is "Bots" and the
+   asserts the pair that must stay in lockstep: the LABEL is "Agents" (obj 902547;
+   it was "Bots") and the
    HREF is still "/chat". The URL is deliberately NOT renamed — it is in
    people's bookmarks and in in-product deeplinks — so a future "tidy-up" that
    renames the route has to fail a test rather than break a bookmark. */
@@ -20,7 +21,6 @@ vi.mock('../hooks/useWorkspaces', () => ({
 vi.mock('./CommandPalette', () => ({ CommandPalette: () => null }))
 vi.mock('./AlertBell', () => ({ AlertBell: () => null }))
 // The page is present in this build, so the gated nav item renders.
-vi.mock('../lib/optional-pages', () => ({ HAS_CHAT_PAGE: true }))
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = false
 
@@ -50,10 +50,10 @@ afterEach(() => {
 })
 
 describe('nav entry for the bots page (obj 900327)', () => {
-  it('labels the /chat entry "Bots"', () => {
+  it('labels the /chat entry "Agents"', () => {
     const links = [...host.querySelectorAll('a[href="/chat"]')]
     expect(links.length).toBeGreaterThan(0)
-    for (const a of links) expect((a.textContent ?? '').trim()).toContain('Bots')
+    for (const a of links) expect((a.textContent ?? '').trim()).toContain('Agents')
   })
 
   it('does not label any nav entry "Chat" any more', () => {

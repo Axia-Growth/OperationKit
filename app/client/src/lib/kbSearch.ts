@@ -44,6 +44,7 @@ export interface KbRelatedResponse {
 }
 
 export type KbProvider = 'local' | 'openai' | 'voyage' | 'off'
+export type KbCaptureLayout = 'decisions' | 'log-by-month'
 
 export interface KbProviderDefaults {
   model: string
@@ -95,6 +96,8 @@ export interface KbSearchStatus {
     voyage: KbProviderDefaults
     off: null
   }
+  capture_layout?: KbCaptureLayout
+  capture_layouts?: KbCaptureLayout[]
   reembed?: unknown
 }
 
@@ -104,6 +107,7 @@ export interface KbSearchSettingsInput {
   base_url: string
   api_key_secret: string
   dimensions: number | string
+  capture_layout?: KbCaptureLayout
 }
 
 export const MODE_OPTIONS: Array<{ value: KbSearchMode; label: string }> = [
@@ -141,6 +145,8 @@ export function relatedDocs(path: string, limit = 8): Promise<KbRelatedResponse>
 export const getKbSearchStatus = () => api.get<KbSearchStatus>('/admin/kb-search')
 export const saveKbSearchSettings = (body: KbSearchSettingsInput) =>
   api.put<KbSearchStatus>('/admin/kb-search/settings', body)
+export const saveKbCaptureLayout = (capture_layout: KbCaptureLayout) =>
+  api.put<{ capture_layout: KbCaptureLayout; capture_layouts: KbCaptureLayout[] }>('/admin/kb-search/layout', { capture_layout })
 export const startKbBackfill = () => api.post<{ started: boolean; reason?: string }>('/admin/kb-search/backfill')
 export const cancelKbJob = () => api.post<unknown>('/admin/kb-search/cancel')
 

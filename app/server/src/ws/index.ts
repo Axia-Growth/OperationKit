@@ -6,6 +6,7 @@ import { spawn, type IPty } from 'node-pty'
 import { authorizeUpgrade } from './upgrade-auth.js'
 import { getUserWorkspaces } from '../middleware/workspace.js'
 import { getDb } from '../db/index.js'
+import { onDecisionsChanged } from '../services/decision-live.js'
 import type { ServerMessage, ClientMessage, User, UserRole } from '@operationkit/shared'
 
 // Per-connection state. We snapshot workspace memberships at connect time —
@@ -47,6 +48,8 @@ let shellWss: WebSocketServer
 export function initWebSocket(server: Server): void {
   mainWss = new WebSocketServer({ noServer: true })
   shellWss = new WebSocketServer({ noServer: true })
+  // obj 902546: a decision left (or joined) the Needs you stack — every tab re-reads its badges now.
+  onDecisionsChanged(e => broadcast({ type: 'decisions_changed', payload: e }))
 
   // Route upgrade requests by path
   server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -220,6 +223,13 @@ export function shouldDeliver(message: ServerMessage, client: ConnectedClient): 
   // A person's bot conversation is theirs alone: not even an admin's socket
   // hears that someone else got a reply (obj 900866).
   if (message.type === 'agent_chat_unread') return message.payload.user_id === client.userId
+  // obj 902546: a refetch ping (ids only). Admins always hear it, view scope or
+  // not, because the Needs you badge counts across workspaces; a member hears it
+  // for a decision in a workspace they belong to.
+  if (message.type === 'decisions_changed') {
+    if (client.role === 'admin') return true
+    return message.payload.workspaces.some(w => client.workspaces.has(w))
+  }
   if (client.role === 'admin') {
     // View-scoping: only filter when the admin is viewing a single workspace.
     // 'all' (or unset) keeps the historical see-everything behavior (back-compat).

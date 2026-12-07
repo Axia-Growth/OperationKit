@@ -54,33 +54,9 @@ export const IDLE_SESSIONS_24H = 0
 /** How many of the most recent rate-limit history lines to scan (24h of a busy pool fits easily). */
 export const RATE_LIMIT_HISTORY_SCAN = 5000
 
-export type SeatLimitState = 'healthy' | '5h' | 'weekly'
+import type { ProvisioningHint, ProvisioningVerdict, SeatLimitState, SeatUsage } from '@operationkit/shared'
 
-export interface SeatUsage {
-  tokens_24h: number
-  tokens_7d: number
-  sessions_24h: number
-  sessions_7d: number
-  /** Rate-limit state only (see `health` on the summary for parks / disabled). */
-  limit_state: SeatLimitState
-  /** ISO; when the cooldown ends. null when not rate-limited. */
-  limit_reset_at: string | null
-  /** 0–100, one decimal. */
-  limited_pct_24h: number
-}
-
-export type ProvisioningVerdict = 'under' | 'over' | 'mixed' | 'ok' | 'no_seats'
-
-export interface ProvisioningHint {
-  verdict: ProvisioningVerdict
-  /** Enabled seats rate-limited more than `thresholds.limited_pct_24h` of the last 24h. */
-  limited_seats: number
-  /** Usable (enabled, not parked) seats with at most `thresholds.idle_sessions_24h` sessions in 24h. */
-  idle_seats: number
-  thresholds: { limited_pct_24h: number; idle_sessions_24h: number }
-  by_kind: Array<{ kind: SeatKind; seats: number; limited_seats: number; idle_seats: number; verdict: Exclude<ProvisioningVerdict, 'no_seats'> }>
-  message: string
-}
+export type { ProvisioningHint, ProvisioningVerdict, SeatLimitState, SeatUsage } from '@operationkit/shared'
 
 /** A seat record (AccountSlot satisfies it). */
 export type SeatUsageInput = SeatRecord

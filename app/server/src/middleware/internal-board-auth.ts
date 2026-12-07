@@ -5,7 +5,7 @@
  * ## The hole this closes
  *
  * `middleware/internal-api-gate.ts` admits a request to `/api/internal/*` when
- * it is credentialled (`X-Internal-Secret` / `OBJECTIVES_API_TOKEN`) **or**
+ * it is credentialled (`X-Internal-Secret`) **or**
  * merely on-box (`isLocalhost`). That origin check is genuinely non-spoofable —
  * but `INTERNAL_TRUSTED_PEER_CIDRS` deliberately extends "on-box" to the
  * `ok-jails` docker subnet so a sandboxed card session can reach the control
@@ -47,7 +47,9 @@
  *     no fallback to localhost trust. Presenting a bad credential must never be
  *     better than presenting none.
  *
- *  2. **`server`** — `X-Internal-Secret` or the scoped `OBJECTIVES_API_TOKEN`.
+ *  2. **`server`** — `X-Internal-Secret` only. The `OBJECTIVES_API_TOKEN` is
+ *     create-only (`POST /api/internal/objectives`) and is NOT a read
+ *     credential here (obj 902467, audit F3).
  *     This is the EXPLICIT least-privilege compatibility path the genuinely
  *     server-to-server callers use (health probes, the state poller, cron,
  *     `scripts/*`, the dev-feedback bridge). Board-wide by design and recorded
@@ -89,7 +91,7 @@ import { isLocalhost, isSandboxPeer } from '../lib/is-localhost.js'
 // here, and lives in lib/is-localhost.ts now (obj 901027) so
 // middleware/internal-api-gate.ts can reuse it without a circular import.
 export { isSandboxPeer }
-import { hasInternalApiCredential } from './internal-api-gate.js'
+import { hasValidInternalSecret } from './internal-secret.js'
 import { sessionTokenFromHeaders, verifySessionToken } from '../lib/session-trust.js'
 import { userHasWorkspace } from './workspace.js'
 import { isValidWorkspaceSlug } from '../lib/kb-workspace-scope.js'
@@ -198,7 +200,7 @@ export function resolveBoardPrincipal(
 
   // 2. Explicit server-to-server credential: board-wide, least-privilege by
   //    being the ONLY unscoped path a non-loopback caller has.
-  if (hasInternalApiCredential(req)) {
+  if (hasValidInternalSecret(req)) {
     return { ok: true, principal: { kind: 'server', reason: 'internal-credential', workspace: null, objectiveId: null, actingUserId: null } }
   }
 

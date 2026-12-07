@@ -14,6 +14,8 @@ import {
 } from '../services/llm-gateway/translate.js'
 import { BackendError, createClaudeCliBackend, type BackendUsage, type LlmBackend } from '../services/llm-gateway/claude-cli-backend.js'
 import { seatRotationSettings } from '../services/seat-rotation-settings.js'
+import { safeEqual } from '../lib/crypto-util.js'
+import { parseBearerToken } from '../middleware/objectives-token.js'
 
 // ── OpenAI-compatible LLM gateway: /api/llm/v1 ──
 //
@@ -58,12 +60,6 @@ function oaiError(res: Response, status: number, message: string, type: string, 
   res.status(status).json({ error: { message, type, code: code ?? null, param: param ?? null } })
 }
 
-function keysMatch(given: string, expected: string): boolean {
-  const a = crypto.createHash('sha256').update(given).digest()
-  const b = crypto.createHash('sha256').update(expected).digest()
-  return crypto.timingSafeEqual(a, b)
-}
-
 export function createLlmGatewayRouter(deps: LlmGatewayDeps = {}): Router {
   const router = Router()
   const env = () => deps.env ?? process.env
@@ -92,8 +88,8 @@ export function createLlmGatewayRouter(deps: LlmGatewayDeps = {}): Router {
     const expected = e.TWENTY_LLM_GATEWAY_KEY
     if (!expected) return oaiError(res, 503, 'LLM gateway is not configured', 'service_unavailable', 'gateway_not_configured')
     const header = req.headers.authorization ?? ''
-    const m = /^Bearer\s+(.+)$/i.exec(header)
-    if (!m || !keysMatch(m[1].trim(), expected)) {
+    const token = parseBearerToken(header)
+    if (token === null || !safeEqual(token.trim(), expected)) {
       return oaiError(res, 401, 'Invalid or missing API key', 'invalid_request_error', 'invalid_api_key')
     }
     next()

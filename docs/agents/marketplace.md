@@ -28,7 +28,7 @@ hatch for a rare procedure that must be followed exactly (see
 - **One file per agent** with a `version` and an `author`
   ([agent-file-format.md](agent-file-format.md)). That file is the unit a person
   copies from one install to another.
-- **A local Templates gallery** (avatar menu → **Bot setup** → **Templates**) listing:
+- **A local Templates gallery** (sidebar → **Bot setup** → **Templates**) listing:
   - *Available templates* — files the install can add, with version and author;
   - *Agents on this install* — what is installed, which version, where it came from.
   It shows **Update to vX** when an available template is newer than the

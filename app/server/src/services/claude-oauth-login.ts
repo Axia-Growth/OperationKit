@@ -18,6 +18,7 @@
  * Constants are the ones the official Claude Code CLI ships (2.1.x).
  */
 import crypto from 'crypto'
+import { safeEqual } from '../lib/crypto-util.js'
 import { detectScratchInstance } from './scratch-instance.js'
 
 export const CLAUDE_OAUTH = {
@@ -218,7 +219,7 @@ export async function finishClaudeLogin(opts: {
     return fail('too_many_attempts')
   }
   // A bare code (no #state) is allowed, but a state that is present must match.
-  if (parsed.state !== null && !timingSafeEqualStr(parsed.state, entry.state)) return fail('state_mismatch')
+  if (parsed.state !== null && !safeEqual(parsed.state, entry.state)) return fail('state_mismatch')
 
   const doFetch: FetchLike = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike)
   let status: number
@@ -261,12 +262,6 @@ export async function finishClaudeLogin(opts: {
     actorUserId: entry.actorUserId,
     seatId: entry.seatId,
   }
-}
-
-function timingSafeEqualStr(a: string, b: string): boolean {
-  const ab = Buffer.from(a)
-  const bb = Buffer.from(b)
-  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb)
 }
 
 /** Test hook: how many sign-in links are pending. */

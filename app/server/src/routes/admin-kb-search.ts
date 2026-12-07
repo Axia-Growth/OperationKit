@@ -2,8 +2,9 @@
  * Knowledge base search — admin surface (obj 900816). Mounted under /api/admin
  * (requireAuth + requireAdmin).
  *
- *   GET  /api/admin/kb-search            provider config, availability, index stats, latest job
- *   PUT  /api/admin/kb-search/settings   change provider / model / base URL / key secret NAME
+ *   GET  /api/admin/kb-search            provider config, availability, index stats, latest job, capture layout
+ *   PUT  /api/admin/kb-search/settings   change provider / model / base URL / key secret NAME (and optional capture_layout)
+ *   PUT  /api/admin/kb-search/layout     switch kb_capture_layout (`decisions` | `log-by-month`)
  *   POST /api/admin/kb-search/backfill   start a (resumable) backfill now
  *   POST /api/admin/kb-search/cancel     stop the running backfill
  *
@@ -13,6 +14,12 @@
 import { Router } from 'express'
 import { getDb } from '../db/index.js'
 import { type AuthRequest } from '../middleware/auth.js'
+import {
+  CAPTURE_LAYOUTS,
+  captureLayout,
+  KB_CAPTURE_LAYOUT_SETTING,
+  type CaptureLayout,
+} from '../lib/vault-layout.js'
 import { isProviderKind, modelIdOf, PROVIDER_DEFAULTS, SETTING_KEYS } from '../services/kb-semantic/providers.js'
 import { embeddingConfig, semanticStatus, startBackfill } from '../services/kb-semantic/service.js'
 import { cancelJob } from '../services/kb-semantic/indexer.js'
@@ -21,8 +28,23 @@ const router = Router()
 
 const SECRET_NAME = /^[A-Z][A-Z0-9_]{1,127}$/
 
+function isCaptureLayout(v: unknown): v is CaptureLayout {
+  return typeof v === 'string' && (CAPTURE_LAYOUTS as readonly string[]).includes(v)
+}
+
+function layoutFields() {
+  return {
+    capture_layout: captureLayout(getDb()),
+    capture_layouts: [...CAPTURE_LAYOUTS],
+  }
+}
+
 router.get('/kb-search', (_req: AuthRequest, res) => {
-  res.json({ ...semanticStatus(), providers: { local: PROVIDER_DEFAULTS.local, openai: PROVIDER_DEFAULTS.openai, voyage: PROVIDER_DEFAULTS.voyage, off: null } })
+  res.json({
+    ...semanticStatus(),
+    ...layoutFields(),
+    providers: { local: PROVIDER_DEFAULTS.local, openai: PROVIDER_DEFAULTS.openai, voyage: PROVIDER_DEFAULTS.voyage, off: null },
+  })
 })
 
 router.put('/kb-search/settings', (req: AuthRequest, res) => {
@@ -59,6 +81,11 @@ router.put('/kb-search/settings', (req: AuthRequest, res) => {
     res.status(400).json({ error: 'dimensions must be a positive integer ≤ 8192' })
     return
   }
+  const hasLayout = b.capture_layout !== undefined
+  if (hasLayout && !isCaptureLayout(b.capture_layout)) {
+    res.status(400).json({ error: 'capture_layout must be decisions or log-by-month' })
+    return
+  }
   const before = modelIdOf(embeddingConfig())
   const db = getDb()
   const put = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
@@ -68,11 +95,24 @@ router.put('/kb-search/settings', (req: AuthRequest, res) => {
     put.run(SETTING_KEYS.baseUrl, baseUrl)
     put.run(SETTING_KEYS.apiKeySecret, keyName)
     put.run(SETTING_KEYS.dimensions, dims)
+    if (hasLayout) put.run(KB_CAPTURE_LAYOUT_SETTING, b.capture_layout as string)
   })()
   const after = modelIdOf(embeddingConfig())
   // A new model means a new vector space: re-embed everything in the background.
   const reembed = before !== after && after !== 'off' ? startBackfill('model_changed') : null
-  res.json({ ...semanticStatus(), reembed })
+  res.json({ ...semanticStatus(), ...layoutFields(), reembed })
+})
+
+router.put('/kb-search/layout', (req: AuthRequest, res) => {
+  const b = (req.body ?? {}) as Record<string, unknown>
+  if (!isCaptureLayout(b.capture_layout)) {
+    res.status(400).json({ error: 'capture_layout must be decisions or log-by-month' })
+    return
+  }
+  const db = getDb()
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run(KB_CAPTURE_LAYOUT_SETTING, b.capture_layout)
+  res.json(layoutFields())
 })
 
 router.post('/kb-search/backfill', (_req: AuthRequest, res) => {

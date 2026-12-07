@@ -43,7 +43,7 @@ describe('BrandingPanel destructive actions confirm first', () => {
   it('Reset to default sits in a Danger zone, away from Save', async () => {
     const { container } = await render(<BrandingPanel />)
     const reset = buttonIn(container, 'Reset to default')!
-    const save = buttonIn(container, 'Save')!
+    const save = buttonIn(container, 'Save branding')!
     expect(reset).toBeTruthy()
     expect(save).toBeTruthy()
     // Not in the same action row as Save.
@@ -77,7 +77,7 @@ describe('BrandingPanel destructive actions confirm first', () => {
     expect(clear).toBeTruthy()
     await click(clear)
     expect(dialog()).toBeTruthy()
-    expect(dialog()!.textContent).toContain('Clear the wordmark (light bg)?')
+    expect(dialog()!.textContent).toContain('Clear the horizontal logo (light)?')
     expect(calls('DELETE', '/api/branding/upload/wordmark')).toHaveLength(0)
 
     await click(buttonIn(dialog()!, 'Clear')!)

@@ -21,6 +21,7 @@ process.env.VAULT_PATH = VAULT_ROOT
 process.env.DB_PATH = TMP_DB
 
 const { initDb, getDb } = await import('../db/index.js')
+const { createWorkspace } = await import('../services/workspaces.js')
 const { default: internalVaultRouter, resolveVaultPath } = await import('./internal-vault.js')
 
 let server: http.Server
@@ -101,9 +102,28 @@ describe('resolveVaultPath', () => {
     expect(resolveVaultPath('personal/contacts/ghost.md', { mustExist: true }).ok).toBe(false)
   })
 
-  it('accepts missing files when mustExist:false (creates)', () => {
+  it('accepts missing files when mustExist:false (creates), including missing parent dirs', () => {
     const r = resolveVaultPath('personal/contacts/new-person.md', { mustExist: false })
     expect(r.ok).toBe(true)
+    const nested = resolveVaultPath('workspaces/brand-new-ws/contacts/jane.md', { mustExist: false })
+    expect(nested.ok).toBe(true)
+    expect(nested.absolute).toBe(path.join(fs.realpathSync(VAULT_ROOT), 'workspaces/brand-new-ws/contacts/jane.md'))
+  })
+
+  it('rejects missing-parent writes through a symlinked ancestor that escapes the vault root', () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-vault-out-'))
+    const wsDir = path.join(VAULT_ROOT, 'workspaces')
+    fs.mkdirSync(wsDir, { recursive: true })
+    const link = path.join(wsDir, 'evil-ws')
+    fs.symlinkSync(outsideDir, link)
+    try {
+      const r = resolveVaultPath('workspaces/evil-ws/contacts/pwn.md', { mustExist: false })
+      expect(r.ok).toBe(false)
+      expect(r.error).toMatch(/escape/)
+    } finally {
+      fs.unlinkSync(link)
+      fs.rmSync(outsideDir, { recursive: true, force: true })
+    }
   })
 
   it('rejects symlinks that escape the vault root', () => {
@@ -243,5 +263,42 @@ describe('vault endpoints (happy paths)', () => {
     const body = await get.json() as { user_id: string; history: { role: string }[] }
     expect(body.user_id).toBe('user-42')
     expect(body.history.length).toBe(2)
+  })
+
+  it('vault/create-contact files an unlisted workspace contact under workspaces/<ws>/contacts and creates missing parent dirs', async () => {
+    createWorkspace({ slug: '2026-acme', name: '2026 Acme' })
+    const res = await fetch(`${baseUrl}/api/internal/vault/create-contact`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Dana Rivera',
+        email: 'dana@acme.example',
+        workspace: '2026-acme',
+      }),
+    })
+    const body = await res.json() as { ok?: boolean; path?: string; error?: string }
+    expect(res.status, JSON.stringify(body)).toBe(200)
+    expect(body.path).toBe('workspaces/2026-acme/contacts/dana-rivera.md')
+    const abs = path.join(VAULT_ROOT, body.path!)
+    expect(fs.existsSync(abs)).toBe(true)
+    const content = fs.readFileSync(abs, 'utf-8')
+    // Leading digit forces YAML quoting via formatYamlScalar.
+    expect(content).toContain('workspace: "2026-acme"')
+    expect(fs.existsSync(path.join(VAULT_ROOT, 'personal/contacts/dana-rivera.md'))).toBe(false)
+  })
+
+  it('vault/create-contact returns 400 for an unknown workspace instead of falling back to personal/contacts', async () => {
+    const res = await fetch(`${baseUrl}/api/internal/vault/create-contact`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Ghost Contact',
+        workspace: 'does-not-exist',
+      }),
+    })
+    expect(res.status).toBe(400)
+    const body = await res.json() as { error: string }
+    expect(body.error).toMatch(/unknown workspace/i)
+    expect(fs.existsSync(path.join(VAULT_ROOT, 'personal/contacts/ghost-contact.md'))).toBe(false)
   })
 })

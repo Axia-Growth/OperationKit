@@ -1,17 +1,38 @@
-// High Agency activity in an existing chat (obj 900947). Messages are never
-// rewritten or deleted: the server flags old High Agency updates with
-// `meta.activity_feed` when the chat is read, and the UI folds each run of them
-// into one collapsed row ("3 High Agency updates — now in Activity"). Pure, so
-// the folding rule is tested without rendering.
-import type { ChatMessage } from './types'
+// The main conversation's timeline (obj 900947, obj 902441). Messages are
+// never rewritten or deleted here; runs of them are only FOLDED into one quiet
+// row that expands in place. Pure, so the folding rules are tested without
+// rendering.
+//
+//  - High Agency updates (obj 900947): the server flags old ones with
+//    `meta.activity_feed` when the chat is read; each run of them folds into
+//    "3 High Agency updates — now in Activity".
+//  - Card wakes (obj 902441): a card wake's answer is also posted in the main
+//    chat (`meta.kind = 'card_wake_reply'`, or `card_wake_failed` for a wake
+//    that failed for good). Two or more in a row fold into "<bot> handled N
+//    card wakes". The wakes themselves stay in the bot's Card wakes thread.
+//  - Side threads (obj 902441): no longer tabs. Each one is shown inline in the
+//    conversation, under the last message that was there when it was opened.
+import type { ChatMessage, ChatThread } from './types'
 
 export type ChatItem =
   | { kind: 'message'; m: ChatMessage }
   | { kind: 'feed'; key: string; messages: ChatMessage[] }
+  | { kind: 'wakes'; key: string; messages: ChatMessage[] }
+  | { kind: 'threads'; key: string; threads: ChatThread[] }
 
 export function isFeedMessage(m: Pick<ChatMessage, 'role' | 'meta'>): boolean {
   return m.role === 'assistant' && m.meta?.activity_feed === true
 }
+
+/** The kinds of main-chat rows a card wake writes (card-wakes.ts). */
+export const CARD_WAKE_KINDS: ReadonlySet<string> = new Set(['card_wake_reply', 'card_wake_failed'])
+
+export function isCardWakeMessage(m: Pick<ChatMessage, 'role' | 'meta'>): boolean {
+  return (m.role === 'assistant' || m.role === 'error') && CARD_WAKE_KINDS.has(m.meta?.kind ?? '')
+}
+
+/** This many card-wake rows in a row fold into one; a lone one shows as it is. */
+export const MIN_FOLDED_WAKES = 2
 
 /** Fold consecutive flagged messages into one collapsed item; everything else passes through. */
 export function foldFeedMessages(messages: ChatMessage[]): ChatItem[] {
@@ -26,4 +47,77 @@ export function foldFeedMessages(messages: ChatMessage[]): ChatItem[] {
     }
   }
   return out
+}
+
+/** Fold each run of {@link MIN_FOLDED_WAKES}+ card-wake rows into one `wakes` item. */
+export function foldCardWakes(items: ChatItem[]): ChatItem[] {
+  const out: ChatItem[] = []
+  let run: ChatMessage[] = []
+  const flush = () => {
+    if (run.length >= MIN_FOLDED_WAKES) out.push({ kind: 'wakes', key: `wakes-${run[0].id}`, messages: run })
+    else for (const m of run) out.push({ kind: 'message', m })
+    run = []
+  }
+  for (const item of items) {
+    if (item.kind === 'message' && isCardWakeMessage(item.m)) {
+      run.push(item.m)
+      continue
+    }
+    flush()
+    out.push(item)
+  }
+  flush()
+  return out
+}
+
+/** A server timestamp (SQLite 'YYYY-MM-DD HH:MM:SS' UTC or ISO) as epoch ms; NaN if unreadable. */
+function at(iso: string | null | undefined): number {
+  if (!iso) return Number.NaN
+  return new Date(iso.includes('T') ? iso : `${iso.replace(' ', 'T')}Z`).getTime()
+}
+
+/**
+ * Place each side thread under the last message that was in the conversation
+ * when it was opened (its `created_at`). A thread older than every message on
+ * screen sits at the top; one with no readable time goes at the end. Threads
+ * that share a spot are shown together, oldest first.
+ */
+export function placeSideThreads(items: ChatItem[], threads: readonly ChatThread[]): ChatItem[] {
+  if (threads.length === 0) return items
+  const firstTime = (it: ChatItem): number =>
+    it.kind === 'message' ? at(it.m.created_at) : it.kind === 'threads' ? Number.NaN : at(it.messages[0]?.created_at)
+  // slot -1 = before everything; slot i = after items[i].
+  const slots = new Map<number, ChatThread[]>()
+  const sorted = [...threads].sort((a, b) => (at(a.created_at) || 0) - (at(b.created_at) || 0) || a.id - b.id)
+  for (const t of sorted) {
+    const when = at(t.created_at)
+    let slot = items.length - 1
+    if (!Number.isNaN(when)) {
+      slot = -1
+      for (let i = 0; i < items.length; i++) {
+        const start = firstTime(items[i])
+        if (!Number.isNaN(start) && start > when) break
+        slot = i
+      }
+    }
+    const list = slots.get(slot) ?? []
+    list.push(t)
+    slots.set(slot, list)
+  }
+  const out: ChatItem[] = []
+  const push = (slot: number) => {
+    const list = slots.get(slot)
+    if (list) out.push({ kind: 'threads', key: `threads-${list.map(t => t.id).join('-')}`, threads: list })
+  }
+  push(-1)
+  items.forEach((it, i) => {
+    out.push(it)
+    push(i)
+  })
+  return out
+}
+
+/** The main conversation's timeline: High Agency folds, card-wake folds, then side threads in place. */
+export function buildTimeline(messages: ChatMessage[], sideThreads: readonly ChatThread[] = []): ChatItem[] {
+  return placeSideThreads(foldCardWakes(foldFeedMessages(messages)), sideThreads)
 }

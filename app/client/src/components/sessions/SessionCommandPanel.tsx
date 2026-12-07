@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Send } from 'lucide-react'
 import { SESSION_COMMAND_MAX_CHARS, type SessionThreadItem, type SessionThreadResponse } from '@operationkit/shared'
 import { api } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { cn } from '../ui'
 
 /* Talk to one of your own sessions from Running work (obj 901868).
@@ -22,12 +23,6 @@ const ROLE_LABEL: Record<SessionThreadItem['role'], string> = { you: 'You', sess
 function isThread(v: unknown): v is SessionThreadResponse {
   const r = v as SessionThreadResponse | null
   return !!r && typeof r === 'object' && Array.isArray(r.items) && typeof r.can_command === 'boolean'
-}
-
-function errorText(e: unknown): string {
-  const body = (e as { body?: { error?: unknown } } | null)?.body
-  if (body && typeof body.error === 'string' && body.error) return body.error
-  return e instanceof Error && e.message ? e.message : 'That did not send. Try again.'
 }
 
 export function SessionCommandPanel({ workspace, sessionKey, title }: { workspace: string; sessionKey: string; title: string }) {
@@ -51,7 +46,7 @@ export function SessionCommandPanel({ workspace, sessionKey, title }: { workspac
         setLoadError('That did not load. Try again.')
       }
     } catch (e) {
-      if (alive.current) setLoadError(errorText(e))
+      if (alive.current) setLoadError(errText(e, 'That did not send. Try again.'))
     }
   }, [workspace, sessionKey])
 
@@ -80,7 +75,7 @@ export function SessionCommandPanel({ workspace, sessionKey, title }: { workspac
       setSentNote('Sent. The reply shows here when it comes.')
       void read()
     } catch (e) {
-      if (alive.current) setSendError(errorText(e))
+      if (alive.current) setSendError(errText(e, 'That did not send. Try again.'))
     } finally {
       if (alive.current) setSending(false)
     }

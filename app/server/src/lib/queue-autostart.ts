@@ -8,6 +8,7 @@
  */
 import type { Database } from 'better-sqlite3'
 import type { Objective } from '@operationkit/shared'
+import { readSetting } from './settings.js'
 
 // ── Settings keys ────────────────────────────────────────────────────────────
 
@@ -20,15 +21,6 @@ export const AUDIT_PATHWAY = 'queue-autostart'
 export const START_REASON = 'queue_autostart'
 
 const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/
-
-function readSetting(db: Database, key: string): string | null {
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value?: string } | undefined
-    return row?.value ?? null
-  } catch {
-    return null
-  }
-}
 
 function writeSetting(db: Database, key: string, value: string): void {
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)

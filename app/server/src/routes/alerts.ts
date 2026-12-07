@@ -2,8 +2,11 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { getDb } from '../db/index.js'
 import { broadcast } from '../ws/index.js'
 import { notify } from '../services/notifier.js'
-import { requireAuth, type AuthRequest } from '../middleware/auth.js'
+import { safeEqual } from '../lib/crypto-util.js'
+import { parseBearerToken } from '../middleware/objectives-token.js'
+import { requireAdmin, requireAuth, type AuthRequest } from '../middleware/auth.js'
 import type { Alert, AlertSeverity, IngestAlertRequest } from '@operationkit/shared'
+import { asyncHandler } from '../lib/async-handler.js'
 
 const router: Router = Router()
 
@@ -25,6 +28,11 @@ function rowToAlert(row: Record<string, unknown>): Alert {
   }
 }
 
+// Alerts are install-wide (drift, deploy, host health) and carry no workspace,
+// so reading and acking them is for admins only (audit F4). A member's bell
+// gets a 403, which the client already treats as "nothing to show".
+const adminOnly = [requireAuth, requireAdmin]
+
 // Bearer-token auth for cron / external scripts. Does NOT require a user JWT.
 // Token is set via ALERTS_API_TOKEN env var (Doppler-managed in prod).
 function requireServiceToken(req: Request, res: Response, next: NextFunction): void {
@@ -34,8 +42,8 @@ function requireServiceToken(req: Request, res: Response, next: NextFunction): v
     return
   }
   const header = req.headers.authorization || ''
-  const match = header.match(/^Bearer\s+(.+)$/)
-  if (!match || match[1] !== expected) {
+  const token = parseBearerToken(header, { caseSensitive: true })
+  if (token === null || !safeEqual(token, expected)) {
     res.status(401).json({ error: 'Invalid or missing bearer token' })
     return
   }
@@ -43,7 +51,7 @@ function requireServiceToken(req: Request, res: Response, next: NextFunction): v
 }
 
 // GET /api/alerts?unacked=true&limit=50
-router.get('/', requireAuth, (req: AuthRequest, res: Response) => {
+router.get('/', ...adminOnly, (req: AuthRequest, res: Response) => {
   const unackedOnly = req.query.unacked === 'true'
   const rawLimit = parseInt(req.query.limit as string)
   const limit = Math.min(Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 50, 200)
@@ -62,7 +70,7 @@ router.get('/', requireAuth, (req: AuthRequest, res: Response) => {
 })
 
 // POST /api/alerts/:id/ack
-router.post('/:id/ack', requireAuth, (req: AuthRequest, res: Response) => {
+router.post('/:id/ack', ...adminOnly, (req: AuthRequest, res: Response) => {
   const id = parseInt(req.params.id as string)
   if (!Number.isFinite(id)) {
     res.status(400).json({ error: 'Invalid id' })
@@ -83,7 +91,7 @@ router.post('/:id/ack', requireAuth, (req: AuthRequest, res: Response) => {
 })
 
 // POST /api/alerts/ack-all — ack every currently-unacked alert.
-router.post('/ack-all', requireAuth, (req: AuthRequest, res: Response) => {
+router.post('/ack-all', ...adminOnly, (req: AuthRequest, res: Response) => {
   const db = getDb()
   const rows = db
     .prepare('SELECT id FROM alerts WHERE acked_at IS NULL')
@@ -102,7 +110,7 @@ router.post('/ack-all', requireAuth, (req: AuthRequest, res: Response) => {
 })
 
 // POST /api/alerts — ingest from cron / external scripts. Bearer-token auth.
-router.post('/', requireServiceToken, async (req: Request, res: Response) => {
+router.post('/', requireServiceToken, asyncHandler(async (req: Request, res: Response) => {
   const body = req.body as Partial<IngestAlertRequest>
   if (!body || typeof body !== 'object') {
     res.status(400).json({ error: 'JSON body required' })
@@ -127,6 +135,6 @@ router.post('/', requireServiceToken, async (req: Request, res: Response) => {
   })
 
   res.status(201).json({ ok: true })
-})
+}))
 
 export default router

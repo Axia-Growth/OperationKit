@@ -17,7 +17,7 @@ function mount(node: ReactNode): HTMLElement {
   flushSync(() => root.render(node))
   return el
 }
-async function until(fn: () => boolean, ms = 2000): Promise<void> {
+async function _until(fn: () => boolean, ms = 2000): Promise<void> {
   const t0 = Date.now()
   while (!fn()) {
     if (Date.now() - t0 > ms) throw new Error('timed out waiting for condition')

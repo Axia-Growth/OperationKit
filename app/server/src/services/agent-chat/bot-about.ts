@@ -30,9 +30,11 @@
 // shows). The model step never runs under vitest unless a test installs a
 // generator, and never on the demo provider (it has no model).
 import crypto from 'crypto'
+import { clip } from '@operationkit/shared'
 import { getDb } from '../../db/index.js'
+import { parseModelJsonObject } from '../../lib/model-json.js'
 import type { ChatAgent } from './agent-defs.js'
-import { effectiveTools } from './tools.js'
+import { effectiveTools } from './tool-types.js'
 import { TOOL_CATALOG, toolReachFor } from './tool-names.js'
 import { redactForStorage } from '../secret-redaction.js'
 
@@ -49,27 +51,14 @@ export const ABOUT_LIMITS = {
 /** How long a failed model attempt for the same inputs is left alone before trying again. */
 const RETRY_AFTER_MS = 30 * 60_000
 
-export type AboutFieldSource = 'file' | 'generated'
+import type { AboutFieldSource, BotAbout } from '@operationkit/shared'
+export type { AboutFieldSource, BotAbout } from '@operationkit/shared'
 
 /** What a generator produces. */
 export interface GeneratedAbout {
   summary: string
   how_to_use: string
   example_prompts: string[]
-}
-
-/** The About a client renders: every field resolved, plus where each came from. */
-export interface BotAbout {
-  description: string
-  how_to_use: string
-  example_prompts: string[]
-  sources: { description: AboutFieldSource; how_to_use: AboutFieldSource; example_prompts: AboutFieldSource }
-  /** Which generator wrote the generated fields; null when the file supplied all three. */
-  generated_by: 'model' | 'rules' | null
-  /** When the model text was written (null for rules text, which is computed on read). */
-  generated_at: string | null
-  /** True while a model refresh for the bot's CURRENT definition is queued or running. */
-  pending: boolean
 }
 
 type AboutAgent = Pick<ChatAgent, 'slug' | 'name' | 'description' | 'system_prompt' | 'tools' | 'knowledge_folders' | 'source' | 'how_to_use' | 'example_prompts'>
@@ -99,13 +88,6 @@ export function needsGeneratedAbout(a: AboutAgent): boolean {
 }
 
 // ── rules (no model) ──
-
-function clip(s: string, max: number): string {
-  if (s.length <= max) return s
-  const cut = s.slice(0, max - 1)
-  const sp = cut.lastIndexOf(' ')
-  return `${(sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,;:.-]+$/, '')}…`
-}
 
 /** Plain prose from Markdown-ish instructions: no headings, list markers, emphasis or code ticks. */
 function plainParagraphs(md: string): string[] {
@@ -147,7 +129,7 @@ export function summaryFromInstructions(prompt: string): string {
     out = `${out} ${sentences[1]}`
   }
   if (!/[.!?…]$/.test(out)) out += '.'
-  return clip(out, 240)
+  return clip(out, 240, { wordBoundary: true })
 }
 
 function folderList(folders: string[]): string {
@@ -246,23 +228,13 @@ function cleanText(s: unknown, max: number): string {
   if (typeof s !== 'string') return ''
   // eslint-disable-next-line no-control-regex
   const t = s.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim()
-  return clip(redactForStorage(t).text, max)
+  return clip(redactForStorage(t).text, max, { wordBoundary: true })
 }
 
 /** Read the model's reply. Returns null unless it is a usable About. */
 export function parseGeneratedAbout(text: string | null | undefined): GeneratedAbout | null {
-  if (!text) return null
-  const start = text.indexOf('{')
-  const end = text.lastIndexOf('}')
-  if (start === -1 || end <= start) return null
-  let o: unknown
-  try {
-    o = JSON.parse(text.slice(start, end + 1))
-  } catch {
-    return null
-  }
-  if (!o || typeof o !== 'object' || Array.isArray(o)) return null
-  const r = o as Record<string, unknown>
+  const r = parseModelJsonObject(text)
+  if (!r) return null
   const summary = cleanText(r.summary, ABOUT_LIMITS.summary).replace(/\s*\n\s*/g, ' ')
   const how_to_use = cleanText(r.how_to_use, ABOUT_LIMITS.how_to_use)
   const example_prompts = Array.isArray(r.example_prompts)

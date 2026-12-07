@@ -10,12 +10,11 @@
  */
 import { createRoot } from 'react-dom/client'
 import { LucideProvider } from 'lucide-react'
-import type { Objective, SessionMessage } from '@operationkit/shared'
+import type { SessionMessage } from '@operationkit/shared'
 import '../src/index.css'
 import { BoardThemeProvider } from '../src/preview/BoardShell'
 import { GroupedMessages } from '../src/components/SessionMessages'
 import { Composer } from '../src/components/session-viewer/Composer'
-import { WorkerRollup } from '../src/components/WorkerRollup'
 import { FlowCanvas, FlowCanvasLegend } from '../src/components/jobs/FlowCanvas'
 import { FlowDiagram, FlowDiagramLegend } from '../src/components/jobs/FlowDiagram'
 import { definitionToMermaid } from '../../shared/flow/index'
@@ -29,20 +28,11 @@ const MESSAGES: SessionMessage[] = [
   { type: 'tool', timestamp: ts, toolName: 'Read', toolInput: 'app/client/src/components/SessionMessages.tsx', toolResult: 'import { useEffect } from "react"\n…', duration: 40 },
   { type: 'tool', timestamp: ts, toolName: 'Grep', toolInput: 'pattern "▸" in app/client/src', toolResult: 'ThreadTimeline.tsx:62\nThreadTimeline.tsx:82\nSessionMessages.tsx:85', duration: 120 },
   { type: 'tool', timestamp: ts, toolName: 'Glob', toolInput: 'pattern "**/*Kanban*.tsx"', toolResult: 'KanbanBoard.tsx\nKanbanColumn.tsx', duration: 30 },
-  { type: 'tool', timestamp: ts, toolName: 'Edit', toolInput: 'app/client/src/components/WorkerRollup.tsx', toolResult: '@@ -54 +54 @@\n- <span>● running</span>\n+ <span><Circle /> running</span>\n context line', duration: 60 },
+  { type: 'tool', timestamp: ts, toolName: 'Edit', toolInput: 'app/client/src/components/ThreadTimeline.tsx', toolResult: '@@ -54 +54 @@\n- <span>● running</span>\n+ <span><Circle /> running</span>\n context line', duration: 60 },
   { type: 'tool', timestamp: ts, toolName: 'Write', toolInput: 'app/client/harness/icons.tsx', toolResult: 'ok', duration: 25 },
   { type: 'tool', timestamp: ts, toolName: 'Agent', toolInput: 'explore dead files', toolResult: 'done', duration: 9000 },
   { type: 'assistant', timestamp: ts, text: 'Swapped the transcript icons. Next: the Workflows legend.' },
   { type: 'result', timestamp: ts, text: 'Done: one icon family across the transcript.', cost: 0.42, duration: 61000 },
-]
-
-const worker = (id: number, title: string, o: Partial<Objective>) => ({ id, title, status: 'working', session_id: null, has_blockers: false, ...o }) as unknown as Objective
-const WORKERS = [
-  worker(1, 'Swap transcript icons', { status: 'working', session_id: 's1' }),
-  worker(2, 'Workflows legend', { status: 'ai_review' }),
-  worker(3, 'Delete dead Kanban files', { status: 'review' }),
-  worker(4, 'Token alias codemod', { status: 'working', has_blockers: true }),
-  worker(5, 'Screenshots', { status: 'done' }),
 ]
 
 const DEFINITION = {
@@ -67,7 +57,6 @@ function Transcript() {
     <div className="mx-auto flex max-w-3xl flex-col gap-4 p-4">
       <h1 className="text-lg font-semibold">Card viewer transcript</h1>
       <div className="flex flex-col"><GroupedMessages messages={MESSAGES} /></div>
-      <WorkerRollup workers={WORKERS} onOpenWorker={noop} />
       <Composer
         attachedFiles={[{ originalName: 'screenshot.png', mimetype: 'image/png', path: '/tmp/a.png', size: 1200 } as never, { originalName: 'notes.md', mimetype: 'text/markdown', path: '/tmp/b.md', size: 300 } as never]}
         removeFile={noop}

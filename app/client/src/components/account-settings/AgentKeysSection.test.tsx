@@ -113,6 +113,22 @@ describe('AgentKeysSection', () => {
     expect(text).toMatch(/Last used (?!never)/)
   })
 
+  // obj 902337: agents:admin is offered, unchecked by default, with a plain warning once ticked.
+  it('offers agents:admin unchecked by default and warns what it does when ticked', async () => {
+    flushSync(() => root.render(<AgentKeysSection />))
+    await flush()
+    button(container, 'New agent key').click()
+    await flush()
+    const box = Array.from(container.querySelectorAll('label')).find(l => l.textContent?.startsWith('agents:admin'))!
+      .querySelector('input') as HTMLInputElement
+    expect(box.checked).toBe(false)
+    expect(container.textContent).not.toMatch(/lets this key turn bots' self-directed wakes on, off and change their level/)
+    box.click()
+    await flush()
+    expect(box.checked).toBe(true)
+    expect(container.textContent).toMatch(/lets this key turn bots' self-directed wakes on, off and change their level/)
+  })
+
   it('creates a labeled key with chosen scopes + workspace and shows plaintext once', async () => {
     apiMock.post.mockResolvedValue({
       ...EXISTING,
@@ -156,6 +172,25 @@ describe('AgentKeysSection', () => {
     await flush()
     expect(container.querySelector('input[readonly]')).toBeNull()
     expect(container.textContent).not.toContain('cc_live_PLAINTEXT_ONCE_ZZ99')
+  })
+
+  it('board:decide is off by default and warns in plain words when ticked (obj 902336)', async () => {
+    flushSync(() => root.render(<AgentKeysSection />))
+    await flush()
+    button(container, 'New agent key').click()
+    await flush()
+    const decideLabel = Array.from(container.querySelectorAll('label')).find(l => l.textContent?.startsWith('board:decide'))!
+    const decideBox = decideLabel.querySelector('input') as HTMLInputElement
+    expect(decideBox.checked).toBe(false)
+    expect(decideLabel.textContent).toContain('human')
+    expect(container.querySelector('[data-testid="scope-warning-board:decide"]')).toBeNull()
+    decideBox.click()
+    await flush()
+    const warning = container.querySelector('[data-testid="scope-warning-board:decide"]')
+    expect(warning?.textContent).toMatch(/lets this key answer decisions as you/i)
+    decideBox.click()
+    await flush()
+    expect(container.querySelector('[data-testid="scope-warning-board:decide"]')).toBeNull()
   })
 
   it('shows that a key holds no connected account until one is granted', async () => {

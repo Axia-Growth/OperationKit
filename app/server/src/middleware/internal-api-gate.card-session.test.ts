@@ -49,7 +49,7 @@ let other: number // another card, same workspace
 let foreign: number // a card in another workspace
 let done: number // a finished card
 let token: string
-let otherToken: string
+let _otherToken: string
 let reviewed: number // a card in AI review (its reviewer holds reviewerToken)
 let reviewedPeer: number // a different card in AI review
 let reviewerToken: string
@@ -83,7 +83,7 @@ beforeAll(async () => {
   foreign = insert("INSERT INTO objectives (title, workspace, status) VALUES ('foreign card', 'ws-b', 'working')")
   done = insert("INSERT INTO objectives (title, workspace, status) VALUES ('finished card', 'ws-a', 'done')")
   token = mintSessionToken({ objectiveId: card, workspace: 'ws-a', actingUserId: null })
-  otherToken = mintSessionToken({ objectiveId: other, workspace: 'ws-a', actingUserId: null })
+  _otherToken = mintSessionToken({ objectiveId: other, workspace: 'ws-a', actingUserId: null })
   // A card under AI review: the reviewer's token is minted for the card it reviews.
   reviewed = insert("INSERT INTO objectives (title, workspace, status) VALUES ('card under review', 'ws-a', 'review')")
   reviewedPeer = insert("INSERT INTO objectives (title, workspace, status) VALUES ('another card under review', 'ws-a', 'review')")
@@ -258,11 +258,12 @@ describe('criterion 4a — cross-card writes, board reads and Full access are NO
     }
   })
 
-  it('POST /full-access/cards/:id/take-over → 403 for its own card and another card', async () => {
+  it('POST /full-access/cards/:id/take-over reaches the handler (not the gate) — refused there with no Full access configured', async () => {
     for (const target of [card, child, other, foreign]) {
       const r = await call('POST', `/full-access/cards/${target}/take-over`, { tok: token, body: {} })
       expect(r.status, String(target)).toBe(403)
-      expect(r.json.error).toBe(SANDBOX_PEER_REFUSAL)
+      // The handler's own refusal, never the gate's: this card carries no Full access.
+      expect(r.json.error).not.toBe(SANDBOX_PEER_REFUSAL)
     }
   })
 
@@ -272,11 +273,17 @@ describe('criterion 4a — cross-card writes, board reads and Full access are NO
     ['GET', '/objectives?workspace=ws-a'],
     ['GET', '/objectives?owned_by_bot=some-bot'],
     ['GET', '/supervisor/flags'],
-    ['GET', '/full-access'],
   ])('%s %s → 403', async (method, p) => {
     const r = await call(method, p, { tok: token })
     expect(r.status).toBe(403)
     expect(r.json.error).toBe(SANDBOX_PEER_REFUSAL)
+  })
+
+  it('GET /full-access reaches the handler (not the gate): 200, full_access false with no Full access configured', async () => {
+    const r = await call('GET', '/full-access', { tok: token })
+    expect(r.status).toBe(200)
+    expect(r.json.full_access).toBe(false)
+    expect(r.json.card).toBe(card)
   })
 
   it('the handlers refuse too when the gate is bypassed (defense in depth)', async () => {
@@ -503,9 +510,22 @@ describe('criterion 7 — every internal call the session prompts tell a card to
     'PATCH /objectives/1/status': "changes another card's status (delegator; HA close-out wake-scoped since 901280)",
     'POST /objectives/1/message': 'steers another card (delegator; HA wake-scoped since 901280)',
     'GET /supervisor/flags': 'board read (HA wake — wake-scoped since 901280)',
-    'GET /full-access': 'Full access (HA wake)',
-    'POST /full-access/cards/1/take-over': 'acts on another card (HA wake)',
+    // obj 902416: Full access is now reachable to ANY sandboxed card session —
+    // the own-card allow-list (GET /full-access) and a handler-enforced
+    // cross-card exception (POST /full-access/cards/:id/take-over), so both are
+    // on CARD_SESSION_ROUTES now and neither belongs in this refused list.
+    // obj 902224 (docs/design/LOOPS.md §5.2, §8.5): "Close your loops" / "start one
+    // new loop" in the High Agency brief. Wake-scoped (HIGH_AGENCY_WAKE_ROUTES) to
+    // loops ITS bot owns in its workspace; never on the own-card list.
+    'GET /loops': 'board read of loops (HA wake: owned_by_bot list — wake-scoped since 902224)',
+    'GET /loops/1': 'reads a loop (HA wake: a loop its bot owns — wake-scoped since 902224)',
+    'POST /loops': 'starts a loop (HA wake: owned by its bot, in its workspace — wake-scoped since 902224)',
+    'POST /loops/1/updates': 'writes on a loop (HA wake: a loop its bot owns — wake-scoped since 902224)',
+    'POST /loops/1/cards': 'links cards to a loop (HA wake: its own loop + its own cards — wake-scoped since 902224)',
+    'POST /loops/1/complete': 'marks a loop complete (HA wake: a loop its bot owns — wake-scoped since 902224)',
   }
+  /** The loop calls above, each of which a genuine wake reaches through HIGH_AGENCY_WAKE_ROUTES. */
+  const WAKE_LOOP_CALLS = Object.keys(JAIL_REFUSED_FOLLOW_UP).filter((k) => / \/loops(\/|$)/.test(k))
 
   /** Every `curl … /api/internal/…` in the prompt sources, with method and a concrete path. */
   function promptCalls(): Array<{ file: string; method: string; path: string }> {
@@ -567,6 +587,15 @@ describe('criterion 7 — every internal call the session prompts tell a card to
       expect(seen.has(key), `stale follow-up entry: ${key}`).toBe(true)
       const [method, p] = key.split(' ')
       expect(matchCardSessionRoute(method, p), key).toBeNull()
+    }
+  })
+
+  it('every loop call in the High Agency brief is on the wake allow-list (obj 902224)', async () => {
+    const { matchWakeRoute } = await import('../lib/high-agency-wake-scope.js')
+    expect(WAKE_LOOP_CALLS.length).toBe(6)
+    for (const key of WAKE_LOOP_CALLS) {
+      const [method, p] = key.split(' ')
+      expect(matchWakeRoute(method, p), key).not.toBeNull()
     }
   })
 
@@ -632,7 +661,12 @@ describe('route matcher', () => {
         "GET|POST ^\\/reviews\\/(\\d{1,12})\\/criteria$ own",
         "POST ^\\/objectives$ create",
         "POST ^\\/pr-created$ pr",
+        "GET ^\\/full-access$ own",
+        "POST ^\\/full-access\\/cards\\/(\\d{1,12})\\/take-over$ full_access_take_over",
         "GET ^\\/objectives\\/(\\d{1,12})$ own",
+        "GET ^\\/objectives\\/(\\d{1,12})\\/memory-log\\/(?:search|schema|rules|events\\/r?\\d{1,15}|calls\\/r?\\d{1,15}|cards\\/\\d{1,12}\\/timeline|entities\\/(?:person|company|decision|rule|card|pr)\\/[^/]{1,300}|digests\\/(?:card|session|call)\\/[^/]{1,120})$ own",
+        "POST ^\\/objectives\\/(\\d{1,12})\\/memory-log\\/sql$ own",
+        "GET ^\\/objectives\\/(\\d{1,12})\\/loop$ own",
       ]
     `)
   })

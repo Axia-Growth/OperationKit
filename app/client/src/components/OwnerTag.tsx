@@ -23,6 +23,8 @@ export function ownerOf(o: Objective): CardOwner {
     bot_owner_detail: o.bot_owner_detail,
     assigned_usernames: o.assigned_usernames,
     created_by_username: o.created_by_username,
+    ai_review_verdict: o.ai_review_verdict,
+    blocked_reason: o.blocked_reason,
   })
 }
 
@@ -88,6 +90,33 @@ export function OwnerTag({
           from {owner.handed_off_from_bot}
         </span>
       )}
+    </span>
+  )
+}
+
+/**
+ * Owner as plain small text (obj 902553): an icon and the name, truncated with
+ * an ellipsis, never a boxed chip and never wrapping. Bots and people get the
+ * SAME treatment (only the icon differs), so "Operation Kit Dev" and "admin"
+ * line up the same on every board card. The full sentence is in the hover
+ * title and for screen readers.
+ */
+export function OwnerLine({ objective, owner: given, className }: { objective?: Objective; owner?: CardOwner; className?: string }) {
+  const owner = given ?? (objective ? ownerOf(objective) : null)
+  if (!owner) return null
+  const sentence = ownerSentence(owner)
+  const Icon = owner.kind === 'bot' ? Bot : owner.kind === 'external' ? Globe : owner.kind === 'human' ? UserIcon : UserX
+  return (
+    <span
+      className={`inline-flex min-w-0 items-center gap-1 whitespace-nowrap text-caption text-secondary ${className ?? ''}`}
+      title={sentence}
+      data-testid="owner-tag"
+      data-owner-kind={owner.kind}
+      data-needs-human={owner.needs_human ? '1' : '0'}
+    >
+      <Icon className="h-3 w-3 shrink-0 text-tertiary" aria-hidden="true" />
+      <span className="sr-only">{sentence}</span>
+      <span aria-hidden="true" className="min-w-0 truncate">{owner.label}</span>
     </span>
   )
 }

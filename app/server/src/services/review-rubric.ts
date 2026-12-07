@@ -29,7 +29,7 @@ export type DerivedRubric =
   | { criteria: null; reason: string }
 
 export type EnsuredRubric =
-  | { criteria: AcceptanceCriterion[]; source: 'locked' | 'derived'; reason?: undefined }
+  | { criteria: AcceptanceCriterion[]; source: 'locked' | 'derived' | 'relocked'; reason?: undefined }
   | { criteria: null; source: 'none'; reason: string }
 
 /** Most criteria a derived rubric carries (the reviewer's own range is 3-7). */
@@ -50,6 +50,210 @@ export function parseLockedCriteria(raw: unknown): AcceptanceCriterion[] {
 
 export function hasLockedCriteria(raw: unknown): boolean {
   return parseLockedCriteria(raw).length > 0
+}
+
+// ─── Placeholder / near-empty rubric refusal + one re-lock (obj 901972) ──────────────────
+//
+// Reviewers locked placeholder rubrics as the grading bar (a criterion `test1` reading
+// "simple test" on #719986, #900613, #901466 and #901519), and three of the four then PASSED
+// against it. A lock is now refused until every criterion is a real, checkable statement and
+// the rubric shares words with the card it grades. A placeholder that is ALREADY stored is not
+// treated as a lock: it may be replaced, and so may a real-looking rubric when the reviewer
+// asks for it with a reason. Either way a card gets exactly ONE re-lock
+// (`objectives.acceptance_criteria_relocks`); after that the usual lock rules apply.
+
+/** How many times a locked rubric may be replaced on one card. */
+export const MAX_RUBRIC_RELOCKS = 1
+/** A criterion needs at least this many words and characters to be checkable. */
+export const MIN_CRITERION_WORDS = 4
+export const MIN_CRITERION_CHARS = 20
+
+export interface RubricProblem {
+  /** The criterion id, or undefined for a problem with the rubric as a whole. */
+  id?: string
+  problem: string
+}
+
+export interface RubricQuality {
+  ok: boolean
+  problems: RubricProblem[]
+}
+
+// A whole criterion that is only a stand-in word ("test", "simple test", "TODO 2", "...").
+const PLACEHOLDER_ONLY =
+  /^(?:(?:a|an|the|simple|basic|quick|sample|dummy|example|some)\s+)*(?:tests?|testing|todo|tbd|tba|placeholder|example|sample|dummy|foo|bar|baz|qux|asdf\w*|qwerty|x+|y+|z+|n\/?a|none|null|undefined|criteri(?:on|a)|check|item|thing|stuff|works?|it works|done|ok(?:ay)?|pass(?:es)?|yes|lorem ipsum.*|\.{2,}|-+|\?+)(?:\s*#?\d+)?\s*[.!]?$/i
+// A stand-in is a word or two. Longer text is never tested against PLACEHOLDER_ONLY, so a
+// long criterion cannot make it backtrack (CodeQL js/polynomial-redos, obj 902541); a long
+// "lorem ipsum ..." is still caught by hasTemplateMarker below.
+const PLACEHOLDER_MAX_CHARS = 64
+// Template / filler markers that never belong in a locked bar, wherever they appear:
+//   "lorem ipsum" as words; `[tbd …]`, `[todo …]`, `[to be filled …]`, `[fill in …]`,
+//   `[fill me in …]`, `[placeholder …]`, `[criterion …]`; `<criterion>`, `<tbd>`, `<todo>`,
+//   `<placeholder>`, `<fill …>`; `{{…}}` with no brace inside. Matched by a single
+// linear scan (hasTemplateMarker), not a regex: the old one-regex form could backtrack
+// on long runs of `[` / `<fill` / `{{` (CodeQL js/polynomial-redos, obj 902562).
+const LOREM_IPSUM = /\blorem ipsum\b/i
+const BRACKET_MARKERS = ['tbd', 'todo', 'to be filled', 'fill in', 'fill me in', 'placeholder', 'criterion'] as const
+const ANGLE_EXACT_MARKERS = ['criterion', 'tbd', 'todo', 'placeholder'] as const
+
+/** ASCII-only lower case of one UTF-16 unit, so indices never move (the old regex's `i` had no `u`). */
+function lowerAt(s: string, i: number): string {
+  const c = s.charCodeAt(i)
+  return c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : s[i]
+}
+
+function startsWithAt(s: string, i: number, word: string): boolean {
+  if (i + word.length > s.length) return false
+  for (let k = 0; k < word.length; k++) if (lowerAt(s, i + k) !== word[k]) return false
+  return true
+}
+
+const isSpace = (ch: string) => /\s/.test(ch)
+
+/** True when `text` holds a template marker (see above). O(n) in the length of `text`. */
+export function hasTemplateMarker(text: string): boolean {
+  if (LOREM_IPSUM.test(text)) return true
+  const n = text.length
+  const lastCloseBracket = text.lastIndexOf(']')
+  const lastCloseAngle = text.lastIndexOf('>')
+  // nextBrace[i] = index of the first `{` or `}` at or after i (n when none).
+  const nextBrace = new Int32Array(n + 1)
+  nextBrace[n] = n
+  for (let i = n - 1; i >= 0; i--) nextBrace[i] = text[i] === '{' || text[i] === '}' ? i : nextBrace[i + 1]
+  for (let i = 0; i < n; i++) {
+    const ch = text[i]
+    if (ch === '[' || ch === '<') {
+      // Skip whitespace; each run is walked once (a `[` / `<` ends it).
+      let j = i + 1
+      while (j < n && isSpace(text[j])) j++
+      if (ch === '[') {
+        for (const w of BRACKET_MARKERS) {
+          if (startsWithAt(text, j, w) && lastCloseBracket >= j + w.length) return true
+        }
+      } else {
+        for (const w of ANGLE_EXACT_MARKERS) {
+          if (startsWithAt(text, j, w) && text[j + w.length] === '>') return true
+        }
+        if (startsWithAt(text, j, 'fill') && lastCloseAngle >= j + 4) return true
+      }
+    } else if (ch === '{' && text[i + 1] === '{') {
+      const k = nextBrace[i + 2]
+      if (k < n - 1 && text[k] === '}' && text[k + 1] === '}') return true
+    }
+  }
+  return false
+}
+
+// Words that say nothing about WHAT a card asks for, so sharing them with the card proves nothing.
+const STOPWORDS = new Set((
+  'about above after again also always another because been before being below between both ' +
+  'card cards change changes check checks code could does doing done each every from have having ' +
+  'into just make makes made more most must need needs only other over same should shown shows ' +
+  'some such test tests tested testing than that their them then there these they this those ' +
+  'through under until very want were what when where which while will with within without work ' +
+  'works would your able added adds pass passes passing true false thing things simple basic ' +
+  'example sample dummy placeholder criterion criteria item items stuff properly correctly'
+).split(/\s+/))
+
+function contentWords(text: string): Set<string> {
+  const out = new Set<string>()
+  for (const w of text.toLowerCase().match(/[a-z][a-z0-9]{3,}/g) ?? []) {
+    if (!STOPWORDS.has(w)) out.add(w.length > 5 ? w.slice(0, 5) : w)
+  }
+  return out
+}
+
+/**
+ * Pure: is this rubric a real, checkable bar, or a placeholder / near-empty one?
+ * When `card` is given and has enough text of its own, at least one criterion must share a
+ * content word with the card's title / description / completion goal ("taken from the card").
+ */
+export function rubricQuality(criteria: AcceptanceCriterion[], card?: RubricCardText | null): RubricQuality {
+  const problems: RubricProblem[] = []
+  if (!Array.isArray(criteria) || criteria.length === 0) {
+    return { ok: false, problems: [{ problem: 'the rubric has no criteria' }] }
+  }
+  const seen = new Map<string, string>()
+  for (const c of criteria) {
+    const id = typeof c?.id === 'string' ? c.id : undefined
+    const text = (typeof c?.criterion === 'string' ? c.criterion : '').replace(/\s+/g, ' ').trim()
+    const words = text.split(' ').filter(Boolean).length
+    if (!text) {
+      problems.push({ id, problem: 'the criterion text is empty' })
+      continue
+    }
+    if ((text.length <= PLACEHOLDER_MAX_CHARS && PLACEHOLDER_ONLY.test(text)) || (id && text.toLowerCase() === id.toLowerCase().replace(/[-_]+/g, ' '))) {
+      problems.push({ id, problem: `"${text}" is a placeholder, not a checkable statement` })
+      continue
+    }
+    if (hasTemplateMarker(text)) {
+      problems.push({ id, problem: `"${text}" still holds a template marker` })
+      continue
+    }
+    if (words < MIN_CRITERION_WORDS || text.length < MIN_CRITERION_CHARS) {
+      problems.push({
+        id,
+        problem: `"${text}" is too short to check (needs at least ${MIN_CRITERION_WORDS} words and ${MIN_CRITERION_CHARS} characters saying what must be true)`,
+      })
+      continue
+    }
+    const key = text.toLowerCase()
+    const dup = seen.get(key)
+    if (dup !== undefined) {
+      problems.push({ id, problem: `repeats criterion ${dup || 'above'} word for word` })
+      continue
+    }
+    seen.set(key, id ?? '')
+  }
+
+  if (problems.length === 0 && card) {
+    const cardWords = contentWords([card.title, card.description, card.completion_goal].filter(Boolean).join('\n'))
+    if (cardWords.size >= 3) {
+      const shares = criteria.some((c) => [...contentWords(String(c.criterion ?? ''))].some((w) => cardWords.has(w)))
+      if (!shares) {
+        problems.push({
+          problem: 'no criterion uses any word from the card title, description or completion goal: write the criteria from what the card asks for',
+        })
+      }
+    }
+  }
+  return { ok: problems.length === 0, problems }
+}
+
+/** One line a reviewer (or a log) can read: every problem, criterion id first. */
+export function describeRubricProblems(problems: RubricProblem[]): string {
+  return problems.map((p) => (p.id ? `${p.id}: ${p.problem}` : p.problem)).join('; ')
+}
+
+/**
+ * A stored rubric that is a real lock: parseable, non-empty AND not a placeholder.
+ * A placeholder that is stored is replaceable (it uses the card's one re-lock).
+ */
+export function hasUsableLockedCriteria(raw: unknown, card?: RubricCardText | null): boolean {
+  const locked = parseLockedCriteria(raw)
+  return locked.length > 0 && rubricQuality(locked, card).ok
+}
+
+/** Audit a rubric replacement: the old bar, the new bar and why. Never throws. */
+export function recordRubricRelock(
+  db: Database.Database,
+  objectiveId: number,
+  info: { previous: AcceptanceCriterion[]; next: AcceptanceCriterion[]; reason: string; by: 'reviewer' | 'server' },
+): void {
+  try {
+    // Project + workspace come from the card row itself (never a literal fallback workspace).
+    db.prepare(
+      `INSERT INTO activity_log (project, workspace, objective_id, event_type, title, detail, metadata)
+       SELECT COALESCE(project, ''), workspace, id, 'decision', ?, ?, ? FROM objectives WHERE id = ?`,
+    ).run(
+      'Review rubric re-locked (the one re-lock this card gets)',
+      info.reason,
+      JSON.stringify({ kind: 'rubric_relocked', by: info.by, previous: info.previous, next: info.next }),
+      objectiveId,
+    )
+  } catch (err) {
+    console.warn(`[review-rubric] obj ${objectiveId}: could not record the re-lock — ${(err as Error).message}`)
+  }
 }
 
 // A rubric must grade the deliverable, never PR lifecycle (the review IS the gate those
@@ -158,21 +362,31 @@ interface RubricRow {
   description: string | null
   completion_goal: string | null
   acceptance_criteria: string | null
+  acceptance_criteria_relocks: number | null
 }
 
 /**
  * Return the locked rubric for a card; when none is locked, derive one from the card text
  * and LOCK it (only if still unlocked — a concurrent reviewer POST wins), or return the
  * reason it cannot be derived. Returns null when the objective does not exist.
+ *
+ * obj 901972: a stored PLACEHOLDER rubric is never handed out as the bar. While the card's one
+ * re-lock is unused it is replaced by the rubric derived from the card (`source: 'relocked'`);
+ * otherwise the answer is `criteria: null` with the reason, so the reviewer blocks instead of
+ * passing against "simple test".
  */
 export function ensureReviewRubric(db: Database.Database, objectiveId: number | string): EnsuredRubric | null {
   const row = db
-    .prepare('SELECT id, title, description, completion_goal, acceptance_criteria FROM objectives WHERE id = ?')
+    .prepare('SELECT id, title, description, completion_goal, acceptance_criteria, acceptance_criteria_relocks FROM objectives WHERE id = ?')
     .get(objectiveId) as RubricRow | undefined
   if (!row) return null
 
   const locked = parseLockedCriteria(row.acceptance_criteria)
-  if (locked.length > 0) return { criteria: locked, source: 'locked' }
+  if (locked.length > 0) {
+    const quality = rubricQuality(locked, row)
+    if (quality.ok) return { criteria: locked, source: 'locked' }
+    return replacePlaceholderLock(db, row, locked, describeRubricProblems(quality.problems))
+  }
 
   const derived = deriveRubricFromCard(row)
   if (!derived.criteria) {
@@ -195,4 +409,44 @@ export function ensureReviewRubric(db: Database.Database, objectiveId: number | 
   }
   console.log(`[review-rubric] obj ${row.id}: no rubric was locked — locked ${derived.criteria.length} criteria derived from the card text`)
   return { criteria: derived.criteria, source: 'derived' }
+}
+
+function replacePlaceholderLock(
+  db: Database.Database,
+  row: RubricRow,
+  locked: AcceptanceCriterion[],
+  problems: string,
+): EnsuredRubric {
+  const fix = 'POST real criteria taken from the card to /api/internal/reviews/:id/criteria, then re-request the review.'
+  if ((row.acceptance_criteria_relocks ?? 0) >= MAX_RUBRIC_RELOCKS) {
+    const reason = `The locked rubric is a placeholder (${problems}) and this card's one re-lock is already used. ` +
+      'A person must replace the rubric before the card can be graded.'
+    console.warn(`[review-rubric] obj ${row.id}: ${reason}`)
+    return { criteria: null, source: 'none', reason }
+  }
+  const derived = deriveRubricFromCard(row)
+  if (!derived.criteria || !rubricQuality(derived.criteria, row).ok) {
+    const reason = `The locked rubric is a placeholder (${problems}) and no real rubric could be derived from the card. ${fix}`
+    console.warn(`[review-rubric] obj ${row.id}: ${reason}`)
+    return { criteria: null, source: 'none', reason }
+  }
+  const res = db
+    .prepare(
+      `UPDATE objectives SET acceptance_criteria = ?, acceptance_criteria_relocks = COALESCE(acceptance_criteria_relocks, 0) + 1,
+              updated_at = datetime('now')
+        WHERE id = ? AND COALESCE(acceptance_criteria_relocks, 0) < ? AND acceptance_criteria IS ?`,
+    )
+    .run(JSON.stringify(derived.criteria), row.id, MAX_RUBRIC_RELOCKS, row.acceptance_criteria)
+  if (res.changes === 0) {
+    // A reviewer re-locked between our read and write — read again and judge what is there now.
+    return ensureReviewRubric(db, row.id) ?? { criteria: null, source: 'none', reason: 'objective not found' }
+  }
+  recordRubricRelock(db, row.id, {
+    previous: locked,
+    next: derived.criteria,
+    reason: `Locked rubric was a placeholder (${problems}); replaced with the rubric derived from the card.`,
+    by: 'server',
+  })
+  console.log(`[review-rubric] obj ${row.id}: placeholder rubric replaced with ${derived.criteria.length} criteria derived from the card (re-lock used)`)
+  return { criteria: derived.criteria, source: 'relocked' }
 }

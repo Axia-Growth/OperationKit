@@ -13,6 +13,7 @@ import http from 'http'
 import express from 'express'
 import cookieParser from 'cookie-parser'
 import jwt from 'jsonwebtoken'
+import { needsYouNow, needsYouOnlyForReview } from '@operationkit/shared'
 
 process.env.JWT_SECRET = 'test-secret-needs-you-review-xx'
 const TMP_DB = path.join(os.tmpdir(), `cc-needs-you-review-${process.pid}-${Date.now()}.db`)
@@ -160,11 +161,18 @@ describe('Bots page "Needs you" (obj 901387)', () => {
     // an answered decision: not counted
     expect(reasons[ids.answered]).toEqual([])
 
-    // a review card with a passed AI review: counted
-    expect(reasons[ids.passed]).toEqual(['decision'])
+    // obj 902432: on a bot's own card the review stage is the bots' — passed
+    // (owner bot reviews it), parked fail (review retry), no PR (owner bot
+    // accepts it). Shown as "bots handling", never counted as needs you.
+    const bots = Object.fromEntries(all.map(c => [c.id, c.bots_handling]))
+    expect(reasons[ids.passed]).toEqual([])
     expect(stage[ids.passed]).toBe('sign_off')
-    expect(reasons[ids.failedParked]).toEqual(['decision'])
-    expect(reasons[ids.noPr]).toEqual(['decision'])
+    expect(bots[ids.passed]).toBe('owner_bot_review')
+    expect(reasons[ids.failedParked]).toEqual([])
+    expect(bots[ids.failedParked]).toBe('review_retry')
+    expect(reasons[ids.noPr]).toEqual([])
+    expect(bots[ids.noPr]).toBe('owner_bot_review')
+    expect(bots[ids.secret]).toBeNull()
     // an open, unanswered decision: counted
     expect(reasons[ids.openDecision]).toEqual(['decision'])
     // a secret a worker waits for, and a blocker waiting on the person: counted
@@ -175,9 +183,10 @@ describe('Bots page "Needs you" (obj 901387)', () => {
 
   it('the row and chat header: "need you" and "in review" are two different numbers', async () => {
     const r = await call('/agents/cto/work')
-    // 9 cards in the review stage; 5 of them (plus the blocked running card) need the person.
-    expect(r.json.counts).toMatchObject({ running: 2, review: 9, needs_you: 6 })
-    expect(r.json.line).toBe('6 need you · 2 running · 9 in review')
+    // 9 cards in the review stage; 2 of them (plus the blocked running card) need the person (obj 902432:
+    // the passed / parked-fail / no-PR reviews are the owner bot's).
+    expect(r.json.counts).toMatchObject({ running: 2, review: 9, needs_you: 3 })
+    expect(r.json.line).toBe('3 need you · 2 running · 9 in review')
   })
 
   it('a bot whose review cards all wait on AI review needs nobody, and still shows them in review', async () => {
@@ -187,10 +196,40 @@ describe('Bots page "Needs you" (obj 901387)', () => {
     expect(r.json.line).toBe('Idle · 2 in review')
   })
 
+  // obj 902441: the bot chat header's ONE Needs-you chip leaves out cards that are
+  // only "ready for review" (a passed AI review, or no AI review), so "4 need you"
+  // and "1 needs you" can no longer sit side by side on one screen. Since obj 902432
+  // a bot's own sign-offs are not in Needs you at all, so in a bot view review_only
+  // stays false and needsYouNow equals needs_you; the rule still holds for a
+  // person's own card (bot_owned false).
+  it('splits Needs you into "ready for review" (review_only) and the rest (obj 902441)', async () => {
+    const r = await call('/agents/cto/work')
+    const all: Loose[] = [...r.json.groups.running, ...r.json.groups.review, ...r.json.groups.queued]
+    const only = Object.fromEntries(all.map(c => [c.id, c.review_only]))
+    for (const id of [ids.passed, ids.noPr, ids.failedParked, ids.openDecision, ids.secret, ids.blocked, ids.noAiReviewYet]) {
+      expect(only[id]).toBe(false)
+    }
+    expect(r.json.counts).toMatchObject({ needs_you: 3, review_only: 0 })
+    expect(needsYouNow(r.json.counts)).toBe(3)
+    const status = await call('/bot-status')
+    expect(status.json).toMatchObject({ needs_you_total: 3, review_only_total: 0 })
+    expect(status.json.bots.gtm.counts.review_only).toBe(0)
+
+    const base = { spent_usd: 0, ceiling_usd: null, bot_owned: false }
+    expect(needsYouOnlyForReview({ ...base, status: 'review', ai_review_verdict: 'pass', has_pr: true })).toBe(true)
+    expect(needsYouOnlyForReview({ ...base, status: 'review' })).toBe(true) // no_ai_review
+    expect(needsYouOnlyForReview({ ...base, status: 'review', ai_review_verdict: 'fail', has_pr: true })).toBe(false)
+    expect(needsYouOnlyForReview({ ...base, status: 'review', ai_review_verdict: 'pass', has_pr: true, open_decision: true })).toBe(false)
+    expect(needsYouOnlyForReview({ ...base, status: 'review', ai_review_verdict: 'pass', has_pr: true, has_blockers: 1 })).toBe(false)
+    expect(needsYouOnlyForReview({ ...base, status: 'review', ai_review_verdict: 'pass', has_pr: true, bot_owned: true })).toBe(false)
+    expect(needsYouNow({ needs_you: 4, review_only: 3 })).toBe(1)
+    expect(needsYouNow({ needs_you: 2 } as never)).toBe(2)
+  })
+
   it('the header total uses the same rule', async () => {
     const r = await call('/bot-status')
-    expect(r.json.needs_you_total).toBe(6)
-    expect(r.json.bots.cto.counts.needs_you).toBe(6)
+    expect(r.json.needs_you_total).toBe(3)
+    expect(r.json.bots.cto.counts.needs_you).toBe(3)
     expect(r.json.bots.gtm.counts.needs_you).toBe(0)
     expect(r.json.bots.gtm.counts.review).toBe(2)
   })
@@ -201,9 +240,9 @@ describe('Bots page "Needs you" (obj 901387)', () => {
     try {
       const raised = raiseDecision(db, { objective_id: id, workspace: 'ops', source: 'worker', briefing })
       if (!raised.ok) throw new Error('raise failed')
-      expect((await call('/bot-status')).json.needs_you_total).toBe(7)
+      expect((await call('/bot-status')).json.needs_you_total).toBe(4)
       recordChoice(db, raised.decision.id, { choice: 'B', by: 'user:1' })
-      expect((await call('/bot-status')).json.needs_you_total).toBe(6)
+      expect((await call('/bot-status')).json.needs_you_total).toBe(3)
     } finally {
       db.prepare('DELETE FROM decisions WHERE objective_id = ?').run(id)
       db.prepare('DELETE FROM objectives WHERE id = ?').run(id)
@@ -213,19 +252,21 @@ describe('Bots page "Needs you" (obj 901387)', () => {
   it('board_briefing "waiting on you" lists the same review cards', () => {
     const brief = boardBriefing({ userId: 1, agent: { slug: 'cto' } } as Loose, { limit: 50 })
     const listed = new Set(brief.waiting_on_you.map((i: Loose) => i.id))
-    for (const k of ['passed', 'failedParked', 'noPr', 'openDecision', 'secret', 'blocked']) expect(listed.has(ids[k]), k).toBe(true)
-    for (const k of ['noAiReviewYet', 'aiReviewRunning', 'workerOnBounce', 'answered', 'gtm1', 'gtm2']) expect(listed.has(ids[k]), k).toBe(false)
+    for (const k of ['openDecision', 'secret', 'blocked']) expect(listed.has(ids[k]), k).toBe(true)
+    // obj 902432: reviews the bots handle are not "waiting on you".
+    for (const k of ['passed', 'failedParked', 'noPr', 'noAiReviewYet', 'aiReviewRunning', 'workerOnBounce', 'answered', 'gtm1', 'gtm2']) expect(listed.has(ids[k]), k).toBe(false)
   })
 
-  it('the attention brief keeps its kinds: passed = review, parked fail = failed_review, open decision = review', () => {
+  it('the attention brief keeps real asks and leaves out the reviews the bots handle (obj 902432)', () => {
     const brief = buildAttention(getDb(), { id: 1, role: 'admin' }, { limit: 50 })
     const byId = Object.fromEntries(brief.items.map(i => [i.id, i]))
-    expect(byId[ids.passed].kind).toBe('review')
-    expect(byId[ids.passed].why).toMatch(/^AI review passed/)
-    expect(byId[ids.failedParked].kind).toBe('failed_review')
+    // a bot's own passed / parked-fail / no-PR review is the owner bot's, not the person's
+    expect(byId[ids.passed]).toBeUndefined()
+    expect(byId[ids.failedParked]).toBeUndefined()
+    expect(byId[ids.noPr]).toBeUndefined()
     expect(byId[ids.openDecision].kind).toBe('review')
     expect(byId[ids.openDecision].why).toMatch(/^Decision waiting on you/)
     expect(byId[ids.noAiReviewYet]).toBeUndefined()
-    expect(brief.counts).toMatchObject({ needs_secret: 1, failed_review: 1, review: 3, blocked: 1 })
+    expect(brief.counts).toMatchObject({ needs_secret: 1, failed_review: 0, review: 1, blocked: 1 })
   })
 })

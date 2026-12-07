@@ -57,6 +57,17 @@ describe('classifyAccountability — the truth table', () => {
     expect(classifyAccountability({ status: 'review', ai_review_verdict: 'blocked' }, NOW).state).toBe('blocked')
   })
 
+  it('obj 902430: a reviewer-unverifiable handoff waits on the owner bot, never a person', () => {
+    const v = classifyAccountability({ status: 'review', ai_review_verdict: 'blocked', blocked_reason: 'reviewer-unverifiable' }, NOW)
+    expect(v.state).toBe('waiting')
+    expect(v.needs_human).toBe(false)
+    expect(v.waiting_on.party).toBe('agent')
+    expect(v.why).toContain('independent review')
+    // Any other blocked reason is still the person's, and so is a raised blocker on top.
+    expect(classifyAccountability({ status: 'review', ai_review_verdict: 'blocked', blocked_reason: 'preview-infra' }, NOW).needs_human).toBe(true)
+    expect(classifyAccountability({ status: 'review', ai_review_verdict: 'blocked', blocked_reason: 'reviewer-unverifiable', has_blockers: 1 }, NOW).state).toBe('blocked')
+  })
+
   it('blocked: an outstanding secret request', () => {
     const v = classifyAccountability({ status: 'working', needs_secret: '[{"name":"FOO"},{"name":"BAR"}]' }, NOW)
     expect(v.state).toBe('blocked')

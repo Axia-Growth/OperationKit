@@ -38,7 +38,7 @@
  * metadata.source = the route/spawner), so dedupe volume is queryable per source.
  */
 import type { Database } from 'better-sqlite3'
-import { logActivity } from '../routes/feed.js'
+import { logActivity } from '../services/activity-log.js'
 import { normalizeTitle } from './title-normalize.js'
 
 export { normalizeTitle }

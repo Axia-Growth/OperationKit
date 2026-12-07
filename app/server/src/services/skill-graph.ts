@@ -8,7 +8,7 @@
  * pass that renders `docs/operationkit-layer-graph.md` and the same discovery
  * `okit validate` enforces. The server therefore holds no second copy of the
  * graph logic and cannot drift from the validator (the pattern
- * `routes/internal-operationkit.ts` already uses for `okit`).
+ * `services/okit-cli.ts` already uses for `okit`).
  *
  * What this deliberately does NOT serve, and why:
  *   - `skills/registry.json`'s top-level `graph` block, and the per-skill

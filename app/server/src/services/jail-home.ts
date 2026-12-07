@@ -41,6 +41,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { applyJailOwnership } from './jail-workspace.js'
+import { sweepStaleSeatLogins } from './jail-seat-login.js'
+import { JailPathError, preserveReviewShots, readTranscriptSync } from './jail-path-guard.js'
 
 /**
  * Host root for per-session jail HOME binds (SESSION_ISOLATION=docker only).
@@ -158,15 +160,29 @@ export function scrubJailSecrets(sessionId: string, root: string = JAIL_HOME_ROO
  * Replace a canonical transcript symlink with a real copy of its target, so the
  * jail home can be deleted without taking the card's transcript with it.
  * A canonical path that is already a real file is left untouched.
+ *
+ * obj 902465: the target is read through the jail-path guard. The jail owns
+ * the `.cc/` folder the link points into, so it could have pointed it at any
+ * host file; a target outside the session's own `.cc/` is refused (the link
+ * is dropped and no host file is copied into the transcript dir).
  */
-export function materializeTranscript(canonicalPath: string): boolean {
+export function materializeTranscript(canonicalPath: string, root: string = JAIL_HOME_ROOT): boolean {
   try {
     const st = fs.lstatSync(canonicalPath, { throwIfNoEntry: false } as { throwIfNoEntry: false })
     if (!st || !st.isSymbolicLink()) return false
-    const target = fs.realpathSync(canonicalPath)
-    const bytes = fs.readFileSync(target)
+    let bytes: Buffer
+    try {
+      bytes = readTranscriptSync(canonicalPath, { jailHomeRoot: root })
+    } catch (err) {
+      if (err instanceof JailPathError) {
+        console.warn(`[jail-home] transcript ${canonicalPath} refused, link dropped: ${err.reason}`)
+        fs.rmSync(canonicalPath, { force: true })
+        return false
+      }
+      throw err
+    }
     fs.rmSync(canonicalPath, { force: true })
-    fs.writeFileSync(canonicalPath, bytes, { mode: 0o640 })
+    fs.writeFileSync(canonicalPath, bytes, { mode: 0o640, flag: 'wx' })
     return true
   } catch (err) {
     console.warn(`[jail-home] could not materialise transcript ${canonicalPath}:`, (err as Error).message)
@@ -194,7 +210,10 @@ export function cleanupJailHome(sessionId: string, opts: CleanupJailHomeOpts = {
   try { exists = fs.existsSync(home) } catch { return false }
   if (!exists) return false
 
-  for (const p of opts.transcriptPaths ?? []) materializeTranscript(p)
+  for (const p of opts.transcriptPaths ?? []) materializeTranscript(p, root)
+  // A jailed reviewer's screenshots live in this HOME; keep a checked copy so
+  // the review poll can still upload them after the HOME is gone.
+  preserveReviewShots(sessionId, root)
   scrubJailSecrets(sessionId, root)
   if (opts.keepHome) return true
   try {
@@ -260,7 +279,7 @@ export function sweepOrphanJailHomes(opts: {
     // symlink; removing the home without materialising it erased the card's
     // whole timeline (#900371: empty timeline, session_count 0).
     if (opts.transcriptDir) {
-      for (const ext of ['jsonl', 'log']) materializeTranscript(path.join(opts.transcriptDir, `${name}.${ext}`))
+      for (const ext of ['jsonl', 'log']) materializeTranscript(path.join(opts.transcriptDir, `${name}.${ext}`), root)
     }
     // Scrub first: if the recursive remove fails (a file the control plane does
     // not own), the credentials are still gone.
@@ -299,8 +318,11 @@ export function sweepOrphanJailHomesThrottled(opts: {
   const now = opts.now ?? Date.now()
   if (now - lastSweepAt < SWEEP_INTERVAL_MS) return null
   lastSweepAt = now
+  const liveIds = [...opts.liveSessionIds]
+  // obj 902436: per-card seat-login copies (a Google sign-in) go too, once unused.
+  try { sweepStaleSeatLogins({ liveSessionIds: liveIds, now }) } catch { /* never blocks the home sweep */ }
   try {
-    return sweepOrphanJailHomes({ liveSessionIds: opts.liveSessionIds, now, transcriptDir: opts.transcriptDir })
+    return sweepOrphanJailHomes({ liveSessionIds: liveIds, now, transcriptDir: opts.transcriptDir })
   } catch (err) {
     console.warn('[jail-home] orphan sweep failed:', (err as Error).message)
     return null

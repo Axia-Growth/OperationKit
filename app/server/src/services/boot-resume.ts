@@ -26,6 +26,7 @@
 import type Database from 'better-sqlite3'
 import type { Objective } from '@operationkit/shared'
 import { resolveStallConfig } from './stall-watchdog.js'
+import { readSetting } from '../lib/settings.js'
 
 export const BOOT_RESUME_START_REASON = 'boot_resume'
 export const DEFAULT_BOOT_RESUME_MAX = 5
@@ -55,15 +56,6 @@ export interface BootResumeDeps {
   /** The live loop's abnormal-end handler (claims the shared budget itself). */
   abnormalEnd: (objective: Objective) => boolean
   log?: (msg: string) => void
-}
-
-function readSetting(db: Database.Database, key: string): string | undefined {
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value
-  } catch {
-    return undefined
-  }
 }
 
 /** Per-boot cap. Read once per sweep. Negative / junk values fall back to the default. */

@@ -3,32 +3,12 @@
  * rate-limit state (5-hour vs weekly) with its reset in the VIEWER's local time
  * and timezone, and the pool's over/under-provisioned hint banner.
  *
- * Types mirror server/src/services/seat-usage.ts (SeatUsage / ProvisioningHint).
+ * Types come from `@operationkit/shared` (app/shared/types-seats.ts).
  */
+import type { ProvisioningHint, SeatUsage } from '@operationkit/shared'
 import { Alert, Badge } from '../../components/ui'
 
-export type SeatLimitState = 'healthy' | '5h' | 'weekly'
-
-export interface SeatUsage {
-  tokens_24h: number
-  tokens_7d: number
-  sessions_24h: number
-  sessions_7d: number
-  limit_state: SeatLimitState
-  limit_reset_at: string | null
-  limited_pct_24h: number
-}
-
-export type ProvisioningVerdict = 'under' | 'over' | 'mixed' | 'ok' | 'no_seats'
-
-export interface ProvisioningHint {
-  verdict: ProvisioningVerdict
-  limited_seats: number
-  idle_seats: number
-  thresholds: { limited_pct_24h: number; idle_sessions_24h: number }
-  by_kind: Array<{ kind: 'claude' | 'codex' | 'grok' | 'antigravity'; seats: number; limited_seats: number; idle_seats: number; verdict: Exclude<ProvisioningVerdict, 'no_seats'> }>
-  message: string
-}
+export type { ProvisioningHint, ProvisioningVerdict, SeatLimitState, SeatUsage } from '@operationkit/shared'
 
 const fmtCompact = (n: number) => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n)
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`

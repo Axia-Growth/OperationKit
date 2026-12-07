@@ -169,8 +169,8 @@ export function grantEnded(g: StandingGrantRow, now: Date): { code: 'grant_revok
 
 async function loadChatBits() {
   const [{ logActivity }, { runGrantApprovedMerge }, { findAgent }, { chatBotGrantName }, { botMayUseWorkspace }, { botMayActOnOwnCard }, { notifyBotMessage }] = await Promise.all([
-    import('../routes/feed.js'),
-    import('../routes/grant-merge-route.js'),
+    import('./activity-log.js'),
+    import('./grant-merge-approved.js'),
     import('./agent-chat/engine.js'),
     import('./agent-chat/grant-merge-tool.js'),
     import('./agent-chat/bot-workspaces.js'),

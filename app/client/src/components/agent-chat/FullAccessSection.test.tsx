@@ -256,7 +256,7 @@ describe('Full access section', () => {
     await render(true)
     expect(isDisabled(sw('Full access in ops'))).toBe(true)
     expect(isDisabled(sw('Billing in ops'))).toBe(true)
-    expect(host.textContent).toContain('API keys and bots can\'t change it')
+    expect(host.textContent).toContain('API keys and agents can\'t change it')
   })
 
   it('says to grant a workspace first when the bot has none', async () => {

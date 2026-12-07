@@ -12,6 +12,7 @@ const { toolSpecsFor } = await import('./tools.js')
 const { cardSandboxToolSpecs } = await import('./card-sandbox-tools.js')
 const { cardBrowserToolSpecs } = await import('./card-browser-tools.js')
 const { followupToolSpecs } = await import('./followups.js')
+const { loopToolSpecsFor } = await import('./loop-tools.js')
 const { initDb } = await import('../../db/index.js')
 const { KNOWN_AGENT_TOOLS, parseAgentFile } = await import('../agent-file.js')
 type Agent = import('./agent-defs.js').ChatAgent
@@ -37,12 +38,13 @@ describe('bot tool list: one source', () => {
     for (const { name } of shared.TOOL_CATALOG) {
       if (name === 'mcp') continue // its specs come from the workspace's connected MCP servers at run time
       const a = agent([name])
-      const specs = [...toolSpecsFor(a), ...cardSandboxToolSpecs({ agent: a }), ...cardBrowserToolSpecs({ agent: a }), ...followupToolSpecs({ agent: a } as Parameters<typeof followupToolSpecs>[0])]
+      // obj 902221: the loop tools are offered only while loops are on; their specs exist either way.
+      const specs = [...toolSpecsFor(a), ...cardSandboxToolSpecs({ agent: a }), ...cardBrowserToolSpecs({ agent: a }), ...followupToolSpecs({ agent: a } as Parameters<typeof followupToolSpecs>[0]), ...loopToolSpecsFor(a)]
       expect(specs.length, `${name} has no tool spec`).toBeGreaterThan(0)
     }
     // …and a name that is not in the list gets none.
     const none = agent(['not_a_tool'])
-    expect([...toolSpecsFor(none), ...cardSandboxToolSpecs({ agent: none }), ...cardBrowserToolSpecs({ agent: none }), ...followupToolSpecs({ agent: none } as Parameters<typeof followupToolSpecs>[0])]).toEqual([])
+    expect([...toolSpecsFor(none), ...cardSandboxToolSpecs({ agent: none }), ...cardBrowserToolSpecs({ agent: none }), ...followupToolSpecs({ agent: none } as Parameters<typeof followupToolSpecs>[0]), ...loopToolSpecsFor(none)]).toEqual([])
   })
 })
 

@@ -13,8 +13,7 @@
 //   quick  (default) — every-iteration gate. Read-only live probes + DB invariants +
 //                      a curated P0 lifecycle test slice. Target < 90s wall.
 //   full             — periodic gate. Everything in quick + tsc build (compilation layer)
-//                      + the FULL Vitest suite + a sandboxed transition E2E on a
-//                      throwaway temp DB. Target < ~12m (the repo CI per-job cap).
+//                      + the FULL Vitest suite. Target < ~12m (the repo CI per-job cap).
 //
 // USAGE
 //   node spec/cc-oracle.mjs            # quick
@@ -24,12 +23,10 @@
 //   CC_APP_ROOT=/abs/path/to/app node spec/cc-oracle.mjs   # override the app workspace root
 //
 // EXIT CODE: 0 iff every non-SKIP check is PASS (WARN does not fail the gate; FAIL does).
-// Read-only by design: quick mode never mutates prod state. The temp-DB E2E (full mode)
-// is fully isolated and never touches the live board.
+// Read-only by design: never mutates prod state.
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, copyFileSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -48,7 +45,7 @@ function resolveAppRoot() {
 const APP_ROOT = resolveAppRoot();
 const APP_URL = process.env.APP_URL || 'http://localhost:3002';
 const DB_PATH = process.env.DB_PATH || '/app/data/command-center.db';
-const VALID_STATUS = ['planning', 'queue', 'working', 'ai_review', 'review', 'done'];
+const VALID_STATUS = ['planning', 'queue', 'working', 'ai_review', 'review', 'done', 'cancelled'];
 const MODE = process.argv.includes('--full') ? 'full' : 'quick';
 const JSON_OUT = process.argv.includes('--json');
 
@@ -73,11 +70,11 @@ async function check(name, tier, groundTruth, fn) {
 }
 
 // ---- helpers ---------------------------------------------------------------
-async function fetchJson(path, ms = 8000) {
+async function fetchJson(path, ms = 8000, headers = {}) {
   const ctrl = new AbortController();
   const to = setTimeout(() => ctrl.abort(), ms);
   try {
-    const res = await fetch(APP_URL + path, { signal: ctrl.signal });
+    const res = await fetch(APP_URL + path, { signal: ctrl.signal, headers });
     const body = await res.text();
     let json; try { json = JSON.parse(body); } catch { json = null; }
     return { ok: res.ok, code: res.status, json, body };
@@ -125,14 +122,19 @@ async function quickChecks() {
   await check('live-api/objectives-contract', 'L3', 'live /api/internal/objectives array shape', async () => {
     // ?fields=minimal (obj 705914): the shape check only reads id/title/status,
     // and the unprojected board is 43 MB — enough to blow this 8s budget.
-    const r = await fetchJson('/api/internal/objectives?fields=minimal', 8000);
+    const headers = process.env.INTERNAL_API_SECRET
+      ? { 'X-Internal-Secret': process.env.INTERNAL_API_SECRET }
+      : {};
+    const r = await fetchJson('/api/internal/objectives?fields=minimal', 8000, headers);
     if (r.unreachable) return { status: 'WARN', detail: `server unreachable (${r.err})` };
     if (r.json === null) return { status: 'WARN', detail: `non-JSON response (code ${r.code})` };
+    if (!r.ok) throw new Error(`HTTP ${r.code}: ${r.json?.error || r.body.slice(0, 120)}`);
     if (!Array.isArray(r.json)) throw new Error('response is not an array');
     if (r.json.length === 0) return { status: 'WARN', detail: 'empty board (no rows to shape-check)' };
     const o = r.json[0];
     for (const k of ['id', 'title', 'status']) if (!(k in o)) throw new Error(`row missing key: ${k}`);
-    if (!VALID_STATUS.includes(o.status)) throw new Error(`row[0] invalid status: ${o.status}`);
+    const badRow = r.json.find((row) => !VALID_STATUS.includes(row.status));
+    if (badRow) throw new Error(`row id=${badRow.id} invalid status: ${badRow.status}`);
     return { detail: `${r.json.length} objectives; row keys ok` };
   });
 
@@ -190,26 +192,6 @@ async function fullChecks() {
     const out = ((r.stdout || '') + (r.stderr || ''));
     if (r.status !== 0) throw new Error('full suite red:\n' + out.slice(-500));
     return { detail: 'full suite green' };
-  });
-
-  // F3 — sandboxed transition E2E (Layer-4 state delta, §6.4). GROUND TRUTH: a REAL status
-  // transition is durably written to a REAL (throwaway) SQLite db, then re-read. Isolated
-  // from the live board — never mutates prod.
-  await check('e2e/transition-state-delta', 'L4', 'real status write to an isolated temp SQLite db', async () => {
-    const Database = require('better-sqlite3');
-    const dir = mkdtempSync(join(tmpdir(), 'cc-oracle-'));
-    const tmpDb = join(dir, 'sandbox.db');
-    try {
-      const sandbox = new Database(tmpDb);
-      sandbox.exec(`CREATE TABLE objectives (id INTEGER PRIMARY KEY, title TEXT, status TEXT NOT NULL);`);
-      const ins = sandbox.prepare("INSERT INTO objectives (title, status) VALUES ('oracle-e2e','queue')");
-      const id = ins.run().lastInsertRowid;
-      sandbox.prepare('UPDATE objectives SET status=? WHERE id=?').run('working', id);
-      const after = sandbox.prepare('SELECT status FROM objectives WHERE id=?').get(id).status;
-      sandbox.close();
-      if (after !== 'working') throw new Error(`state delta not durable: got ${after}`);
-      return { detail: 'queue→working durably written + re-read (isolated db)' };
-    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 }
 

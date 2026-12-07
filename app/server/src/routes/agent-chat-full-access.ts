@@ -24,7 +24,7 @@ import {
   type BotFullAccessSummary,
   type FullAccessAuditEvent,
 } from '@operationkit/shared'
-import type { AuthRequest } from '../middleware/auth.js'
+import { isBrowserAdmin, type AuthRequest } from '../middleware/auth.js'
 import { getUserWorkspaces } from '../middleware/workspace.js'
 import { findAgent } from '../services/agent-chat/engine.js'
 import type { ChatAgent } from '../services/agent-chat/agent-defs.js'
@@ -36,8 +36,7 @@ import {
   setFullAccess,
 } from '../services/agent-chat/bot-full-access.js'
 import { listWorkspaces } from '../services/workspaces.js'
-import { isOwnerBrowserSession } from './agent-chat-delegations.js'
-import { logActivity } from './feed.js'
+import { logActivity } from '../services/activity-log.js'
 
 const router: Router = Router()
 
@@ -65,7 +64,7 @@ function payload(req: AuthRequest, slug: string): BotFullAccessResponse {
     slug,
     workspaces,
     workspace_options: options,
-    can_manage: isOwnerBrowserSession(req),
+    can_manage: isBrowserAdmin(req),
     audit: listFullAccessAudit(slug, { limit: 50, workspaces: mine ? [...mine] : null }),
   }
 }
@@ -106,7 +105,7 @@ router.get('/agents/:slug/full-access', (req: AuthRequest, res) => {
 })
 
 router.put('/agents/:slug/full-access/:workspace', (req: AuthRequest, res) => {
-  if (!isOwnerBrowserSession(req)) {
+  if (!isBrowserAdmin(req)) {
     res.status(403).json({
       error: 'Only an admin, signed in to the app in the browser, can change a bot\'s Full access. A bot or an API key can never give itself Full access.',
       code: 'admin_only',

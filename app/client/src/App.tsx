@@ -14,12 +14,12 @@ import { Button } from './components/ui/Button'
 import { Compass } from 'lucide-react'
 import { ContextSkeleton } from './components/ContextSkeleton'
 import { NavContext, useNavigate } from './context/nav'
+import { useNativeShell } from './hooks/useNativeShell'
 import { BoardShell, BoardThemeProvider } from './preview/BoardShell'
 import { PreviewBoard } from './preview/PreviewBoard'
 import { PreviewArchive } from './preview/PreviewArchive'
 import { PreviewWorkspace } from './preview/PreviewWorkspace'
-import { HAS_CHAT_PAGE } from './lib/optional-pages'
-import { SYSTEM_ROUTE, AGENTS_ROUTE, NEEDS_YOU_ROUTE, LEGACY_REDIRECTS, REMOVED_ROUTES, pageTransitionKey, usesPageScroll } from './lib/routes'
+import { SYSTEM_ROUTE, AGENTS_ROUTE, NEEDS_YOU_ROUTE, FEED_ROUTE, COMPONENTS_PREVIEW_ROUTE, LEGACY_REDIRECTS, REMOVED_ROUTES, isCurrentHref, pageTransitionKey, usesPageScroll } from './lib/routes'
 import type { Workspace } from '@operationkit/shared'
 
 const Toaster = lazy(() => import('./components/ui/Toaster').then(m => ({ default: m.Toaster })))
@@ -28,10 +28,12 @@ const Toaster = lazy(() => import('./components/ui/Toaster').then(m => ({ defaul
 // and stays eager. Every secondary route is lazy-loaded so its code — most
 // importantly the heavy BlockNote editor pulled in by DocsPage — no longer
 // weighs down the initial bundle that blocks first paint.
+const PreviewComponents = lazy(() => import('./preview/PreviewComponents').then(m => ({ default: m.PreviewComponents })))
 const SystemPage = lazy(() => import('./components/SystemPage').then(m => ({ default: m.SystemPage })))
 const AgentChatPage = lazy(() => import('./components/agent-chat/AgentChatPage').then(m => ({ default: m.AgentChatPage })))
 const DocsPage = lazy(() => import('./components/DocsPage').then(m => ({ default: m.DocsPage })))
 const KbSetupPage = lazy(() => import('./components/kb-setup/KbSetupPage').then(m => ({ default: m.KbSetupPage })))
+const CallsPage = lazy(() => import('./components/calls/CallsPage').then(m => ({ default: m.CallsPage })))
 const SettingsPage = lazy(() => import('./components/settings/SettingsPage').then(m => ({ default: m.SettingsPage })))
 const SettingsSecrets = lazy(() => import('./components/settings/SettingsSecrets').then(m => ({ default: m.SettingsSecrets })))
 const SettingsConnectors = lazy(() => import('./components/settings/SettingsConnectors').then(m => ({ default: m.SettingsConnectors })))
@@ -43,8 +45,12 @@ const SettingsBranding = lazy(() => import('./components/settings/SettingsBrandi
 const SettingsEmail = lazy(() => import('./components/settings/SettingsEmail').then(m => ({ default: m.SettingsEmail })))
 const SettingsKnowledgeSearch = lazy(() => import('./components/settings/SettingsKnowledgeSearch').then(m => ({ default: m.SettingsKnowledgeSearch })))
 const SettingsFullAuto = lazy(() => import('./components/settings/SettingsFullAuto').then(m => ({ default: m.SettingsFullAuto })))
+const SettingsPhoneApp = lazy(() => import('./components/settings/SettingsPhoneApp').then(m => ({ default: m.SettingsPhoneApp })))
 const AccountSettings = lazy(() => import('./components/AccountSettings').then(m => ({ default: m.AccountSettings })))
+// obj 902316: the Feed (every loop, decisions pinned). It replaced the org-wide Loops list (obj 902222); /loops redirects here.
+const FeedPage = lazy(() => import('./components/feed/FeedPage').then(m => ({ default: m.FeedPage })))
 const NeedsYouPage = lazy(() => import('./components/decisions/NeedsYouPage').then(m => ({ default: m.NeedsYouPage })))
+const LoopPage = lazy(() => import('./components/loop-page/LoopPage').then(m => ({ default: m.LoopPage })))
 const JobsBoard = lazy(() => import('./components/JobsBoard').then(m => ({ default: m.JobsBoard })))
 const AgentsHub = lazy(() => import('./components/agents/AgentsHub').then(m => ({ default: m.AgentsHub })))
 /**
@@ -82,6 +88,8 @@ function AppContent() {
   const location = useLocation()
   const routerNavigate = useRouterNavigate()
   const pathname = location.pathname
+  // iPhone app shell (obj 902334): deep links, notification taps, push registration.
+  useNativeShell(user?.id ?? null, loading, routerNavigate)
 
   // The board can show one OR several workspaces at once. Empty array = All.
   const [selectedWorkspaces, setSelectedWorkspaces] = useState<Workspace[]>(() => {
@@ -144,7 +152,9 @@ function AppContent() {
   // In-app navigation — react-router, no full document reload. Layout / ⌘K still
   // call NavContext.navigate so existing consumers do not change.
   function navigate(href: string) {
-    if (href === pathname) return
+    // Compare the whole URL: tapping the active nav item with a different
+    // ?decision= / ?loop= (or no query at all) must still navigate.
+    if (isCurrentHref(href, location)) return
     routerNavigate(href)
   }
 
@@ -204,6 +214,8 @@ function AppContent() {
           <Route path="/archive" element={<BoardShell><PreviewArchive workspaces={selectedWorkspaces} /></BoardShell>} />
           <Route path="/o/:id" element={<BoardShell><PreviewWorkspace workspaces={selectedWorkspaces} /></BoardShell>} />
           <Route path="/preview/o/:id" element={<PreviewObjectiveRedirect />} />
+          {/* Calm components preview (obj 902310): every shared component in light, dark and Clay. */}
+          <Route path={COMPONENTS_PREVIEW_ROUTE} element={<PreviewComponents />} />
           <Route path="/preview" element={<Navigate to="/" replace />} />
           <Route path="/preview/*" element={<Navigate to="/" replace />} />
           {/* Dashboard → System, Templates and Settings → Agents → the one Agents page,
@@ -213,21 +225,25 @@ function AppContent() {
           {/* Unfinished surfaces removed (obj 900543): their old URLs go to the board. */}
           {REMOVED_ROUTES.map(p => <Route key={p} path={p} element={<Navigate to="/" replace />} />)}
           <Route path="/config" element={<Navigate to="/settings/workspaces" replace />} />
-          {/* The built-in assistant was removed (obj 720115); its old URLs land on the bots page when present.
+          {/* The built-in assistant was removed (obj 720115); its old URLs land on the bots page.
               /chat and /chat/:slug are deliberately UNCHANGED by the obj-900327 rename so existing
               bookmarks and in-product deeplinks keep resolving. */}
-          <Route path="/assistant" element={<Navigate to={HAS_CHAT_PAGE ? '/chat' : '/'} replace />} />
-          <Route path="/mentor" element={<Navigate to={HAS_CHAT_PAGE ? '/chat' : '/'} replace />} />
-          <Route path="/assistant" element={<Navigate to={HAS_CHAT_PAGE ? '/chat' : '/'} replace />} />
+          <Route path="/assistant" element={<Navigate to="/chat" replace />} />
+          <Route path="/mentor" element={<Navigate to="/chat" replace />} />
+          <Route path="/assistant" element={<Navigate to="/chat" replace />} />
           <Route path="/chat" element={<AgentChatPage workspace={workspace} />} />
           <Route path="/chat/:slug" element={<AgentChatPage workspace={workspace} />} />
           {/* obj 900867: a Context-shaped skeleton while the page's code loads, not the generic card grid. */}
           <Route path="/knowledge" element={<Suspense fallback={<ContextSkeleton />}><DocsPage workspace={workspace} /></Suspense>} />
           <Route path="/knowledge/setup" element={<KbSetupPage workspace={workspace} />} />
+          <Route path="/knowledge/calls" element={<CallsPage workspace={workspace} />} />
           <Route path="/docs" element={<Navigate to="/knowledge" replace />} />
           <Route path="/granola" element={<Navigate to="/" replace />} />
           <Route path="/jobs" element={<JobsBoard workspace={workspace} />} />
           <Route path={NEEDS_YOU_ROUTE} element={<NeedsYouPage />} />
+          <Route path={FEED_ROUTE} element={<FeedPage workspace={workspace} />} />
+          {/* One loop's page (obj 902223); the feed above links to it. */}
+          <Route path="/loops/:id" element={<LoopPage />} />
           {/* One Agents page (obj 900495): registry, board layer and templates are tabs. */}
           <Route path={AGENTS_ROUTE} element={<AgentsHub workspace={workspace} />} />
           {/* Emailed links point at /login (obj 900497); once signed in it is just home. */}
@@ -245,6 +261,7 @@ function AppContent() {
             <Route path="email" element={<SettingsEmail />} />
             <Route path="knowledge-search" element={<SettingsKnowledgeSearch />} />
             <Route path="full-auto" element={<SettingsFullAuto />} />
+            <Route path="phone-app" element={<SettingsPhoneApp />} />
             {/* Old bookmarks (pre sprint-4b-reorg, obj 900496), plus older ones before that.
                 SettingsPage itself does the real redirect; these just need to match so the
                 router mounts SettingsPage at all for these URLs. */}

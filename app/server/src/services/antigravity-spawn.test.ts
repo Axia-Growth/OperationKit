@@ -26,7 +26,7 @@ vi.mock('node:child_process', async (orig) => ({
 
 let tmp: string
 const saved: Record<string, string | undefined> = {}
-const ENV_KEYS = ['SESSION_ISOLATION', 'CC_SCRIPT_DIR', 'CC_JAIL_HOME_ROOT', 'DB_PATH']
+const ENV_KEYS = ['SESSION_ISOLATION', 'CC_SCRIPT_DIR', 'CC_JAIL_HOME_ROOT', 'CC_JAIL_SEAT_LOGIN_ROOT', 'DB_PATH']
 
 function spawnOpts(root: string, model: string) {
   return {
@@ -60,6 +60,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(tmp, 'transcripts', 'session.log'), 'header\n')
   process.env.CC_SCRIPT_DIR = path.join(tmp, 'cc-scripts')
   process.env.CC_JAIL_HOME_ROOT = path.join(tmp, 'jail-homes')
+  process.env.CC_JAIL_SEAT_LOGIN_ROOT = path.join(tmp, 'seat-logins')
   process.env.DB_PATH = path.join(tmp, 'test.db')
   delete process.env.SESSION_ISOLATION
 })
@@ -112,6 +113,36 @@ describe('a Neon card spawns agy, never claude', () => {
     expect(script).toMatch(/TZ=UTC agy --output-format stream-json/)
     expect(script).not.toMatch(/(^|\s)claude --print/m)
     expect(script).not.toContain('fake-gemini-api-key-must-not-export')
+  })
+
+  it('jail mode (obj 902436): the Neon seat mount binds a per-card copy of ~/.gemini, never the live seat dir', async () => {
+    process.env.SESSION_ISOLATION = 'docker'
+    const spawnInTmux = await loadSpawn()
+    const seatGemini = path.join(tmp, 'seat-home', '.gemini')
+    fs.mkdirSync(path.join(seatGemini, 'antigravity-cli'), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(path.join(seatGemini, 'antigravity-cli', 'antigravity-oauth-token'), 'fixture-not-a-real-token', { mode: 0o600 })
+    spawnInTmux({ ...spawnOpts(tmp, 'gemini-4-neon-high'), seatMount: { source: seatGemini, target: '/home/jailuser/.gemini', copyForJailUser: true } })
+    const run = execFileSyncCalls.find(c => c.argv[0] === 'run')!
+    const mounts = run.argv.filter((_, i, all) => all[i - 1] === '--mount')
+    expect(mounts).toHaveLength(3)
+    const m = /^type=bind,source=([^,]+),target=\/home\/jailuser\/\.gemini,bind-propagation=rprivate$/.exec(mounts[2])
+    expect(m).not.toBeNull()
+    const staged = m![1]
+    expect(staged.startsWith(path.join(tmp, 'seat-logins') + path.sep)).toBe(true)
+    expect(path.basename(path.dirname(staged)).startsWith('901948-')).toBe(true)
+    expect(run.argv.join(' ')).not.toContain(seatGemini)
+    // The copy is in place before docker run, 0600 in 0700 (owned by the jail uid when the control plane is root).
+    const tokenCopy = path.join(staged, 'antigravity-cli', 'antigravity-oauth-token')
+    expect(fs.readFileSync(tokenCopy, 'utf8')).toBe('fixture-not-a-real-token')
+  })
+
+  it('jail mode (obj 902436): a Neon seat with no login dir fails closed — no docker run, no signed-out agy', async () => {
+    process.env.SESSION_ISOLATION = 'docker'
+    const spawnInTmux = await loadSpawn()
+    const missing = path.join(tmp, 'seat-home', '.gemini')
+    expect(() => spawnInTmux({ ...spawnOpts(tmp, 'gemini-4-neon-high'), seatMount: { source: missing, target: '/home/jailuser/.gemini', copyForJailUser: true } }))
+      .toThrow(/missing or not a directory/)
+    expect(execFileSyncCalls.find(c => c.argv[0] === 'run')).toBeUndefined()
   })
 })
 

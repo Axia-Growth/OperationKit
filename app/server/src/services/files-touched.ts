@@ -35,6 +35,7 @@ import { execFile } from 'node:child_process'
 import type { Database } from 'better-sqlite3'
 import { repoForObjective } from './objective-prs.js'
 import { parsePrNumberFromUrl } from './pr-url.js'
+import { ghExecEnv } from './ci-green-gate-github.js'
 
 /** Injectable `gh` runner, so the resolver unit-tests without shelling out.
  *  Structurally identical to `pr-linkage.GhExec` and interchangeable with it. */
@@ -46,13 +47,13 @@ export type GhExec = (args: string[]) => Promise<string>
  * `hosts.yml` is mounted — otherwise this fails with "not logged into any GitHub hosts"
  * and the fallback silently never works.
  *
- * `ghExecEnv` is imported DYNAMICALLY, matching `pr-health-watchdog.ts`'s precedent: it
- * lets a route reach the one canonical implementation without importing the poller at
- * module-load time (a route → state-poller static edge would pull the whole polling
- * module into request-path load order).
+ * `ghExecEnv` comes from the import-light ci-green-gate-github.ts (same body as the
+ * poller's copy). It used to be a lazy import of state-poller.ts, and that one edge
+ * tied the session manager and the whole poller into a single 57-file import cycle
+ * (session-manager → session-subsessions → files-touched → state-poller → …;
+ * obj 902489, audit F25).
  */
 export const realGhExec: GhExec = async (args: string[]): Promise<string> => {
-  const { ghExecEnv } = await import('./state-poller.js')
   return new Promise<string>((resolve, reject) => {
     execFile(
       'gh',

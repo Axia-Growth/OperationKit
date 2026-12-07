@@ -50,9 +50,11 @@ import { buildDecisionRequestBlock, DECISION_EXAMPLE } from './decision-prompt.j
 import { buildKbFlagBlock } from './kb-flag-prompt.js'
 import { takePendingAnswersBlock } from './decision-delivery.js'
 import { buildStopConditionsBlock } from './card-brief-prompt.js'
+import { loopWorkerPromptLines } from './loops/worker-prompt.js'
 import { buildProcedureSourcesBlock } from '../lib/procedure-sources.js'
 import { standingRulesPromptLines } from './outcome-intake.js'
 import { fullAutoPromptBlock } from './full-auto.js'
+import { STATUS_CLAIM_RULES } from './status-claims.js'
 
 export {
   COMPACTION_SESSION_SENTINEL,
@@ -223,6 +225,8 @@ export function buildPrompt(objective: Objective): string {
     '## Operating Principles',
     '',
     '- Before reporting progress, audit each claim against a tool result from this session. Only report work you can point to evidence for; if something is not yet verified, say so.',
+    // obj 901976: green / mergeable only from a same-turn check; ai: fail and BLOCKED always shown.
+    ...STATUS_CLAIM_RULES.map(l => `- ${l}`),
     '- Pause for the human only when Talking to the human says so: a decision, a missing secret, or a click you cannot do.',
     '- If your deliverable is a FILE (report, design doc, PRD, CSV, data pool, research landscape), write it to its FINAL target path EARLY — a skeleton with the required section headers, or the first computed rows — then fill it in place as you go. Do NOT hold the whole artifact in context for one single final write: a session can be killed by a spend or session ceiling with zero warning, and everything not already on disk is lost — the reviewer then finds an empty directory and the whole objective must be re-run from scratch.',
     '- The skeleton is scaffolding, not a deliverable: BEFORE you route to review or end your turn, grep your artifact (ARTIFACT.md and any file a criterion names) for leftover placeholder tokens — `TBD`, `[TO BE FILLED …]`, `_… pasted here …_`, "see … below", "pasted below", "(after deployment)" — because the reviewer reads that file AS the deliverable and hard-fails any GRADED field still holding one, even when the underlying work is finished. Each such token has exactly two valid exits: (a) paste the REAL result in its place — if the work is done, the number/output/screenshot already exists in your NOTES or run log, so copy it over (obj 708457 lost credit on a completed 187,088-row dump whose ARTIFACT still said "Fresh count: TBD", then PASSed on re-review once the number was transcribed); or (b) if the result genuinely cannot be obtained this session, DELETE the placeholder and mark that criterion "deferred to obj <N>" per the async-gated-evidence rule — never leave a token that silently reads as "pending/done" (obj 708543 shipped `[TO BE FILLED after second run]` in two graded fields).',
@@ -430,6 +434,10 @@ export function buildPrompt(objective: Objective): string {
   // right after the definition of done, so a worker cannot miss it in the
   // middle of a long description. No section on a card with none.
   parts.push(...buildStopConditionsBlock(objective.description, owner))
+
+  // obj 902221 (docs/design/LOOPS.md §5.2) — the loop this card belongs to, and its
+  // goal (framed). Nothing while loops are off or the card is in no loop.
+  parts.push(...loopWorkerPromptLines(getDb(), objective))
 
   // Acceptance criteria — the concrete, testable rubric a fresh-context adversarial
   // reviewer will grade this worker against before it can complete (QW1 / audit W4).

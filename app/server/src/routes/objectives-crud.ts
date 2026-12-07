@@ -9,6 +9,8 @@ import { type AuthRequest } from '../middleware/auth.js'
 import { getUserWorkspaces } from '../middleware/workspace.js'
 import { resolveObjectiveModel } from '../services/model-registry.js'
 import { depthForParent, recomputeSubtreeDepth } from '../lib/objective-depth.js'
+import { linkInheritedLoop } from '../services/loops/cards.js'
+import { recordCardMove } from '../services/memory-log/privacy.js'
 import { parsePrLinkPatch } from '../lib/pr-link-patch.js'
 import { upsertObjectivePR } from '../services/objective-prs.js'
 import {
@@ -28,7 +30,6 @@ import {
 import { broadcast } from '../ws/index.js'
 import { computeStrategyRollup } from '../services/strategy-governance.js'
 import {
-  LIST_COLUMNS,
   LIST_SELECT,
   LIST_FROM,
   canReadObjective,
@@ -40,7 +41,7 @@ import {
   checkAgentInWorkspacePool,
   defaultAgentForWorkspace,
   requireOwnership,
-} from './objectives-helpers.js'
+} from '../services/objectives-helpers.js'
 import { beginIdempotent } from '../lib/idempotency.js'
 import { startCreatedObjective } from './objectives-create-start.js'
 import { parseQueueHoldPatch, applyQueueHoldPatch } from '../lib/queue-autostart.js'
@@ -474,6 +475,7 @@ router.post('/', async (req: AuthRequest, res) => {
     .run(title.trim(), description || '', effectiveAgent, effectiveWorkspace, project || null, effectiveProjectId, category || 'general', parent_id || null, depthForParent(db, parent_id || null), effectiveAssignedUserId, user.id, create_pr ? 1 : 0, delegate_mode ? 1 : 0, isStrategy ? 1 : 0, completion_goal || null, workflow_hint || null, effectiveEffort, resolveObjectiveModel({ model, type: effectiveType, create_pr, delegate_mode }), effectiveType, initialStatus, skip_ai_review ? 1 : 0, req.agentKey ? 'agent_api' : 'manual', resolvedStrategyId, req.agentKey?.id ?? null, req.agentKey?.label ?? null, ownerBot.value ?? null)
 
   setAssignees(Number(result.lastInsertRowid), assigneeIds)
+  linkInheritedLoop(db, result.lastInsertRowid) // obj 902217: a child of a loop card joins its loop
   applyQueueHoldPatch(db, Number(result.lastInsertRowid), holdPatch)
   if (forcedOverDuplicateId != null) {
     recordDedupe({ event: 'duplicate_forced', source: 'POST /api/objectives', title: title.trim(), workspace: effectiveWorkspace, existingId: forcedOverDuplicateId, newId: Number(result.lastInsertRowid), project: project || null })
@@ -494,6 +496,20 @@ router.post('/', async (req: AuthRequest, res) => {
   }
   res.status(201).json(objective)
 })
+/**
+ * Has a worker session ever started this card (obj 902335)? A live session id, a
+ * status a worker reaches, or a recorded worker spawn / resume / attach.
+ */
+function workerSessionStarted(db: ReturnType<typeof getDb>, card: Pick<Objective, 'id' | 'status'> & { session_id?: string | null }): boolean {
+  if (card.session_id) return true
+  if (card.status === 'working' || card.status === 'ai_review' || card.status === 'review' || card.status === 'done') return true
+  try {
+    return !!db.prepare("SELECT 1 FROM session_starts WHERE objective_id = ? AND kind IN ('spawn', 'resume', 'attach') LIMIT 1").get(card.id)
+  } catch {
+    return false
+  }
+}
+
 // PUT /api/objectives/:id
 router.put('/:id', (req: AuthRequest, res) => {
   const { title, description, agent_context, workspace, project, project_id, category, parent_id, assigned_user_id, assigned_user_ids, create_pr, delegate_mode, completion_goal, workflow_hint, effort, model, type, skip_ai_review, test_cred_slug, strategy_id, is_strategy } = req.body as UpdateObjectiveRequest
@@ -592,6 +608,25 @@ router.put('/:id', (req: AuthRequest, res) => {
     }
   }
 
+  // obj 902335: create_pr decides how a session integrates its branch (open its own
+  // PR vs fold into a parent). Once a worker session has started the card, flipping
+  // it would strand the branch the session already built, so a CHANGE is refused.
+  // Re-sending the current value (an edit dialog that sends every field) is not a change.
+  const createPrRaw = create_pr as unknown
+  if (createPrRaw !== undefined && createPrRaw !== null) {
+    if (typeof createPrRaw !== 'boolean' && createPrRaw !== 0 && createPrRaw !== 1) {
+      res.status(400).json({ error: 'create_pr must be true or false' })
+      return
+    }
+    if (!!createPrRaw !== !!existing.create_pr && workerSessionStarted(db, existing)) {
+      res.status(409).json({
+        error: `Cannot change create_pr on card #${existing.id}: a session has already started it (status ${existing.status}). Set create_pr before the card starts, or file a new card.`,
+        code: 'create_pr_locked',
+      })
+      return
+    }
+  }
+
   // Type change is allowed only while the objective is still pre-execution
   // (planning or queue) — once work has started, switching workflow lanes
   // mid-flight is a foot-gun.
@@ -648,6 +683,15 @@ router.put('/:id', (req: AuthRequest, res) => {
       }
       effectiveUpdateProjectId = project_id
     }
+  } else if (finalWorkspace !== existing.workspace) {
+    // F10 (obj 902474): a workspace move without project_id kept the OLD
+    // workspace's project, leaving the card linked across the wall. Keep it only
+    // if that project really belongs to the destination workspace.
+    const existingProjectId = (existing as unknown as Record<string, unknown>).project_id as number | null | undefined
+    if (existingProjectId != null) {
+      const prow = db.prepare('SELECT workspace FROM projects WHERE id = ?').get(existingProjectId) as { workspace: string } | undefined
+      if (!prow || prow.workspace !== finalWorkspace) effectiveUpdateProjectId = null
+    }
   }
 
   db.prepare(
@@ -701,6 +745,12 @@ router.put('/:id', (req: AuthRequest, res) => {
   )
 
   applyQueueHoldPatch(db, existing.id, holdPatch)
+
+  // Event-log memory (obj 902185, §12 "Card moves"): the card's history stays in the file
+  // of the workspace it happened in; the move is a card.moved event in BOTH files. Never throws.
+  if (workspace && existing.workspace && workspace !== existing.workspace) {
+    recordCardMove(db, { cardId: existing.id, from: existing.workspace, to: workspace, by: `user:${req.user!.id}` })
+  }
 
   if (prLink.touched && prLink.ok) {
     const p = prLink.patch

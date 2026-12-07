@@ -10,6 +10,10 @@ import { noteKbChanged, semanticAvailability } from '../services/kb-semantic/ser
 import { allWorkspaceKbRoots, knowledgeBaseRoot, workspaceKbRoot } from '../services/doc-ingest/kb-paths.js'
 import { pathWorkspaceResolver, workspaceOfPath, type PathWorkspace } from '../lib/doc-path-workspace.js'
 import { heldAnswerReleaseRefusal } from '../lib/kb-answer-hold.js'
+import { validateKbFrontmatter } from '../lib/kb-frontmatter.js'
+import { recordDocsApiCaptureSave } from '../services/capture-saves.js'
+import { getDb } from '../db/index.js'
+import { AI_WORKSPACE_DIR, PROJECTS_DIR, SECOND_BRAIN_DIR } from '../config.js'
 
 const router = Router()
 // obj 900204: card sessions authenticate with their objective-scoped
@@ -22,17 +26,11 @@ router.use(sessionOrRequireAuth)
 // agents that already point into them keep working — they are just not part
 // of the knowledge base tree (agents/skills live on Agents + Settings, code
 // repos on Development).
-const ADMIN_READ_ROOTS = [
-  '/home/operator/second-brain',
-  '/home/operator/ai-workspace',
-  '/home/operator/projects',
-]
+// obj 902485 (audit F21): the install's own folders from config.ts, not literal
+// host paths. On the operator host they resolve to the same three folders as before.
+const ADMIN_READ_ROOTS = [SECOND_BRAIN_DIR, AI_WORKSPACE_DIR, PROJECTS_DIR]
 
-const ADMIN_WRITE_ROOTS = [
-  '/home/operator/second-brain',
-  '/home/operator/ai-workspace',
-  '/home/operator/projects',
-]
+const ADMIN_WRITE_ROOTS = [SECOND_BRAIN_DIR, AI_WORKSPACE_DIR, PROJECTS_DIR]
 
 /**
  * Admins also reach the knowledge base itself (wherever it lives on this
@@ -445,7 +443,7 @@ router.get('/tree', (req: AuthRequest, res) => {
   res.json({ root, label: 'Knowledge base', roots: folders, folders: folderList, writeRoots, tree })
 })
 
-// GET /api/docs/file?path=/home/operator/second-brain/foo.md
+// GET /api/docs/file?path=<knowledge base>/foo.md
 router.get('/file', (req: AuthRequest, res) => {
   const readRoots = getReadRoots(req)
   const writeRoots = getWriteRoots(req)
@@ -473,11 +471,13 @@ router.get('/file', (req: AuthRequest, res) => {
         writable = false
       }
     }
+    res.setHeader('Last-Modified', stat.mtime.toUTCString())
     res.json({
       path: resolved,
       content,
       size: stat.size,
       modifiedAt: stat.mtime.toISOString(),
+      mtime_ms: stat.mtimeMs,
       writable,
     })
   } catch {
@@ -485,7 +485,74 @@ router.get('/file', (req: AuthRequest, res) => {
   }
 })
 
-// PUT /api/docs/file  body: { path, content }
+type ConcurrencyResult =
+  | { conflict: false }
+  | { conflict: true; reason: string; current_mtime_ms: number | null; current_modified_at: string | null }
+
+/**
+ * Optimistic concurrency check for `PUT /api/docs/file` (audit F23).
+ * Accepts optional `expected_mtime_ms` (body) and/or `If-Unmodified-Since`
+ * (header) and reports a conflict when the file on disk changed since read.
+ */
+function checkOptimisticConcurrency(
+  existingStat: fs.Stats | null,
+  expectedMtimeMs: number | undefined,
+  ifUnmodifiedSince: string | undefined,
+): ConcurrencyResult {
+  if (expectedMtimeMs !== undefined) {
+    if (!existingStat) {
+      if (expectedMtimeMs !== 0) {
+        return {
+          conflict: true,
+          reason: 'File no longer exists on disk (changed since it was read)',
+          current_mtime_ms: null,
+          current_modified_at: null,
+        }
+      }
+    } else if (expectedMtimeMs === 0) {
+      return {
+        conflict: true,
+        reason: 'File already exists on disk',
+        current_mtime_ms: existingStat.mtimeMs,
+        current_modified_at: existingStat.mtime.toISOString(),
+      }
+    } else {
+      const matches = Number.isInteger(expectedMtimeMs)
+        ? existingStat.mtime.getTime() === expectedMtimeMs
+        : Math.abs(existingStat.mtimeMs - expectedMtimeMs) <= 0.001
+      if (!matches) {
+        return {
+          conflict: true,
+          reason: 'File has been modified on disk since it was read',
+          current_mtime_ms: existingStat.mtimeMs,
+          current_modified_at: existingStat.mtime.toISOString(),
+        }
+      }
+    }
+  }
+
+  if (ifUnmodifiedSince) {
+    const sinceMs = Date.parse(ifUnmodifiedSince)
+    if (!Number.isNaN(sinceMs) && existingStat) {
+      const hasSubSecond = /\.\d+/.test(ifUnmodifiedSince)
+      const currentComparableMs = hasSubSecond
+        ? existingStat.mtime.getTime()
+        : Math.floor(existingStat.mtime.getTime() / 1000) * 1000
+      if (currentComparableMs > sinceMs) {
+        return {
+          conflict: true,
+          reason: 'File has been modified on disk since If-Unmodified-Since',
+          current_mtime_ms: existingStat.mtimeMs,
+          current_modified_at: existingStat.mtime.toISOString(),
+        }
+      }
+    }
+  }
+
+  return { conflict: false }
+}
+
+// PUT /api/docs/file  body: { path, content, create_dirs?, expected_mtime_ms? }
 router.put('/file', (req: AuthRequest, res) => {
   // obj 901525 — a reviewer's session token is minted read-only: it may GRADE
   // the knowledge base, never write it. Checked before any root resolution so
@@ -495,15 +562,21 @@ router.put('/file', (req: AuthRequest, res) => {
     return
   }
   const writeRoots = getWriteRoots(req)
-  const { path: filePath, content, create_dirs: createDirs } = req.body as {
+  const { path: filePath, content, create_dirs: createDirs, expected_mtime_ms: expectedMtimeMs } = req.body as {
     path?: string
     content?: string
     /** obj 900204: create missing parents INSIDE the write root. A card doing
      *  vault capture is usually the first writer of `<ws>/decisions/`. */
     create_dirs?: boolean
+    /** audit F23: optional optimistic concurrency token from GET /api/docs/file. */
+    expected_mtime_ms?: unknown
   }
   if (typeof filePath !== 'string' || !filePath || typeof content !== 'string') {
     res.status(400).json({ error: 'path and content required' })
+    return
+  }
+  if (expectedMtimeMs !== undefined && (typeof expectedMtimeMs !== 'number' || !Number.isFinite(expectedMtimeMs) || expectedMtimeMs < 0)) {
+    res.status(400).json({ error: 'expected_mtime_ms must be a non-negative finite number' })
     return
   }
   const resolved = resolveUnder(writeRoots, filePath)
@@ -523,7 +596,25 @@ router.put('/file', (req: AuthRequest, res) => {
     const refusal = heldAnswerReleaseRefusal(resolved, content)
     if (refusal) { res.status(403).json({ error: refusal, code: 'answer_held_for_review' }); return }
   }
+  const ifUnmodifiedSince = req.get('if-unmodified-since')?.trim() || undefined
   try {
+    let existingStat: fs.Stats | null = null
+    try {
+      existingStat = fs.statSync(resolved)
+    } catch {
+      existingStat = null
+    }
+    const concurrency = checkOptimisticConcurrency(existingStat, expectedMtimeMs, ifUnmodifiedSince)
+    if (concurrency.conflict) {
+      res.status(409).json({
+        error: concurrency.reason,
+        code: 'conflict',
+        path: resolved,
+        current_mtime_ms: concurrency.current_mtime_ms,
+        current_modified_at: concurrency.current_modified_at,
+      })
+      return
+    }
     const dir = path.dirname(resolved)
     if (!fs.existsSync(dir)) {
       // `resolved` is already proven to be inside a write root, so creating the
@@ -534,11 +625,19 @@ router.put('/file', (req: AuthRequest, res) => {
       }
       fs.mkdirSync(dir, { recursive: true })
     }
+    const existedBefore = existingStat !== null
     fs.writeFileSync(resolved, content, 'utf-8')
     // A plain write (the editor, MCP write_doc, a card session): semantic index + link graph, off the request path.
     noteKbChanged(resolved)
+    // obj 902290: a card session's decision capture arrives here, not as a file
+    // it touched on disk. Record it so the capture-gap alarm can see it.
+    if (req.sessionFile) {
+      recordDocsApiCaptureSave(getDb(), { objectiveId: req.sessionFile.objectiveId, workspace: req.sessionFile.workspace, resolvedPath: resolved, existedBefore })
+    }
     const stat = fs.statSync(resolved)
-    res.json({ ok: true, path: resolved, size: stat.size, modifiedAt: stat.mtime.toISOString() })
+    const warnings = validateKbFrontmatter(content)
+    res.setHeader('Last-Modified', stat.mtime.toUTCString())
+    res.json({ ok: true, path: resolved, size: stat.size, modifiedAt: stat.mtime.toISOString(), mtime_ms: stat.mtimeMs, warnings })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Write failed'
     res.status(500).json({ error: message })

@@ -74,7 +74,7 @@ export function requiredScope(method: string, path: string, body: unknown): Scop
 
   // Control-layer feeds (obj 714091). Rows are narrowed to the key's workspace
   // allowlist in SQL (lib/agent-control.ts), not just by the response scrubber.
-  if (m === 'GET' && (p === '/api/agent/changes' || p === '/api/agent/attention' || p === '/api/agent/secret-requests')) {
+  if (m === 'GET' && (p === '/api/agent/changes' || p === '/api/agent/attention' || p === '/api/agent/secret-requests' || p === '/api/agent/seats')) {
     return { kind: 'scope', scope: 'board:read' }
   }
 
@@ -118,9 +118,16 @@ export function requiredScope(method: string, path: string, body: unknown): Scop
       if (m === 'POST' && (rest === '/bot-approve' || rest === '/claim')) {
         return { kind: 'scope', scope: 'board:write' }
       }
-      // Starting planning / approving a plan launches a session = a start.
-      if (m === 'POST' && (rest === '/planning/start' || rest === '/planning/approve')) {
+      // Starting planning / approving a plan launches a session = a start. So
+      // does requesting an AI review (obj 902256): it spawns a reviewer.
+      if (m === 'POST' && (rest === '/planning/start' || rest === '/planning/approve' || rest === '/request-review')) {
         return { kind: 'scope', scope: 'board:start' }
+      }
+      // obj 902467 (audit F3): resolving a Stage-0 strategy decision resumes the
+      // strategy on the owner's verdict — that is answering a decision, not a
+      // board write. The route re-checks the scope itself.
+      if (m === 'POST' && /^\/decisions\/\d+\/resolve$/.test(rest)) {
+        return { kind: 'scope', scope: 'board:decide' }
       }
       // PUT edit, /message, /stop, /interrupt, uploads, decisions, corrections …
       return { kind: 'scope', scope: 'board:write' }
@@ -158,6 +165,19 @@ export function requiredScope(method: string, path: string, body: unknown): Scop
     return { kind: 'scope', scope: 'vault:read' }
   }
 
+  // High Agency over the connector (obj 902337). Reads are board:read; the
+  // route narrows them to the key's workspace list and its person's view.
+  // Changing on/off, level or filing needs agents:admin, an opt-in scope that
+  // is never in the default set; the route also needs the key's person to be
+  // an install admin. Wake now (POST …/high-agency/wake) stays off-surface: it
+  // is a person's click in the browser.
+  if (m === 'GET' && (p === '/api/agent-chat/high-agency' || /^\/api\/agent-chat\/agents\/[a-z0-9-]+\/high-agency$/.test(p))) {
+    return { kind: 'scope', scope: 'board:read' }
+  }
+  if (m === 'PUT' && /^\/api\/agent-chat\/agents\/[a-z0-9-]+\/high-agency$/.test(p)) {
+    return { kind: 'scope', scope: 'agents:admin' }
+  }
+
   // Secrets broker, use-without-reveal (obj 900749). Opt-in scope, never in the
   // default set. Neither route returns a value: /list is names + allowed hosts,
   // /http injects server-side to a policy-allowed host and redacts the reply.
@@ -167,6 +187,28 @@ export function requiredScope(method: string, path: string, body: unknown): Scop
   if ((m === 'GET' && p === '/api/secrets-broker/list') || (m === 'POST' && p === '/api/secrets-broker/http')) {
     return { kind: 'scope', scope: 'secrets:use' }
   }
+
+  // Event-log memory search (obj 902183): read-only, board history, so board:read.
+  // POST /sql is a read too (one checked SELECT). The route itself checks the key's
+  // list ∩ the user's memberships; a key with no list acts as its person (obj 902335).
+  if (p === '/api/memory' || p.startsWith('/api/memory/')) {
+    if (m === 'GET' && /^\/api\/memory\/(search|schema|events\/r?\d+|calls\/r?\d+|cards\/\d+\/timeline)$/.test(p)) return { kind: 'scope', scope: 'board:read' }
+    if (m === 'POST' && p === '/api/memory/sql') return { kind: 'scope', scope: 'board:read' }
+    return { kind: 'off_surface' }
+  }
+
+  // Loops (obj 902218, docs/design/LOOPS.md §5.1, §10). Reads are board:read,
+  // the owner bot's / person's writes board:write. Close, send back, drop and
+  // reopen are a person's sign-off in the browser: never on the key surface.
+  // The route checks the workspace (key list ∩ the person's memberships; a key
+  // with no list = its person's view, obj 902335) and answers a loop outside it with a 404.
+  if (p === '/api/loops' || p.startsWith('/api/loops/')) return loopScope(m, p)
+
+  // Decisions (obj 902336). Reading the person's pending asks is board:read;
+  // ANSWERING one is the person's signature, so it needs board:decide — a scope
+  // no key holds by default. The route re-checks everything (named key, the
+  // person could answer in the browser, a quoted note_for_audit).
+  if (p === '/api/decisions' || p.startsWith('/api/decisions/')) return decisionScope(m, p)
 
   // Non-markdown file search/stat/download (PR #533) — knowledge, read-only.
   if (m === 'GET' && (p === '/api/files/search' || p === '/api/files/stat' || p === '/api/files/download')) {
@@ -204,6 +246,40 @@ export function flowScope(method: string, path: string): ScopeRule {
   // obj 900868: Notes + Tools on a workflow describe it; same scope as drafting.
   if (m === 'PATCH' && is(`/${FLOW_ID}`)) return { kind: 'scope', scope: 'board:write' }
   // POST /api/flows/:id/publish lands here on purpose.
+  return { kind: 'off_surface' }
+}
+
+/**
+ * `/api/loops*` for an agent key. An allowlist: any loops path not named here
+ * (close / send-back / drop / reopen, and whatever a later card adds) is
+ * off-surface until it is added.
+ */
+export function loopScope(method: string, path: string): ScopeRule {
+  const m = method.toUpperCase()
+  const p = normalizeGuardPath(path)
+  const is = (re: string) => new RegExp(`^/api/loops${re}$`).test(p)
+  const ID = '/(?:l-?)?[0-9]+'
+  if (m === 'GET') {
+    // obj 902338: /feed is the Feed page's paged feed, read by the loop_feed MCP tool.
+    if (is('') || is('/status') || is('/summary') || is('/feed') || is(ID) || is(`${ID}/timeline`)) return { kind: 'scope', scope: 'board:read' }
+    return { kind: 'off_surface' }
+  }
+  if (m === 'POST' && (is('') || is(`${ID}/(updates|cards|helpers|handoff|complete)`))) return { kind: 'scope', scope: 'board:write' }
+  if (m === 'PATCH' && is(ID)) return { kind: 'scope', scope: 'board:write' }
+  if (m === 'DELETE' && (is(`${ID}/cards/[0-9]+`) || is(`${ID}/helpers/[a-z0-9][a-z0-9-]*`))) return { kind: 'scope', scope: 'board:write' }
+  // POST /api/loops/:id/close | send-back | drop | reopen land here on purpose.
+  return { kind: 'off_surface' }
+}
+
+/**
+ * `/api/decisions*` for an agent key (obj 902336). An allowlist: raising, the
+ * Q&A thread, the log, the badge count and the history stay off-surface.
+ */
+export function decisionScope(method: string, path: string): ScopeRule {
+  const m = method.toUpperCase()
+  const p = normalizeGuardPath(path)
+  if (m === 'GET' && (p === '/api/decisions/queue' || /^\/api\/decisions\/\d+$/.test(p))) return { kind: 'scope', scope: 'board:read' }
+  if (m === 'POST' && /^\/api\/decisions\/\d+\/decide$/.test(p)) return { kind: 'scope', scope: 'board:decide' }
   return { kind: 'off_surface' }
 }
 
@@ -314,6 +390,14 @@ function enforceWorkspaces(
   // default. (A ?workspace= query was already checked as explicit above.)
   if (m === 'POST' && p === '/api/objectives' && !(typeof bodyWs === 'string' && bodyWs) && typeof q.workspace !== 'string') {
     if (key.workspaces.length === 1) {
+      // obj 902467: a POST with no JSON body leaves req.body undefined; writing
+      // into it threw a TypeError (500). A non-object body (array, string) is
+      // not a create request at all.
+      if (req.body === undefined || req.body === null) req.body = {}
+      if (typeof req.body !== 'object' || Array.isArray(req.body)) {
+        res.status(400).json({ error: 'Request body must be a JSON object' })
+        return false
+      }
       ;(req.body as Record<string, unknown>).workspace = key.workspaces[0]
     } else if (!allow.has(defaultWorkspaceSlug())) {
       res.status(400).json({

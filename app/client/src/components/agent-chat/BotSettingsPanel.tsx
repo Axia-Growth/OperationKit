@@ -57,7 +57,7 @@ const GROUP_LABELS: Record<ToolGroup, string> = {
   knowledge: 'Knowledge',
   board: 'Board',
   images: 'Images',
-  bots: 'Other bots',
+  bots: 'Other agents',
   connectors: 'Email & calendar',
   integrations: 'Integrations',
   secrets: 'Secrets',
@@ -230,7 +230,7 @@ export function BotSettingsPanel({
       onSaved(r.agent)
       setSaved(true)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not reset this bot')
+      setError(e instanceof Error ? e.message : 'Could not reset this agent')
     } finally {
       setSaving(false)
     }
@@ -258,7 +258,7 @@ export function BotSettingsPanel({
     >
       <div className="mx-auto flex max-w-[760px] flex-col gap-4">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="font-display text-base font-semibold text-fg-0">Bot settings</h3>
+          <h3 className="font-display text-base font-semibold text-fg-0">Agent settings</h3>
           {/* A real, visible button (Operator's 2026-11-12 walkthrough: the old ghost
               "Done" read as plain text on this surface, so he closed the panel
               with the header Settings toggle instead). Secondary, not primary,
@@ -299,7 +299,7 @@ export function BotSettingsPanel({
         </div>
 
         {!isAdmin && (
-          <p className="text-xs text-fg-2">Only an admin can change a bot&apos;s model or tools.</p>
+          <p className="text-xs text-fg-2">Only an admin can change an agent&apos;s model or tools.</p>
         )}
 
         <div className="grid gap-3 sm:grid-cols-2">
@@ -327,7 +327,7 @@ export function BotSettingsPanel({
             )}
             {models.find(m => m.id === model)?.engine === 'antigravity' && (
               <p className="mt-1 text-xs text-fg-2" data-testid="bot-model-card-only">
-                Gemini 4 Neon runs this bot&apos;s cards on the Google AI seat. Chat replies keep using the AI provider&apos;s own model.
+                Gemini 4 Neon runs this agent&apos;s cards on the Google AI seat. Chat replies keep using the AI provider&apos;s own model.
               </p>
             )}
             <p className="mt-1 text-xs text-fg-2">
@@ -342,7 +342,7 @@ export function BotSettingsPanel({
               disabled={!isAdmin || saving}
               onChange={v => { setProvider(v as ProviderId | ''); setSaved(false) }}
             >
-              <option value="">{fileDefaults.provider ? `${PROVIDER_LABELS[fileDefaults.provider]} (from the bot file)` : 'Automatic (install default)'}</option>
+              <option value="">{fileDefaults.provider ? `${PROVIDER_LABELS[fileDefaults.provider]} (from the agent file)` : 'Automatic (install default)'}</option>
               {PROVIDERS.map(p => (
                 <option key={p} value={p}>
                   {PROVIDER_LABELS[p]}{meta.providers && !meta.providers[p] ? ' — not set up' : ''}

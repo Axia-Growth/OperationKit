@@ -22,8 +22,8 @@ describe('one Agents page — tab resolution (obj 900495)', () => {
 })
 
 describe('skills are an advanced escape hatch, not the primary surface (obj 901765)', () => {
-  it('the roster tab is "Bots" and comes first; skills are the LAST tab, labelled advanced', () => {
-    expect(TABS[0]).toEqual({ key: 'registry', label: 'Bots' })
+  it('the roster tab is "Agents" and comes first; skills are the LAST tab, labelled advanced', () => {
+    expect(TABS[0]).toEqual({ key: 'registry', label: 'Agents' })
     expect(TABS[TABS.length - 1]).toEqual({ key: 'graph', label: 'Skills (advanced)' })
     // No other tab label sells skills.
     expect(TABS.slice(0, -1).some(t => /skill/i.test(t.label))).toBe(false)

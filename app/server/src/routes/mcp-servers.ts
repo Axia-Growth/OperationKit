@@ -42,6 +42,7 @@ import {
 
 import { getDb } from '../db/index.js'
 import { forgetMcpBuild } from '../services/integration-builder.js'
+import { asyncHandler } from '../lib/async-handler.js'
 
 const router = Router()
 
@@ -56,7 +57,7 @@ function backToSettings(params: Record<string, string>): string {
   return `${appBaseUrl()}/settings/connectors?${new URLSearchParams(params).toString()}`
 }
 
-router.get('/oauth/callback', async (req: Request, res: Response) => {
+router.get('/oauth/callback', asyncHandler(async (req: Request, res: Response) => {
   const code = typeof req.query.code === 'string' ? req.query.code : ''
   const state = typeof req.query.state === 'string' ? req.query.state : ''
   const oauthError = typeof req.query.error === 'string' ? req.query.error.slice(0, 100) : ''
@@ -69,7 +70,7 @@ router.get('/oauth/callback', async (req: Request, res: Response) => {
   // Fill in server info + tools straight away so the list shows them on return.
   await testServer(done.serverId).catch(() => null)
   return res.redirect(backToSettings({ mcp_oauth: 'connected', mcp_server: String(done.serverId) }))
-})
+}))
 
 router.use(requireAuth)
 
@@ -88,13 +89,13 @@ router.get('/', (req: AuthRequest, res: Response) => {
   res.json(listServerRows(workspace).map(toSummary))
 })
 
-router.get('/catalog', async (_req: AuthRequest, res: Response) => {
+router.get('/catalog', asyncHandler(async (_req: AuthRequest, res: Response) => {
   const defs = await listConnectors()
   const out: McpCatalogEntry[] = defs
     .filter(d => typeof d.mcp_url === 'string' && d.mcp_url.length > 0)
     .map(d => ({ id: d.id, name: d.name, description: d.description, mcp_url: d.mcp_server_url ?? d.mcp_url! }))
   res.json(out)
-})
+}))
 
 // ── Admin-only mutations ─────────────────────────────────────────────────────
 

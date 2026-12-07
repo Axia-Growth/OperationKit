@@ -12,28 +12,15 @@ import { Router } from 'express'
 import fs from 'fs'
 import path from 'path'
 import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
+import { contactsDir } from '../lib/vault-layout.js'
 import { getDb } from '../db/index.js'
 import { rebuildContactsIndex, parseFrontmatter } from '../services/contacts.js'
+import { canonicalWorkspaceSlug, workspaceExists } from '../services/workspaces.js'
 import { isLocalhost } from '../lib/is-localhost.js'
 import { noteKbChanged } from '../services/kb-semantic/service.js'
 
 /** The install's ONE knowledge base root, resolved per request (VAULT_PATH is an accepted alias there). */
 export function internalVaultBase(): string { return knowledgeBaseRoot() }
-
-// Allowed top-level dirs for contact files. Mirrors CONTACT_DIRS in services/contacts.ts
-// but enumerated here so we can validate writes without depending on a scan.
-const ALLOWED_CONTACT_DIRS = [
-  'contacts',
-  'personal/contacts',
-  'workspaces/example/contacts',
-  // obj 900206: 'example' is being folded into 'your-org'. BOTH are listed so
-  // the surface works before, during and after the vault fold — the pre-merge
-  // tree still exists on disk and the post-merge one is where new writes land.
-  'workspaces/your-org/contacts',
-  'workspaces/example-project/contacts',
-  'workspaces/operator/contacts',
-  'workspaces/personal/contacts',
-]
 
 // Whitelist of frontmatter fields the bot may update. Refusing arbitrary keys
 // keeps the bot from quietly rewriting `type`, `vault_path`, etc.
@@ -78,13 +65,44 @@ export function resolveVaultPath(rel: string, opts: { mustExist?: boolean } = {}
       return { ok: false, error: 'file not found' }
     }
   } else {
-    // For writes / creations the file may not exist yet — resolve the parent dir.
-    const parent = path.dirname(absolute)
+    // For writes / creations the file (and its parent folder, e.g. a new
+    // workspace's contacts/ dir) may not exist yet — walk up to the nearest
+    // existing ancestor so any symlink along the existing prefix is resolved
+    // and checked against the vault root.
+    const missing: string[] = [path.basename(absolute)]
+    let cur = path.dirname(absolute)
+    let realAncestor: string
+    while (true) {
+      try {
+        realAncestor = fs.realpathSync(cur)
+        break
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+          return { ok: false, error: 'parent directory not accessible' }
+        }
+        const parent = path.dirname(cur)
+        if (parent === cur) return { ok: false, error: 'parent directory does not exist' }
+        missing.unshift(path.basename(cur))
+        cur = parent
+      }
+    }
+    if (realAncestor !== realBase && !realAncestor.startsWith(realBase + path.sep)) {
+      return { ok: false, error: 'path escapes vault root' }
+    }
+    const candidate = path.join(realAncestor, ...missing)
     try {
-      const realParent = fs.realpathSync(parent)
-      realAbs = path.join(realParent, path.basename(absolute))
+      const st = fs.lstatSync(candidate)
+      if (st.isSymbolicLink()) {
+        try {
+          realAbs = fs.realpathSync(candidate)
+        } catch {
+          return { ok: false, error: 'path escapes vault root' }
+        }
+      } else {
+        realAbs = candidate
+      }
     } catch {
-      return { ok: false, error: 'parent directory does not exist' }
+      realAbs = candidate
     }
   }
   if (realAbs !== realBase && !realAbs.startsWith(realBase + path.sep)) {
@@ -106,20 +124,6 @@ function slugify(s: string): string {
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 function todayUTC(): string {
   return new Date().toISOString().slice(0, 10)
-}
-
-function frontmatterDirsForWorkspace(ws: string): string {
-  // Map a workspace slug to its contacts directory. Falls back to personal.
-  switch (ws) {
-    case 'personal': return 'personal/contacts'
-    case 'example': return 'workspaces/example/contacts'
-    case 'your-org': return 'workspaces/your-org/contacts'
-    case 'example-project': return 'workspaces/example-project/contacts'
-    case 'operator': return 'workspaces/operator/contacts'
-    case 'example2': return 'workspaces/example2/contacts'
-    case 'example5': return 'workspaces/example5/contacts'
-    default: return 'personal/contacts'
-  }
 }
 
 /** Split a markdown file into frontmatter block, body. */
@@ -373,8 +377,17 @@ router.post('/vault/create-contact', (req, res) => {
     res.status(400).json({ error: 'name required' })
     return
   }
-  const ws = (workspace && typeof workspace === 'string') ? workspace : 'personal'
-  const dir = frontmatterDirsForWorkspace(ws)
+  if (workspace !== undefined && workspace !== null && typeof workspace !== 'string') {
+    res.status(400).json({ error: 'workspace must be a string' })
+    return
+  }
+  const rawWs = typeof workspace === 'string' && workspace.trim() ? workspace.trim() : 'personal'
+  if (rawWs !== 'personal' && !workspaceExists(rawWs)) {
+    res.status(400).json({ error: `unknown workspace: ${rawWs}` })
+    return
+  }
+  const ws = rawWs === 'personal' ? 'personal' : canonicalWorkspaceSlug(rawWs)
+  const dir = contactsDir(ws)
   const slug = slugify(name)
   if (!slug) {
     res.status(400).json({ error: 'name produces empty slug' })
@@ -405,7 +418,7 @@ router.post('/vault/create-contact', (req, res) => {
     fmLines.push(`tags: [${tags.map(t => formatYamlScalar(String(t))).join(', ')}]`)
   }
   if (typeof follow_up_days === 'number') fmLines.push(`follow_up_days: ${follow_up_days}`)
-  fmLines.push(`workspace: ${ws}`)
+  fmLines.push(`workspace: ${formatYamlScalar(ws)}`)
   fmLines.push('confidence: high')
 
   const body = notes

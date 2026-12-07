@@ -24,7 +24,6 @@ vi.mock('../hooks/useWorkspaces', () => ({
 }))
 vi.mock('./CommandPalette', () => ({ CommandPalette: () => null }))
 vi.mock('./AlertBell', () => ({ AlertBell: () => null }))
-vi.mock('../lib/optional-pages', () => ({ HAS_CHAT_PAGE: true }))
 
 describe('Layout — no Content nav entry', () => {
   let container: HTMLElement
@@ -73,13 +72,15 @@ describe('Layout — no Content nav entry', () => {
 
   it('member content owner gets the plain mobile tabs', () => {
     mount(users[0][1])
-    expect(mobileTabLabels()).toEqual(['/chat', '/', '/knowledge'])
+    expect(mobileTabLabels()).toEqual(['/needs-you', '/chat', '/', '/knowledge'])
   })
 
-  it('admin keeps Jobs as the fourth mobile tab, content owner or not', () => {
+  // obj 902311: the Calm phone tabs are Needs you, Bots, Board, (Loops), Memory for
+  // everyone; an admin reaches Workflows from the avatar menu.
+  it('admin gets the same mobile tabs, content owner or not', () => {
     mount(users[1][1])
-    expect(mobileTabLabels()).toEqual(['/chat', '/', '/knowledge', '/jobs'])
+    expect(mobileTabLabels()).toEqual(['/needs-you', '/chat', '/', '/knowledge'])
     mount(users[2][1])
-    expect(mobileTabLabels()).toEqual(['/chat', '/', '/knowledge', '/jobs'])
+    expect(mobileTabLabels()).toEqual(['/needs-you', '/chat', '/', '/knowledge'])
   })
 })

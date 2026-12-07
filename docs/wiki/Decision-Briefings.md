@@ -86,9 +86,23 @@ so a question is never left pending. Choose / Deny stay available beside it.
 
 `POST /api/decisions/:id/decide {choice: 'A'|…|'deny', note?, reopen?}`.
 Only a person signed in to the web UI (cookie) who owns the card, or an admin,
-may decide. Agent keys, Bearer JWTs and session tokens get a 403, so a bot
-cannot answer its own decision. The choice is sent to the card as a follow-up
-under the person's own server-derived sender.
+may decide. Bearer JWTs and session tokens get a 401/403, so a bot cannot answer
+its own decision. The choice is sent to the card as a follow-up under the
+person's own server-derived sender.
+
+**Relayed by an assistant key (obj 902336).** One narrow exception, for a personal
+assistant the person trusts (a Grok Bot, the MCP connector's `answer_decision`): a
+NAMED agent key that holds the scope `board:decide` (never in a default set, never
+granted by a migration; ticked per key in Settings → Agent keys) may answer, through a
+separate branch (`services/decision-key-answer.ts`), only when the key's person could
+answer it in the browser, the decision is open and not stale, the choice is valid, and
+`note_for_audit` (1-500 chars) quotes what the person said. The legacy key and card
+session tokens are always refused, `reopen` is refused, `dry_run` checks without
+writing. It is recorded as `<username> via key <label>` (so it never reads as the
+person in the browser), with a card / loop timeline line "answered by an assistant
+key, `<label>`" plus the quote, and an `objective_audit` row as the key. The worker
+gets the choice under the key's `AGENT: … (relayed, not verified)` stamp. REST + MCP
+details: `docs/api/README.md#decisions`.
 
 | outcome | when | the person sees |
 |---|---|---|
@@ -122,6 +136,37 @@ A decision click never runs a deploy or a merge. Those are chat tools (`dev_depl
   chat and I run it.").
 - Not built: counting the Approve click itself as the live owner turn (it would widen `devOpsGate`).
 
+## Decisions on a loop (obj 902219)
+
+A decision can belong to a loop (`docs/design/LOOPS.md` §7). `decisions.objective_id`
+is nullable, `decisions.loop_id` is new, and `CHECK (objective_id IS NOT NULL OR
+loop_id IS NOT NULL)` keeps every row on a card, a loop or both. An older table is
+rebuilt once at boot (`rebuildDecisionsForLoops` in `db/schema/decisions.ts`): every
+row, id and Q&A message is kept, the indexes and the `decision_changes` triggers are
+re-created (the feed now also snapshots `loop_id`).
+
+- **Raise.** `POST /api/decisions` and the chat tool `raise_decision` take `loop_id`.
+  With no card it is a decision on the loop as a whole: the caller must see the loop
+  (a member of its workspace; a worker whose card is in the loop or whose card's bot
+  owns it; in chat, the owner bot or a helper). Otherwise the loop reads as not found.
+  A card that is in a loop gets `loop_id` filled in by the server. A loop-only raise
+  supersedes nothing. A closed or dropped loop takes none (409). Refused while
+  `loops_enabled` is off (`loops_disabled`).
+- **Timeline.** Each raise writes `decision_raised` on the loop, each answer
+  `decision_answered` (also for a card decision in a loop).
+- **Answer.** A loop-only decision is answered by the person who asked for the loop,
+  an admin of its workspace or an install admin. It records the choice and goes to the
+  loop's owner bot (outcome `delivered`, `delivered_to` = the bot): the bot's next
+  session on a card in that loop, or its next job run, gets it. Nothing is posted to
+  a chat. The loop wake that also carries it (§8.3) is the loop-wakes card's. A card
+  decision in a loop takes the card path unchanged.
+- **Stale.** A loop-only decision is withdrawn when its loop is closed, dropped or
+  gone (`staleReasonForDecision`). A card decision keeps the card rule.
+- **Readers.** The Needs You queue, count and history LEFT JOIN cards and loops; an
+  item carries `card` (null for a loop-only decision) and `loop`.
+- **Chat posts.** While loops are on, a card in a loop gets no needs-you chat post
+  (`bot-attention.ts`); its decision is on the loop and in the Needs You stack.
+
 ## Learning log
 
 - Queryable: `GET /api/decisions/log?workspace=&objective_id=&since=&limit=` returns
@@ -140,4 +185,5 @@ A decision click never runs a deploy or a merge. Those are chat tools (`dev_depl
 - `server/src/routes/decisions.test.ts`: raise, Q&A round trip, approve on a live, mid-turn and done card, Reopen and apply, log, KB file, feedback, and a planted secret (built at runtime) redacted in both tables, the KB file, `buildDecisionRequestBlock`, `buildHighAgencyBrief` and the answer prompt.
 - `server/src/services/decisions-bot.test.ts`: tool schema, needs-you signal, chat text, prompt.
 - `server/src/services/untrusted-boundaries.test.ts` (L): the card's text is framed.
+- `server/src/db/schema/decisions-loop-rebuild.test.ts`, `server/src/routes/decisions-loops.test.ts`, `server/src/services/agent-chat/raise-decision-loop.test.ts` (obj 902219): the rebuild, loop-only raise / queue / answer / stale, and the chat tool.
 - `client/src/components/decisions/DecisionBriefing.test.tsx`: light and dark rendering (tokens only), Q&A thread, outcome, Reopen and apply, the needs-you post.

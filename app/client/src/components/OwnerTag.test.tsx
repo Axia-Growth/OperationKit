@@ -42,6 +42,13 @@ describe('OwnerTag', () => {
     expect(tag.getAttribute('title')).toBe('Owner: operator — needs you (handed off by Operation Kit)')
   })
 
+  it('obj 902432: the #902416 shape (reviewer could not verify a bot\'s PR) stays the bot\'s and never reads "needs you"', () => {
+    const tag = render(base({ status: 'review', session_id: null, ai_review_verdict: 'blocked', blocked_reason: 'reviewer-unverifiable', pr_url: 'https://github.com/acme/repo/pull/1053', pr_number: 1053 }))
+    expect(tag.dataset.ownerKind).toBe('bot')
+    expect(tag.dataset.needsHuman).toBe('0')
+    expect(tag.getAttribute('title') ?? '').not.toMatch(/needs you/)
+  })
+
   it('a review card with an agent still running stays the bot\'s', () => {
     expect(render(base({ status: 'review', session_id: 'sess-2' })).dataset.ownerKind).toBe('bot')
   })

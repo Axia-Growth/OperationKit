@@ -209,7 +209,7 @@ export function CuratorPanel({
                     <p className="text-sm leading-snug text-fg-2">{p.reason}</p>
                   </div>
                 </div>
-                <div className="flex flex-wrap gap-1.5">{p.pages.filter(r => p.kind !== 'create').map(pageButton)}</div>
+                <div className="flex flex-wrap gap-1.5">{p.pages.filter(() => p.kind !== 'create').map(pageButton)}</div>
                 <ul className="flex flex-col gap-1 pl-1">
                   {p.evidence.slice(0, 5).map(e => (
                     <li key={`${e.type}-${e.id}`} className="text-xs leading-snug text-fg-3">

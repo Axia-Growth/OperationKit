@@ -28,6 +28,7 @@
  * beyond the message text the existing routes already accept.
  */
 import type { Database } from 'better-sqlite3'
+import { clip } from '@operationkit/shared'
 import {
   NO_COMMAND_CHANNEL_NOTE,
   parseSessionKey,
@@ -217,7 +218,7 @@ export function noteDeliveryStatus(db: Database, auditId: number, status: number
 
 // ── the short thread the panel shows ──
 
-const clip = (s: string) => (s.length > 1500 ? `${s.slice(0, 1500)}…` : s)
+const clipTurn = (s: string) => clip(s, 1500, { fitWithinMax: false })
 
 /** A card's transcript → the last lines a person said and the worker answered. Tool chatter is left out. */
 export function cardThreadItems(messages: SessionMessage[], limit = SESSION_THREAD_ITEMS): SessionThreadItem[] {
@@ -225,9 +226,9 @@ export function cardThreadItems(messages: SessionMessage[], limit = SESSION_THRE
   for (const m of messages) {
     const text = (m.text ?? '').trim()
     if (!text || m.streaming) continue
-    if (m.type === 'followup') out.push({ role: 'you', text: clip(text), at: m.timestamp ?? null })
-    else if (m.type === 'assistant') out.push({ role: 'session', text: clip(text), at: m.timestamp ?? null })
-    else if (m.type === 'error') out.push({ role: 'system', text: clip(text), at: m.timestamp ?? null })
+    if (m.type === 'followup') out.push({ role: 'you', text: clipTurn(text), at: m.timestamp ?? null })
+    else if (m.type === 'assistant') out.push({ role: 'session', text: clipTurn(text), at: m.timestamp ?? null })
+    else if (m.type === 'error') out.push({ role: 'system', text: clipTurn(text), at: m.timestamp ?? null })
   }
   return out.slice(-limit)
 }
@@ -238,9 +239,9 @@ export function chatThreadItems(rows: Array<{ role: string; content: string; cre
   for (const r of rows) {
     const text = String(r.content ?? '').trim()
     if (!text) continue
-    if (r.role === 'user') out.push({ role: 'you', text: clip(text), at: r.created_at })
-    else if (r.role === 'assistant') out.push({ role: 'session', text: clip(text), at: r.created_at })
-    else if (r.role === 'error') out.push({ role: 'system', text: clip(text), at: r.created_at })
+    if (r.role === 'user') out.push({ role: 'you', text: clipTurn(text), at: r.created_at })
+    else if (r.role === 'assistant') out.push({ role: 'session', text: clipTurn(text), at: r.created_at })
+    else if (r.role === 'error') out.push({ role: 'system', text: clipTurn(text), at: r.created_at })
   }
   return out.slice(-limit)
 }

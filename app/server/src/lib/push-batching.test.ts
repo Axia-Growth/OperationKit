@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   countGitPushes,
   countPushesInTranscript,
-  pushBatchWarning,
+  pushBatchNote,
   PUSH_BATCHING_RULES,
   PUSH_ONCE_FIX_LINE,
 } from './push-batching.js'
@@ -35,7 +35,7 @@ describe('countGitPushes', () => {
   })
 })
 
-describe('countPushesInTranscript + pushBatchWarning', () => {
+describe('countPushesInTranscript + pushBatchNote', () => {
   it('counts Bash tool_use pushes across a stream-json transcript', () => {
     const transcript = [
       JSON.stringify({ type: 'system', subtype: 'init' }),
@@ -49,16 +49,25 @@ describe('countPushesInTranscript + pushBatchWarning', () => {
     expect(countPushesInTranscript(transcript)).toBe(2)
   })
 
-  it('warns only when a session pushed more than once', () => {
-    expect(pushBatchWarning(0)).toBeNull()
-    expect(pushBatchWarning(1)).toBeNull()
-    expect(pushBatchWarning(3)).toContain('3 times')
+  it('notes only when a session pushed more than once', () => {
+    expect(pushBatchNote(0)).toBeNull()
+    expect(pushBatchNote(1)).toBeNull()
+    expect(pushBatchNote(3)).toContain('3 times')
+  })
+
+  it('is worded as a note for the worker, never an alarm for a person (obj 902431)', () => {
+    const text = pushBatchNote(2)!
+    expect(text).toMatch(/^Note for the worker/)
+    expect(text).toContain('no action needed from a person')
+    expect(text).toContain('push once at the end of the session')
+    expect(text).not.toMatch(/⚠️|error|needs you/i)
   })
 })
 
 describe('rule text', () => {
   it('keeps the final push (required checks must run on the merged head)', () => {
     const text = PUSH_BATCHING_RULES.join('\n')
+    expect(text).toContain('Commit locally as often as you need; push once, at the end of the session.')
     expect(text).toContain('Do NOT `git push` after each commit.')
     expect(text).toContain('Do not skip the final push')
     expect(PUSH_ONCE_FIX_LINE).toContain('push ONCE')

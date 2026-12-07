@@ -56,7 +56,7 @@ describe('FollowupLine', () => {
     [{ status: 'fired', fired_at: '2026-11-18T12:10:05Z', fire_reason: 'due' }, `Follow-up ran at ${hhmm('2026-11-18T12:10:05Z')}:`],
     [{ status: 'fired', fired_at: '2026-11-18T12:04:00Z', fire_reason: 'card_changed' }, '(the card changed)'],
     [{ status: 'cancelled', end_reason: 'person' }, 'Follow-up cancelled by you:'],
-    [{ status: 'cancelled', end_reason: 'bot' }, 'Follow-up cancelled by the bot:'],
+    [{ status: 'cancelled', end_reason: 'bot' }, 'Follow-up cancelled by the agent:'],
     [{ status: 'dropped', end_reason: 'the chat it was set in was cleared or deleted' }, 'Follow-up dropped (the chat it was set in was cleared or deleted):'],
     [{ status: 'failed', end_reason: 'no AI seat' }, 'Follow-up could not run (no AI seat):'],
   ] as [Partial<ChatFollowup>, string][])('a finished follow-up (%j) has no Cancel', async (over, text) => {

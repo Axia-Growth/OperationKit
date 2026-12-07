@@ -382,6 +382,9 @@ describe('Git Workflow — push once per session (obj 901348)', () => {
   it('emits the push-batching block in `pr` mode, before the push command', () => {
     const prompt = buildPrompt(makeObjective({ id: 901348001, create_pr: true, project: 'operationkit' }))
     expect(prompt).toContain('### Push once per session')
+    // obj 902431 — the worker brief states the rule up front.
+    expect(prompt).toContain('Commit locally as often as you need; push once, at the end of the session.')
+    expect(prompt).toContain('Push ONCE, at the end of this session')
     expect(prompt).toContain('Do NOT `git push` after each commit.')
     expect(prompt).toContain('Never push to "see what CI says"')
     expect(prompt).toContain('Do not skip the final push')
@@ -401,6 +404,7 @@ describe('Git Workflow — push once per session (obj 901348)', () => {
       .run(parentId)
     const prompt = buildPrompt(makeObjective({ id: 901348901, create_pr: false, parent_id: parentId, project: 'operationkit' }))
     expect(prompt).toContain('### Push once per session')
+    expect(prompt).toContain('Commit locally as often as you need; push once, at the end of the session.')
     expect(prompt).toContain('one push for the whole session')
   })
 

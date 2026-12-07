@@ -45,7 +45,7 @@ function freshDb(): Database.Database {
 // insert with an explicit age in days (updated_at = now - ageDays)
 function insert(db: Database.Database, row: Record<string, unknown>, ageDays = 0): number {
   const cols = Object.keys(row)
-  const placeholders = cols.map((c) => (c === 'updated_at' ? c : '?'))
+  const _placeholders = cols.map((c) => (c === 'updated_at' ? c : '?'))
   const stmt = db.prepare(
     `INSERT INTO objectives (${cols.join(',')}, updated_at)
        VALUES (${cols.map(() => '?').join(',')}, datetime('now', ?))`,

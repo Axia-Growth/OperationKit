@@ -4,6 +4,12 @@
  * many more cards sit in the needs-you stage". The board header's "need you"
  * count and the Needs You column must be the same set, and a card an agent is
  * still running on is not in it.
+ *
+ * obj 902312 (Calm redesign): the old Needs You column is now two lanes — an
+ * ORANGE "Needs you" (the person must decide or unblock: failed / blocked AI
+ * review, a blocker, a missing secret, a job that asked) and a VIOLET "Ready for
+ * review" (finished work waiting for the person). Each header count is its own
+ * lane's length.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushSync } from 'react-dom'
@@ -126,11 +132,12 @@ vi.mock('../components/ui', async (importOriginal) => ({
 
 import { PreviewBoard } from './PreviewBoard'
 
-function card(id: number, status: Objective['status'], session_id: string | null = null): Objective {
+function card(id: number, status: Objective['status'], session_id: string | null = null, extra: Partial<Objective> = {}): Objective {
   return {
     id, title: `card ${id}`, status, session_id, workspace: 'example', parent_id: null,
     routine_id: null, delegate_mode: 0, has_blockers: 0, assigned_usernames: [],
     updated_at: '2026-11-12 14:00:00', created_at: '2026-11-12 14:00:00',
+    ...extra,
   } as unknown as Objective
 }
 
@@ -160,7 +167,9 @@ describe('PreviewBoard — header need-you count vs Needs You column (obj 900669
     flushSync(() => root.render(<PreviewBoard workspaces={['example' as Workspace]} />))
     await flush()
     const lists = Array.from(container.querySelectorAll('[data-testid^="column-list-"]'))
-    expect(lists.map(l => l.getAttribute('data-testid'))).toContain('column-list-review')
+    expect(lists.map(l => l.getAttribute('data-testid'))).toEqual([
+      'column-list-planning', 'column-list-working', 'column-list-needs', 'column-list-ready', 'column-list-done',
+    ])
     expect(lists.length).toBe(container.querySelectorAll('section[data-status]').length)
     for (const l of lists) {
       expect(l.className).toMatch(/\boverflow-x-hidden\b/)
@@ -169,23 +178,43 @@ describe('PreviewBoard — header need-you count vs Needs You column (obj 900669
     }
   })
 
-  it('header count equals the cards in Needs You; agent-occupied review cards sit in Working', async () => {
+  it('the five Calm lanes, in order, with their names', async () => {
+    mockObjectives = [card(1, 'queue')]
+    flushSync(() => root.render(<PreviewBoard workspaces={['example' as Workspace]} />))
+    await flush()
+    const names = Array.from(container.querySelectorAll('section[data-status] h2')).map(h => h.textContent)
+    expect(names).toEqual(['Planning', 'Working', 'Needs you', 'Ready for review', 'Done'])
+  })
+
+  it('header counts equal their lanes; agent-occupied review cards sit in Working', async () => {
     // Live board shape on 2026-11-12: 12 cards had status=review, five of them
     // with a worker session running on them.
     mockObjectives = [
       ...[1, 2, 3, 4, 5].map(id => card(id, 'review', `cc-${id}-1794494556883`)),
-      ...[6, 7, 8, 9, 10, 11, 12].map(id => card(id, 'review')),
+      card(6, 'review', null, { ai_review_verdict: 'fail' }),
+      card(7, 'review', null, { has_blockers: 1 as unknown as boolean }),
+      card(8, 'review', null, { job_disposition: 'needs_review' }),
+      ...[9, 10, 11].map(id => card(id, 'review')),
+      card(12, 'review', null, { ai_review_verdict: 'pass' }),
       card(13, 'working', 'cc-13-1'),
       card(14, 'queue'),
+      card(15, 'ai_review'),
     ]
     flushSync(() => root.render(<PreviewBoard workspaces={['example' as Workspace]} />))
     await flush()
 
-    const needsYou = columnCards('review')
-    expect(needsYou.sort((a, b) => a - b)).toEqual([6, 7, 8, 9, 10, 11, 12])
+    const needsYou = columnCards('needs')
+    expect(needsYou.sort((a, b) => a - b)).toEqual([6, 7, 8])
     expect(headerCount()).toBe(String(needsYou.length))
-    expect(columnCount('review')).toBe(String(needsYou.length))
-    expect(columnCards('working').sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 13])
+    expect(columnCount('needs')).toBe(String(needsYou.length))
+
+    const ready = columnCards('ready')
+    expect(ready.sort((a, b) => a - b)).toEqual([9, 10, 11, 12])
+    expect(container.querySelector('[data-testid="board-ready-count"] .font-mono')?.textContent).toBe('4')
+    expect(columnCount('ready')).toBe('4')
+
+    expect(columnCards('working').sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 13, 15])
+    expect(columnCards('planning')).toEqual([14])
   })
 
   it('no header chip when nothing needs you', async () => {
@@ -193,6 +222,8 @@ describe('PreviewBoard — header need-you count vs Needs You column (obj 900669
     flushSync(() => root.render(<PreviewBoard workspaces={['example' as Workspace]} />))
     await flush()
     expect(container.querySelector('[data-testid="board-needs-you-count"]')).toBeNull()
-    expect(columnCards('review')).toEqual([])
+    expect(container.querySelector('[data-testid="board-ready-count"]')).toBeNull()
+    expect(columnCards('needs')).toEqual([])
+    expect(columnCards('ready')).toEqual([])
   })
 })

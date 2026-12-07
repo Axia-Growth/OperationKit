@@ -31,7 +31,7 @@ function obj(partial: Partial<Objective>): Objective {
 }
 
 const wsObjective = obj({ project: WS_KEY })
-const nonWsObjective = obj({ project: 'example-platform' }) // registered, but NOT example-project
+const _nonWsObjective = obj({ project: 'example-platform' }) // registered, but NOT example-project
 
 function writeGate(contents: string) {
   fs.writeFileSync(GATE_FILE, contents)

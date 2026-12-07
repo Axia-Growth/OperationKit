@@ -27,9 +27,11 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const posix = path.posix
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const DEFAULT_KB_SERVICE_MODULE = path.resolve(HERE, '../app/server/dist/services/kb-semantic/service.js')
 export const REDIRECT_FILE = 'archive/moved.md'
 const FRONT_MATTER_KEYS = ['title', 'type', 'date', 'workspace']
 const SKIP_DIRS = new Set(['node_modules'])
@@ -274,6 +276,16 @@ const REF_DEF_RE = /^( {0,3}\[[^\]\n]+\]:[ \t]*)(<[^>\n]*>|\S+)/
  * Work out everything a run would do, touching nothing.
  * opts: { workspace, rows: [{line, cells}], today?: 'YYYY-MM-DD', workspaceName? }
  */
+/**
+ * One path as a code-span cell of the redirect table. A `|` is escaped so it does
+ * not split the row, and a backslash is escaped FIRST so it cannot pair with that
+ * escape (CodeQL js/incomplete-sanitization, obj 902541). A path with no backslash
+ * (checkRelPath already refuses them) comes out exactly as before.
+ */
+export function redirectCell(s) {
+  return '`' + s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|') + '`'
+}
+
 export function buildPlan(opts) {
   const plan = {
     workspace: '', workspaceName: '', errors: [], warnings: [],
@@ -518,7 +530,7 @@ export function buildPlan(opts) {
   // ---- 5. redirect table
   const tableRows = [...plan.moves, ...plan.alreadyMoved]
   if (tableRows.length) {
-    const cellOf = (s) => '`' + s.replace(/\|/g, '\\|') + '`'
+    const cellOf = redirectCell
     const existing = files.has(REDIRECT_FILE) ? fs.readFileSync(path.join(root, REDIRECT_FILE), 'utf8') : null
     const fresh = tableRows.filter((r) => !existing || !existing.includes(`| ${cellOf(r.old)} | ${cellOf(r.new)} |`))
     if (fresh.length) {
@@ -563,9 +575,57 @@ export function applyPlan(plan) {
   }
 }
 
+/** Absolute paths touched by an applied plan (both old and new paths for moves). */
+export function changedPathsForPlan(plan) {
+  if (!plan.workspace) return []
+  const abs = (rel) => path.join(plan.workspace, ...rel.split('/'))
+  const seen = new Set()
+  const add = (rel) => { seen.add(abs(rel)) }
+  for (const r of plan.moves) {
+    add(r.old)
+    add(r.new)
+  }
+  for (const rel of plan.writes.keys()) add(rel)
+  if (plan.redirect) add(plan.redirect.file)
+  return [...seen]
+}
+
+/**
+ * Notify Operation Kit's unified KB write hook (`noteKbChanged`) for every
+ * moved, rewritten, or redirect path so semantic search and the link graph
+ * update immediately instead of waiting for the next reconcile pass (F28).
+ *
+ * Fails soft when the built server module is not present or DB is unavailable
+ * (e.g. dry-run fixtures or standalone host runs without a built dist/).
+ */
+export async function notifyKbChanged(paths, opts = {}) {
+  const list = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p.length > 0) : []
+  if (!list.length) return { notified: false, count: 0, reason: 'no changes' }
+  try {
+    if (typeof opts.noteKbChanged === 'function') {
+      await opts.noteKbChanged(...list)
+      return { notified: true, count: list.length }
+    }
+    const modPath = opts.serviceModule || DEFAULT_KB_SERVICE_MODULE
+    if (!fs.existsSync(modPath)) {
+      return { notified: false, count: list.length, reason: 'server build not present (run reconcile or Jobs -> Knowledge index)' }
+    }
+    const mod = await import(pathToFileURL(modPath).href)
+    if (typeof mod.noteKbChanged !== 'function') {
+      return { notified: false, count: list.length, reason: 'noteKbChanged export not found' }
+    }
+    mod.noteKbChanged(...list)
+    // Allow setImmediate graph reindex callbacks to run before CLI exit.
+    await new Promise((resolve) => setImmediate(resolve))
+    return { notified: true, count: list.length }
+  } catch (err) {
+    return { notified: false, count: list.length, reason: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 // ---------------------------------------------------------------- report
 
-export function summarize(plan, applied) {
+export function summarize(plan, applied, reindex = null) {
   return {
     mode: applied ? 'apply' : 'dry-run',
     workspace: plan.workspace,
@@ -580,12 +640,13 @@ export function summarize(plan, applied) {
     redirect_rows: plan.redirect ? plan.redirect.rows : 0,
     plain_mentions: plan.mentions,
     changes: plan.moves.length + plan.writes.size + (plan.redirect ? 1 : 0),
+    ...(reindex ? { reindex } : {}),
   }
 }
 
-export function formatReport(plan, applied) {
+export function formatReport(plan, applied, reindex = null) {
   const out = []
-  const s = summarize(plan, applied)
+  const s = summarize(plan, applied, reindex)
   out.push(plan.errors.length ? 'vault-migrate: REFUSED, nothing written'
     : applied ? 'vault-migrate: APPLIED' : 'vault-migrate: DRY RUN, nothing written (add --apply to write)')
   if (plan.workspace) out.push(`workspace: ${plan.workspace} (${plan.workspaceName})`)
@@ -602,6 +663,11 @@ export function formatReport(plan, applied) {
   out.push('', `Front matter added: ${plan.frontMatter.length} file(s)`)
   for (const f of plan.frontMatter) out.push(`  ${f.file}: + ${f.added.join(', ')}`)
   out.push('', `Redirect table: ${plan.redirect ? `${REDIRECT_FILE} (+${plan.redirect.rows} row(s))` : 'no new rows'}`)
+  if (reindex) {
+    out.push('', reindex.notified
+      ? `Re-index hook: notified noteKbChanged for ${reindex.count} path(s)`
+      : `Re-index hook: skipped (${reindex.reason || 'unavailable'})`)
+  }
   if (plan.mentions.length) {
     out.push('', `Old paths still written as plain text (not links, not changed): ${plan.mentions.length}`)
     for (const m of plan.mentions) out.push(`  ${m.file}: ${m.path}`)
@@ -613,23 +679,25 @@ export function formatReport(plan, applied) {
 
 // ---------------------------------------------------------------- CLI
 
-const USAGE = `Usage: node scripts/vault-migrate.mjs --workspace <folder> --map <mapping.csv> [--apply] [--json]
+const USAGE = `Usage: node scripts/vault-migrate.mjs --workspace <folder> --map <mapping.csv> [--apply] [--json] [--no-reindex]
 
   --workspace <folder>   the ONE workspace folder to work in (nothing outside it is written)
   --map <file.csv>       rows of old_path,new_path,type (paths relative to the workspace folder)
   --apply                write the changes (without it: dry run, nothing is written)
   --json                 print the report as JSON
+  --no-reindex           skip calling noteKbChanged after --apply
   --workspace-name <n>   value for the "workspace" front matter key (default: the folder name)
   --date <YYYY-MM-DD>    date written into the redirect table (default: today, UTC)
 `
 
-export function main(argv, io = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) }) {
-  const args = { apply: false, json: false }
+export async function main(argv, io = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) }, opts = {}) {
+  const args = { apply: false, json: false, noReindex: false }
   const valued = { '--workspace': 'workspace', '--map': 'map', '--workspace-name': 'workspaceName', '--date': 'today' }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--apply') args.apply = true
     else if (a === '--json') args.json = true
+    else if (a === '--no-reindex') args.noReindex = true
     else if (a === '--help' || a === '-h') { io.out(USAGE); return 0 }
     else if (valued[a] && argv[i + 1] !== undefined) args[valued[a]] = argv[++i]
     else { io.err(`Unknown or incomplete option: ${a}\n\n${USAGE}`); return 2 }
@@ -640,11 +708,17 @@ export function main(argv, io = { out: (s) => process.stdout.write(s), err: (s) 
   try { csv = fs.readFileSync(args.map, 'utf8') } catch (e) { io.err(`Cannot read mapping file ${args.map}: ${e.code || e.message}\n`); return 2 }
   const plan = buildPlan({ workspace: args.workspace, rows: parseCsv(csv), today: args.today, workspaceName: args.workspaceName })
   const willApply = args.apply && !plan.errors.length
-  if (willApply) applyPlan(plan)
-  io.out(args.json ? JSON.stringify(summarize(plan, willApply), null, 2) + '\n' : formatReport(plan, willApply))
+  let reindex = null
+  if (willApply) {
+    applyPlan(plan)
+    if (!args.noReindex) {
+      reindex = await notifyKbChanged(changedPathsForPlan(plan), opts)
+    }
+  }
+  io.out(args.json ? JSON.stringify(summarize(plan, willApply, reindex), null, 2) + '\n' : formatReport(plan, willApply, reindex))
   return plan.errors.length ? 1 : 0
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  process.exitCode = main(process.argv.slice(2))
+  process.exitCode = await main(process.argv.slice(2))
 }

@@ -1,7 +1,7 @@
 import { Router, type Response, type NextFunction } from 'express'
 import bcrypt from 'bcrypt'
 import { getDb } from '../db/index.js'
-import { requireAuth, requireAdmin, type AuthRequest } from '../middleware/auth.js'
+import { isBrowserAdmin, requireAuth, requireAdmin, type AuthRequest } from '../middleware/auth.js'
 import { sendInvite, sendTempPassword } from '../services/mailer/account-emails.js'
 import type { SendResult } from '../services/mailer/types.js'
 import { rateLimit } from '../services/file-access.js'
@@ -19,7 +19,6 @@ import {
   looksLikeCfToken,
   saveCfAccessToken,
 } from '../services/cf-access-token.js'
-import { authenticatedViaCookie } from '../lib/message-provenance.js'
 import type {
   CfAccessSyncState,
   CreateUserRequest,
@@ -28,6 +27,7 @@ import type {
   UserRole,
   WorkspaceMembership,
 } from '@operationkit/shared'
+import { asyncHandler } from '../lib/async-handler.js'
 
 const router = Router()
 router.use(requireAuth, requireAdmin)
@@ -66,7 +66,24 @@ function emailOutcome(r: SendResult | null): { sent: boolean; error?: string; no
   return { sent: false, error: r.error, ...(r.code === 'not_configured' ? { not_configured: true } : {}) }
 }
 
-const EMAIL = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/
+/** Characters `[^\s@,]` excludes, checked one at a time. */
+const NOT_EMAIL_CHAR = /[\s@,]/
+
+/**
+ * Linear-time equivalent of `/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(s)`. The regex
+ * form backtracks polynomially on a domain of many dots (CodeQL
+ * js/polynomial-redos): one `@`, a non-empty local part, and a domain with a dot
+ * that has at least one character on each side, none of them whitespace or `,`.
+ */
+export function looksLikeEmail(s: string): boolean {
+  const at = s.indexOf('@')
+  if (at <= 0) return false
+  const local = s.slice(0, at)
+  const domain = s.slice(at + 1)
+  if (NOT_EMAIL_CHAR.test(local) || NOT_EMAIL_CHAR.test(domain)) return false
+  const dot = domain.indexOf('.', 1)
+  return dot > 0 && dot < domain.length - 1
+}
 
 /**
  * The Cloudflare Access badge for one user (obj 900023). A user with no
@@ -91,7 +108,7 @@ function cfAccessForUser(
  */
 function parseEmail(raw: unknown, selfId: number | null): { email: string | null } | { error: string; status: number } {
   if (raw === null || raw === '') return { email: null }
-  if (typeof raw !== 'string' || !EMAIL.test(raw.trim())) return { error: 'email must look like name@example.com', status: 400 }
+  if (typeof raw !== 'string' || !looksLikeEmail(raw.trim())) return { error: 'email must look like name@example.com', status: 400 }
   const email = raw.trim().toLowerCase()
   const holder = getDb().prepare('SELECT id FROM users WHERE lower(trim(email)) = ? AND id != ?').get(email, selfId ?? -1)
   if (holder) return { error: 'Another user already has that email', status: 409 }
@@ -180,7 +197,7 @@ async function cfSyncState(): Promise<CfAccessSyncState> {
 
 /** Saving or removing the token rewrites who may open the site: web-UI admins only. */
 function requireCookieAdmin(req: AuthRequest, res: Response): boolean {
-  if (authenticatedViaCookie(req)) return true
+  if (isBrowserAdmin(req)) return true
   res.status(403).json({ error: 'Only an admin signed in to the web app can change the Cloudflare sync token.' })
   return false
 }
@@ -197,7 +214,7 @@ router.get('/cloudflare-sync', async (_req: AuthRequest, res) => {
 // PUT /api/admin/users/cloudflare-sync  body: { token }
 // Stores the token encrypted (secrets store, server-only) and uses it from the
 // next sync on — no restart. The response carries the state, not the token.
-router.put('/cloudflare-sync', adminWriteLimited, async (req: AuthRequest, res) => {
+router.put('/cloudflare-sync', adminWriteLimited, asyncHandler(async (req: AuthRequest, res) => {
   if (!requireCookieAdmin(req, res)) return
   const token = (req.body as { token?: unknown } | undefined)?.token
   if (!looksLikeCfToken(token)) {
@@ -212,23 +229,23 @@ router.put('/cloudflare-sync', adminWriteLimited, async (req: AuthRequest, res) 
   clearCfAccessStatusCache()
   console.log(`[cf-access-sync] sync token saved in Settings by user ${req.user?.id ?? '?'}`)
   res.json(await cfSyncState())
-})
+}))
 
 // DELETE /api/admin/users/cloudflare-sync — forget the stored token. An
 // OK_CF_ACCESS_API_TOKEN env fallback, if the installer set one, applies again.
-router.delete('/cloudflare-sync', async (req: AuthRequest, res) => {
+router.delete('/cloudflare-sync', asyncHandler(async (req: AuthRequest, res) => {
   if (!requireCookieAdmin(req, res)) return
   clearCfAccessToken(req.user?.id ?? null)
   clearCfAccessStatusCache()
   console.log(`[cf-access-sync] sync token removed in Settings by user ${req.user?.id ?? '?'}`)
   res.json(await cfSyncState())
-})
+}))
 
 // POST /api/admin/users  body: { username, password, role?, email? }
 // Admin-only (router.use(requireAuth, requireAdmin)) and per-admin limited by
 // adminWriteLimited (services/file-access rateLimit), which CodeQL cannot see:
 // codeql[js/missing-rate-limiting] -- admin-auth route, per-admin rateLimit() middleware above
-router.post('/', adminWriteLimited, async (req: AuthRequest, res) => {
+router.post('/', adminWriteLimited, asyncHandler(async (req: AuthRequest, res) => {
   const { username, password, role = 'member', email: rawEmail } = req.body as CreateUserRequest
   const sendEmail = (req.body as { send_email?: unknown }).send_email === true
 
@@ -276,11 +293,11 @@ router.post('/', adminWriteLimited, async (req: AuthRequest, res) => {
   await syncUserAccessEmail(null, parsed.email)
 
   res.status(201).json({ ...user, invite_email: emailOutcome(sendEmail ? invite ?? { ok: false, provider: null, code: 'invalid', error: 'This user has no email address' } : null) })
-})
+}))
 
 // POST /api/admin/users/:id/reset-password  body: { password }
 // codeql[js/missing-rate-limiting] -- admin-auth route, per-admin rateLimit() middleware above
-router.post('/:id/reset-password', adminWriteLimited, async (req: AuthRequest, res) => {
+router.post('/:id/reset-password', adminWriteLimited, asyncHandler(async (req: AuthRequest, res) => {
   const idParam = req.params.id
   const userId = parseInt(typeof idParam === 'string' ? idParam : '', 10)
   if (Number.isNaN(userId)) {
@@ -313,11 +330,11 @@ router.post('/:id/reset-password', adminWriteLimited, async (req: AuthRequest, r
     if (mail.ok) db.prepare('UPDATE users SET must_change_password = 1 WHERE id = ?').run(userId)
   }
   res.json({ ok: true, temp_password_email: emailOutcome(mail) })
-})
+}))
 
 // DELETE /api/admin/users/:id — kill switch; cascades to user_workspaces.
 // Refuses to delete the caller's own account.
-router.delete('/:id', async (req: AuthRequest, res) => {
+router.delete('/:id', asyncHandler(async (req: AuthRequest, res) => {
   const idParam = req.params.id
   const userId = parseInt(typeof idParam === 'string' ? idParam : '', 10)
   if (Number.isNaN(userId)) {
@@ -339,10 +356,10 @@ router.delete('/:id', async (req: AuthRequest, res) => {
   // actually gone rather than still able to reach the app's sign-in page.
   await syncUserAccessEmail(before?.email ?? null, null)
   res.json({ ok: true })
-})
+}))
 
 // PATCH /api/admin/users/:id  body: { role?, email? }  (email null/'' clears it)
-router.patch('/:id', async (req: AuthRequest, res) => {
+router.patch('/:id', asyncHandler(async (req: AuthRequest, res) => {
   const idParam = req.params.id
   const userId = parseInt(typeof idParam === 'string' ? idParam : '', 10)
   if (Number.isNaN(userId)) {
@@ -385,6 +402,6 @@ router.patch('/:id', async (req: AuthRequest, res) => {
     .prepare('SELECT id, username, role, email, created_at FROM users WHERE id = ?')
     .get(userId) as User
   res.json(user)
-})
+}))
 
 export default router

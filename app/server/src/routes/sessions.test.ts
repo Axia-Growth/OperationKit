@@ -26,7 +26,7 @@ process.env.AGENT_CHAT_BUILTINS = '0'
 const { initDb, getDb } = await import('../db/index.js')
 const { default: router, setSessionsDeps } = await import('./sessions.js')
 const { registerExternalSession, heartbeatExternalSession } = await import('../services/sessions-introspection.js')
-const { canReadObjective } = await import('./objectives-helpers.js')
+const { canReadObjective } = await import('../services/objectives-helpers.js')
 
 const A = 'ws-alpha'
 const B = 'ws-bravo'

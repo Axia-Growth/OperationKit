@@ -15,7 +15,8 @@ import type {
   McpServerCreateRequest,
   McpServerSummary,
 } from '@operationkit/shared'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { Alert, Badge, Button, CopyButton, Field, Input, Modal, cn } from '../ui'
 import { errorHint, errorTitle, nameFromUrl } from './mcpServerCopy'
 import { McpToolList } from './McpToolList'
@@ -27,11 +28,6 @@ const SOURCE_TABS: { key: Source; label: string }[] = [
   { key: 'catalog', label: 'From the catalog' },
 ]
 
-
-function errText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return (err.body as { error?: string } | null)?.error || err.message || fallback
-  return err instanceof Error ? err.message : fallback
-}
 
 function hostOf(u: string): string {
   try { return new URL(u).host } catch { return u }

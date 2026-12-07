@@ -299,11 +299,21 @@ describe('criterion 2 — another bot\'s card, an unowned card and another works
     ['GET', '/supervisor'],
     ['GET', `/objectives/${0}/output`],
     ['GET', `/objectives/${0}/siblings`],
-    ['POST', '/full-access/cards/0/take-over'],
   ])('%s %s → 403 (board reads, other bot, other workspace, other routes)', async (method, p) => {
     const r = await call(method, p.replace('/0/', `/${owned.running}/`), { body: method === 'GET' ? undefined : {} })
     expect(r.status).toBe(403)
     expect(r.json.error).toBe(SANDBOX_PEER_REFUSAL)
+  })
+
+  // obj 902416: Full access take-over now reaches the HANDLER (not the gate)
+  // for any live card session, its OWN card included — the handler is what
+  // refuses it here, because this wake's bot holds no Full access anywhere.
+  it('POST /full-access/cards/:id/take-over reaches the handler, which refuses with no Full access granted', async () => {
+    for (const target of [owned.running, otherBot, unowned, foreign]) {
+      const r = await call('POST', `/full-access/cards/${target}/take-over`)
+      expect(r.status, String(target)).toBe(403)
+      expect(r.json.error).not.toBe(SANDBOX_PEER_REFUSAL)
+    }
   })
 
   it('a wake still cannot write another card\'s memory, progress or disposition (PR 847 own-card list unchanged)', async () => {
@@ -439,7 +449,7 @@ describe('criterion 4 — regression: orient > list own cards > file one > start
 })
 
 describe('the wake brief and the scope agree', () => {
-  it('every /api/internal call in the brief is on the own-card list or the wake list, except Full access', () => {
+  it('every /api/internal call in the brief is on the own-card list or the wake list', () => {
     const brief = buildHighAgencyBrief(
       { slug: 'opsbot', name: 'Ops Bot', description: '', system_prompt: 'x', knowledge_folders: [] },
       { level: 3, workspace: WS, allow_cards: true, allow_workflows: true },
@@ -462,7 +472,9 @@ describe('the wake brief and the scope agree', () => {
       const [method, sub] = k.split(' ')
       return !matchCardSessionRoute(method, sub) && !matchWakeRoute(method, sub)
     })
-    // Full access stays out of a jail (PR 847 / PR 807); it is a separate switch.
-    expect(unreachable.sort()).toEqual(['GET /full-access', 'POST /full-access/cards/1/take-over'])
+    // Full access is now reachable from a jail too (obj 902416): the GET check is
+    // on the own-card list, and the take-over POST reaches its handler, which
+    // re-derives and re-checks the caller from the token itself.
+    expect(unreachable).toEqual([])
   })
 })

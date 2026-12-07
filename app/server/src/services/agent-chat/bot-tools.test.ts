@@ -17,7 +17,7 @@ process.env.AGENT_CHAT_BUILTINS = '0'
 
 const { initDb, getDb } = await import('../../db/index.js')
 const { toolSpecsFor, runChatTool, effectiveTools, agentHasTool, ToolUseError } = await import('./tools.js')
-const { ALL_TOOLS_GRANT, KNOWN_TOOL_NAMES } = await import('./tool-names.js')
+const { ALL_TOOLS_GRANT } = await import('./tool-names.js')
 const { setBotConfig, clearBotConfig, getBotConfig, BotConfigError } = await import('./bot-config.js')
 const { findAgent, runTurn } = await import('./engine.js')
 const { chooseProviderId, createProvider, resolveModel, DEFAULT_MODELS } = await import('./providers.js')

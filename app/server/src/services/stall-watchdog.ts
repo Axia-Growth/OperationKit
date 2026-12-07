@@ -49,6 +49,8 @@ import fs from 'fs'
 import path from 'path'
 import type Database from 'better-sqlite3'
 import type { Objective } from '@operationkit/shared'
+import { openTranscriptSync } from './jail-path-guard.js'
+import { readFlag, readSetting } from '../lib/settings.js'
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
@@ -65,16 +67,7 @@ export interface StallConfig {
   maxAutoRestarts: number
 }
 
-function readSetting(db: Database.Database, key: string): string | undefined {
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value
-  } catch {
-    return undefined
-  }
-}
-
-function positiveNumber(raw: string | undefined, fallback: number, allowZero = false): number {
+function positiveNumber(raw: string | null | undefined, fallback: number, allowZero = false): number {
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback
   const n = Number(raw)
   if (!Number.isFinite(n)) return fallback
@@ -88,7 +81,7 @@ export function resolveStallConfig(db: Database.Database, env: NodeJS.ProcessEnv
   const inflight = positiveNumber(readSetting(db, 'stall_watchdog_inflight_minutes'), DEFAULT_INFLIGHT_MINUTES)
   const maxRestarts = Math.floor(positiveNumber(readSetting(db, 'stall_watchdog_max_restarts'), DEFAULT_MAX_AUTO_RESTARTS, true))
   return {
-    enabled: readSetting(db, 'stall_watchdog_enabled') !== '0',
+    enabled: readFlag(db, 'stall_watchdog_enabled', true),
     thresholdMs: minutes * 60_000,
     inflightThresholdMs: Math.max(inflight, minutes) * 60_000,
     // Hard ceiling: the brief is "restart once". A setting can turn restarts off
@@ -100,7 +93,7 @@ export function resolveStallConfig(db: Database.Database, env: NodeJS.ProcessEnv
 // ── Transcript probe ─────────────────────────────────────────────────────────
 
 /** Lines the SERVER writes into a transcript — not evidence the CLI did anything. */
-const SERVER_LINE_TYPES = new Set(['prompt', 'followup', 'warning', 'error', 'chain_reset', 'system_note'])
+const SERVER_LINE_TYPES = new Set(['prompt', 'followup', 'warning', 'error', 'chain_reset', 'system_note', 'note'])
 /** Server lines that open a new spawn segment. */
 const SEGMENT_MARKERS = new Set(['prompt', 'followup'])
 
@@ -170,7 +163,7 @@ export function probeTranscript(jsonlPath: string | null): TranscriptProbe {
   try { st = fs.statSync(jsonlPath) } catch { return EMPTY_PROBE }
   let lines: string[] = []
   try {
-    const fd = fs.openSync(jsonlPath, 'r')
+    const fd = openTranscriptSync(jsonlPath, 'r')
     try {
       const start = Math.max(0, st.size - PROBE_TAIL_BYTES)
       const buf = Buffer.alloc(st.size - start)
@@ -398,7 +391,7 @@ export async function runStallWatchdogTick(deps: StallDeps): Promise<StallTickRe
   let parkedOnPerson = new Set<number>()
   try {
     parkedOnPerson = new Set(
-      (db.prepare("SELECT DISTINCT objective_id FROM decisions WHERE state = 'open'").pluck().all() as number[]).map(Number),
+      (db.prepare("SELECT DISTINCT objective_id FROM decisions WHERE state = 'open' AND objective_id IS NOT NULL").pluck().all() as number[]).map(Number),
     )
   } catch { /* no decisions table */ }
 

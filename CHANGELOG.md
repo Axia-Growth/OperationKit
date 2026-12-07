@@ -8,6 +8,59 @@ Notable operator-facing changes. Newest first.
 
 ## Unreleased
 
+### Calm UI redesign, Needs you home, and Feed page (PRs #1026, #1031–#1040, #1042, #1046–#1047, #1052, #1059)
+
+No database migration required. Major UI refresh across desktop, tablet, foldable, and phone viewports:
+
+- **Needs you home & inline decision pop-up:** surfaces real human decisions with inline answer buttons; tooling hiccups and routine bot retries stay in **Feed** as bots handling rather than interrupting the owner (#1038, #1059).
+- **Collapsible left sidebar & paged Feed:** consolidates navigation into one collapsible left rail and replaces the legacy Loops list with a cursor-paged **Feed** view (#1034, #1042).
+- **Updated surfaces:** light and dark design tokens with single-accent white-label branding and Operation Kit icons (#1026, #1031, #1046); **Board** card drawer showing loop membership (#1036); **Memory** knowledge graph with role view and notes list (#1039); bot chat drag-and-drop file uploads (#1037); and full-screen drill-in detail on phone, Duo, and tablet (#1040, #1047, #1052).
+
+### Native iOS wrapper, standalone PWA, and voice dictation (PRs #988, #1020, #1032, #1045)
+
+No database change.
+
+- **Mobile PWA & Home Screen standalone mode:** mobile parity with desktop and fixes keeping Home Screen launches standalone instead of bouncing into Safari (#988, #1032).
+- **Voice & dictation:** bi-directional voice and dictation support (#1020).
+- **Native iPhone app:** adds `mobile/ios/` Capacitor wrapper with unsigned cloud build and TestFlight CI workflows (#1045).
+
+### Bot-owned Loops rebuild & Connector v2 tools (PRs #1007, #1009–#1019, #1022, #1028–#1029, #1033, #1041, #1043)
+
+Automatic SQLite schema additions on startup. Replaces the removed legacy loops system (#1022) with bot-owned loops:
+
+- **Loop lifecycle & sweeps:** loops data model, event-log integration, attached decisions, per-bot Loops tab, org Feed, loop review view (goal vs. done), High Agency loop step, dry-run loop import, and external registered bot loop ownership (#1007, #1009–#1019, #1035, #1043).
+- **Connector tools:** shared connector supports full loop and memory tools, `update_objective` `create_pr`, cursor-paged Feed tool (#1041), High Agency inspection/update (#1028), and an **opt-in, off-by-default** scope for listing and answering pending decisions (#1029, #1033).
+
+### Event-log memory & knowledge-base hardening (PRs #991, #993–#1006, #1023–#1024, #1030, #1044)
+
+Automatic SQLite schema additions on startup (event log + FTS5 tables).
+
+- **Permanent append-only event log:** records card events, decisions, approvals, PR/CI/deploy outcomes, and ingested call recordings (Granola, Supercut, phone calls) with secret/token/email redaction at write time, retention/privacy rules, derived vault views with source citations, a workspace-isolated read-only bot memory search tool, Memory Health dashboard, and recall-quality evals (#993–#1006).
+- **Rule rationale:** memory rules now carry `why`, `revisit`, and `last-confirmed` metadata surfaced in prompts, with owner-typed rules outranking bot-written rules (#1001, #1030, #1044).
+- **KB search & capture hygiene:** one shared `isIndexableKbFile()` rule across keyword, fallback grep, and semantic search prevents trashed pages (`.kb-wiki/trash/`, `.trash/`) and credential-named files from being returned (#1023); capture-gap detection counts decisions saved through `PUT /api/docs/file` on any KB root name (#1024); stale `vault_path` rows fall back to the real workspace folder (#991).
+
+### Card wakes, bot approvals, and review/CI guardrails (PRs #984, #998, #1021, #1025, #1027, #1048–#1051, #1053–#1055, #1058)
+
+No database change.
+
+- **Reliable card wakes & PR chores:** wakes are no longer dropped silently; retried wakes keep one trigger line and receive what the first attempt ran; wakes can inspect their own pending asks and Full access; bots handle routine PR chores (update branch, wait for checks) instead of asking humans (#998, #1021, #1027, #1053).
+- **Tighter merge-grant & ownership scope:** sandbox tools, Work tab, and agent-key merge grants share one ownership rule — a bot's merge grant covers only its own cards, never another bot's or an unowned PR (#1048–#1050).
+- **Fail-closed review & CI checks:** `ci-green-gate` fails closed when `gh` has no login (#1025); skip-reviewer guard checks real git evidence (#1051); missing `ARTIFACT.md` or unrunnable verification methods return `blocked` (#984); unverifiable reviews retry once and hand back to the owner bot (#1055); repeated `git push` reminders emit informational `note` telemetry (#1054); Gemini 4 Neon sandboxes read the Google seat sign-in cleanly (#1058).
+
+### Credential broker, isolated card browser, and security hardening (PRs #958–#959, #963–#964, #970–#973, #976, #981, #989, #992, #1008)
+
+**Needs `install/update.sh`** for the isolated card-browser sidecar (`#976`).
+
+- **Host-side credential broker:** GitHub and Google Workspace credentials stay out of agent `process.env`, brokered per request on the host (#959, #973).
+- **Isolated card browser container:** splits the card browser into its own secret-free container (public issue #154) (#976).
+- **Fail-closed auth & webhooks:** GitHub webhook intake fails closed when `GITHUB_WEBHOOK_SECRET` is unset (#1008); `PUT /api/objectives/:id` enforces destination workspace membership (#971); case-insensitive `agentKeyGuard` (#970); fail-closed merge/deploy floor (#972); single-quoted session env exports preventing shell mangling (#963); and CodeQL SSRF, command-injection, and regex fixes (#958, #964, #981, #989, #992).
+
+### Full Auto mode, Gemini 4 Neon, reviewer model switch, and intake workflows (PRs #949–#950, #954–#956, #960, #962, #965–#969, #974–#975, #977–#980, #990)
+
+- **Full Auto mode:** opt-in per-bot, per-workspace switch in **Settings → Full Auto** (ships off; hard stops always ask) (#965).
+- **Models & seats:** Gemini 4 Neon card model support via Google AI Ultra subscription sign-in (#968); AI reviewer records its model and adds an off-by-default prefer-different-model switch (#969); plain-language model-picking and seat-priority help on **Settings → Models** (#990); always-visible usage indicator in app chrome (#977).
+- **Intake, KB flags & imports:** outcome-first and production-issue intake flows (human merge, no auto-deploy) (#954, #955); knowledge-gap flag tool & Cleanup queue (#950); saved Ask answer verification against cited pages (#962); XLSX `date1904` date handling and PDF unreadable-page warnings (#960, #967); demoted skills / re-scoped agent marketplace (#949); session introspection sidebar & owner session control (#978, #979); digital-twin e2e plan (#980); curator YAML-date & restore WAL cleanup (#956); Workspaces crash fix on stackless projects (#974).
+
 ### Client installs: the app no longer holds the Docker socket (obj 901741, public issue #97)
 
 **Needs `install/update.sh`** (new service, new settings; it re-runs `install.sh`). No database

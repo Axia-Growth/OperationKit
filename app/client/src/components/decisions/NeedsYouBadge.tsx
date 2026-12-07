@@ -1,41 +1,16 @@
-import { useCallback, useEffect, useState, type MouseEvent } from 'react'
+import { type MouseEvent } from 'react'
 import { Layers } from 'lucide-react'
-import { api } from '../../lib/api'
 import { cn } from '../ui'
-import { NEEDS_YOU_CHANGED_EVENT } from './DecisionQA'
+import { NEEDS_YOU_POLL_MS, useNeedsYouCount } from './needsYouStore'
 import { NEEDS_YOU_ROUTE } from '../../lib/routes'
 
 /* Top-nav "Needs you" badge (obj 901084): how many decisions are waiting on
-   the person, across every bot and card, linking to the stack. Polls the count
-   (cheap: GET /api/decisions/queue/count), refreshes when the tab regains focus
-   and whenever a decision is answered anywhere in this tab. */
+   the person, across every bot and card, linking to the stack. The number
+   comes from the ONE Needs you store (needsYouStore.ts, obj 902546): it drops
+   the moment a decision is answered in this tab, re-reads on the server's
+   `decisions_changed` ping, on focus, and on a 30 s poll as the fallback. */
 
-export const NEEDS_YOU_POLL_MS = 30_000
-
-export function useNeedsYouCount(pollMs = NEEDS_YOU_POLL_MS): { count: number | null; refresh: () => Promise<void> } {
-  const [count, setCount] = useState<number | null>(null)
-  const refresh = useCallback(async () => {
-    try {
-      const r = await api.get<{ count: number }>('/decisions/queue/count')
-      setCount(typeof r.count === 'number' ? r.count : 0)
-    } catch {
-      /* keep the last number; the next tick retries */
-    }
-  }, [])
-  useEffect(() => {
-    void refresh()
-    const t = setInterval(() => void refresh(), pollMs)
-    const onFocus = () => void refresh()
-    window.addEventListener('focus', onFocus)
-    window.addEventListener(NEEDS_YOU_CHANGED_EVENT, onFocus)
-    return () => {
-      clearInterval(t)
-      window.removeEventListener('focus', onFocus)
-      window.removeEventListener(NEEDS_YOU_CHANGED_EVENT, onFocus)
-    }
-  }, [refresh, pollMs])
-  return { count, refresh }
-}
+export { NEEDS_YOU_POLL_MS, useNeedsYouCount }
 
 /** "9+" past nine so the pill never widens the bar. */
 export function badgeText(n: number): string {

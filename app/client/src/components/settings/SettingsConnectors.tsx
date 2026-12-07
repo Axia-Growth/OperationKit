@@ -22,7 +22,8 @@ import type {
   IntegrationBuildSummary,
   McpServerSummary,
 } from '@operationkit/shared'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { useAuth } from '../../context/AuthContext'
 import { useAgents } from '../../hooks/useAgents'
 import { useWorkspaces } from '../../hooks/useWorkspaces'
@@ -34,11 +35,6 @@ import { NewIntegrationPanel } from '../connectors/NewIntegrationPanel'
 import { BuiltIntegrationsSection } from '../connectors/BuiltIntegrationsSection'
 import { ProductionIntakeSection } from '../connectors/ProductionIntakeSection'
 import { connectedConnectors, newIntegrationStep, type NewIntegrationStep } from '../connectors/integrationsView'
-
-function errText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return (err.body as { error?: string } | null)?.error || err.message || fallback
-  return err instanceof Error ? err.message : fallback
-}
 
 /** Copy for the ?google=… outcome the sign-in round-trip lands with. */
 export function signInReturnCopy(params: URLSearchParams): { ok: boolean; text: string } | null {

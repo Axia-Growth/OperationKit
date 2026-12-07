@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useEffect, useCallback, type React
 import type { User } from '@operationkit/shared'
 import { api, ApiError } from '../lib/api'
 import { clearKbCache, setKbCacheScope } from '../lib/kbCache'
+import { isStandaloneApp, refreshHomeScreenSession, signOutHomeScreenApp, startHomeScreenSessionKeeper } from '../lib/homeScreenApp'
 
 /**
  * Cloudflare Access let this person in, but no Operation Kit user has their
@@ -69,7 +70,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return me
       }
     }
+    /**
+     * A Home Screen app (obj 902333) whose app session ran out reopens it from
+     * its device pass on this origin before anything else: the Cloudflare and
+     * password routes would work, but a Cloudflare trip leaves the app on iPhone.
+     */
+    async function reopenHomeScreenSession(): Promise<User> {
+      if (!isStandaloneApp() || (await refreshHomeScreenSession()).result !== 'ok') throw new Error('no pass')
+      return api.get<User>('/auth/me')
+    }
     api.get<User>('/auth/me')
+      .catch(() => reopenHomeScreenSession())
       .then(me => (me?.must_change_password ? upgradeForcedChangeSession(me) : me))
       .catch(() => signInViaCloudflare())
       .then(data => setUser(data))
@@ -83,9 +94,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(user)
   }, [])
 
+  // obj 902333: a signed-in Home Screen app keeps its Access session fresh on this origin.
+  useEffect(() => (user ? startHomeScreenSessionKeeper() : undefined), [user?.id])
+
   const logout = useCallback(async () => {
     // Signing out forgets every cached Context page on this browser.
     clearKbCache()
+    if (isStandaloneApp()) {
+      // A Home Screen app never goes to the Cloudflare logout page (another
+      // origin, so iPhone would leave the app): it drops its pass and sessions
+      // here and reloads at the same-origin start page.
+      try { await api.post('/auth/logout') } catch { /* signout below clears it too */ }
+      await signOutHomeScreenApp()
+      return
+    }
     const res = await api.post<{ ok: boolean; access_logout_url?: string }>('/auth/logout')
     // Behind Cloudflare Access, also end the Access session — otherwise the next
     // page load would sign straight back in.

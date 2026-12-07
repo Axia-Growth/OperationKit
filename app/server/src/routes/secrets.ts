@@ -20,7 +20,7 @@
  *   - workspace_user → global admin OR (user.id === uid AND member of ws).
  */
 import { Router, type Response } from 'express'
-import { requireAuth, type AuthRequest } from '../middleware/auth.js'
+import { isBrowserAdmin, requireAuth, type AuthRequest } from '../middleware/auth.js'
 import { recentConnectorDenials } from '../services/connector-guard.js'
 import { getDb } from '../db/index.js'
 import { kekStatus } from '../services/secrets-kek.js'
@@ -542,7 +542,7 @@ for (const method of ['put', 'delete'] as const) {
     if (!requireAdminUi(req, res)) return
     // The browser's httpOnly session cookie only — not an API key, an agent key
     // or a Bearer JWT from POST /api/auth/token.
-    if (req.authVia !== 'session' || !req.cookies?.token || req.headers.authorization) {
+    if (!isBrowserAdmin(req) || req.headers.authorization) {
       res.status(403).json({ error: 'Bot access is changed from the signed-in web app, not with an API key' })
       return
     }

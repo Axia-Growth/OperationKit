@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
-import { BOT_NEEDS_YOU_KIND, NEEDS_YOU_LABELS, NO_BRIEFING_TEXT, isNeedsYouReason, type NeedsYouReason } from '@operationkit/shared'
+import { BOT_NEEDS_YOU_KIND, NEEDS_YOU_LABELS, isNeedsYouReason, type NeedsYouReason } from '@operationkit/shared'
 import { CheckCircle2 } from 'lucide-react'
 import { api, ApiError } from '../../lib/api'
-import { ChatDecision } from '../decisions/ChatDecision'
+import { DecisionPointer } from './ChatPointers'
 import { Button, cn } from '../ui'
 import { AgentAvatar } from './ChatItems'
 import { ago, usd } from './BotLiveStatus'
@@ -84,6 +84,17 @@ function ResolvedNeedsYou({ m, agent, text }: { m: ChatMessage; agent: ChatAgent
 export function NeedsYouMessage({ m, agent }: { m: ChatMessage; agent: ChatAgentInfo }) {
   const resolved = resolvedOf(m)
   if (resolved) return <ResolvedNeedsYou m={m} agent={agent} text={resolved.text} />
+  // obj 902315 (Operator, comment 1): a decision is not answered in chat. It lives on its
+  // loop in Needs you and opens there as a pop-up; the thread keeps one line pointing to it.
+  if (m.meta?.reason === 'decision') {
+    const title = typeof m.meta.title === 'string' && m.meta.title.trim() ? m.meta.title.trim() : ''
+    return (
+      <DecisionPointer
+        id={typeof m.meta.decision_id === 'number' ? m.meta.decision_id : null}
+        fallbackSubject={typeof m.meta.question === 'string' ? m.meta.question : title ? `about “${title}”` : undefined}
+      />
+    )
+  }
   return <LiveNeedsYouMessage m={m} agent={agent} />
 }
 
@@ -166,9 +177,7 @@ function LiveNeedsYouMessage({ m, agent }: { m: ChatMessage; agent: ChatAgentInf
           <Link to={`/o/${id}`} className="inline-block text-sm text-accent hover:underline">
             <span className="font-mono">#{id}</span> {meta.title}
           </Link>
-          {reason === 'decision' && typeof meta.decision_id === 'number' ? (
-            <ChatDecision id={meta.decision_id} botName={agent.name} />
-          ) : done ? (
+          {done ? (
             <p role="status" className="text-sm font-medium text-success">{done}</p>
           ) : unsent ? (
             <div role="status" data-testid="needs-you-card-done" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-fg-0">
@@ -215,9 +224,6 @@ function LiveNeedsYouMessage({ m, agent }: { m: ChatMessage; agent: ChatAgentInf
                   <Button type="submit" size="sm" variant="primary" loading={busy}>Raise ceiling</Button>
                   <Button type="button" size="sm" variant="ghost" onClick={() => setMode(null)}>Cancel</Button>
                 </form>
-              )}
-              {mode === null && reason === 'decision' && (
-                <p role="note" data-testid="needs-you-no-briefing" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-fg-0">{NO_BRIEFING_TEXT}</p>
               )}
               {mode === null && (
                 <div className={cn('flex flex-wrap gap-2')}>

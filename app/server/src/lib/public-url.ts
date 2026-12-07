@@ -23,6 +23,7 @@
 import type Database from 'better-sqlite3'
 import { resolveCorsOrigins } from './install-defaults.js'
 import { getDb } from '../db/index.js'
+import { readSettingTrimmed } from './settings.js'
 
 export const PUBLIC_URL_SETTING = 'install_public_url'
 
@@ -55,21 +56,12 @@ export function toPublicBase(raw: string | undefined | null, opts: { allowLocal?
   }
 }
 
-function readSetting(key: string, db?: Database.Database): string | undefined {
-  try {
-    const row = (db ?? getDb()).prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value?.trim() || undefined
-  } catch {
-    return undefined
-  }
-}
-
 export function resolvePublicBaseUrl(env: NodeJS.ProcessEnv = process.env, db?: Database.Database): string {
   for (const raw of [env.CC_PUBLIC_URL, env.APP_BASE_URL, env.APP_URL, env.PUBLIC_URL, env.OK_DOMAIN]) {
     const base = toPublicBase(raw)
     if (base) return base
   }
-  const fromSetting = toPublicBase(readSetting(PUBLIC_URL_SETTING, db), { skipPlaceholder: true })
+  const fromSetting = toPublicBase(readSettingTrimmed(db ?? getDb, PUBLIC_URL_SETTING), { skipPlaceholder: true })
   if (fromSetting) return fromSetting
   let cors: string[] = []
   try { cors = resolveCorsOrigins(env, db) } catch { /* unset */ }

@@ -6,7 +6,7 @@
  * root:root. The jail runs as uid 1000 and cannot enter it, so the wrapper's
  * `cd /workspace` failed and the session died in ~5s having logged nothing.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'

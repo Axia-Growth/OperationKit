@@ -20,6 +20,7 @@
  * mutation, and the shape `workspace-merge.ts --inventory <slug>` prints.
  */
 import type Database from 'better-sqlite3'
+import { tableExists } from '../lib/sqlite-util.js'
 import { listWorkspaceColumns } from './workspace-merge.js'
 
 export interface LeftoverInventory {
@@ -37,10 +38,6 @@ export interface LeftoverInventory {
   pathRefs: Array<{ workspace: string; field: string; value: string }>
   /** Total rows that still name the slug anywhere this inventory looks. */
   total: number
-}
-
-function tableExists(db: Database.Database, name: string): boolean {
-  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?").get(name)
 }
 
 function columnsOf(db: Database.Database, table: string): string[] {

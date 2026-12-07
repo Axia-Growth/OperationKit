@@ -21,12 +21,11 @@
 import { Router, type Request, type Response } from 'express'
 import express from 'express'
 import { getDb } from '../db/index.js'
-import { requireAuth, type AuthRequest } from '../middleware/auth.js'
+import { isBrowserAdmin, requireAuth, type AuthRequest } from '../middleware/auth.js'
 import { getUserWorkspaces } from '../middleware/workspace.js'
-import { authenticatedViaCookie } from '../lib/message-provenance.js'
 import { workspaceExists } from '../services/workspaces.js'
 import { broadcast } from '../ws/index.js'
-import { defaultAgentForWorkspace } from './objectives-helpers.js'
+import { defaultAgentForWorkspace } from '../services/objectives-helpers.js'
 import {
   INTAKE_TOKEN_PREFIX,
   createIntakeSource,
@@ -54,11 +53,6 @@ function tokenFrom(req: Request): string | null {
   if (typeof auth === 'string' && auth.startsWith(`Bearer ${INTAKE_TOKEN_PREFIX}`)) return auth.slice(7).trim()
   const q = req.query.token
   return typeof q === 'string' && q.trim() ? q.trim() : null
-}
-
-/** The signed-in admin, in the browser (never an API key, a card token or a bearer JWT). */
-function isAdminBrowser(req: AuthRequest): boolean {
-  return req.user?.role === 'admin' && req.authVia === 'session' && !req.agentKey && !req.sessionFile && authenticatedViaCookie(req)
 }
 
 /** Workspaces the caller may read signals in; null = all (admin). */
@@ -235,7 +229,7 @@ router.get('/signals/:id', requireAuth, (req: AuthRequest, res: Response) => {
 
 // GET /api/production-intake/sources?workspace=
 router.get('/sources', requireAuth, (req: AuthRequest, res: Response) => {
-  if (req.user?.role !== 'admin' || req.agentKey || req.sessionFile) {
+  if (req.user?.role !== 'admin' || req.agentKey || req.sessionFile || req.cardBrowser) {
     res.status(403).json({ error: 'Admins only.' })
     return
   }
@@ -245,7 +239,7 @@ router.get('/sources', requireAuth, (req: AuthRequest, res: Response) => {
 
 // POST /api/production-intake/sources { workspace, name, project?, auto_start? }
 router.post('/sources', requireAuth, (req: AuthRequest, res: Response) => {
-  if (!isAdminBrowser(req)) {
+  if (!isBrowserAdmin(req)) {
     res.status(403).json({ error: 'Only an admin signed in to the app in the browser can create an intake webhook.', code: 'admin_browser_only' })
     return
   }
@@ -282,7 +276,7 @@ router.post('/sources', requireAuth, (req: AuthRequest, res: Response) => {
 
 // DELETE /api/production-intake/sources/:id
 router.delete('/sources/:id', requireAuth, (req: AuthRequest, res: Response) => {
-  if (!isAdminBrowser(req)) {
+  if (!isBrowserAdmin(req)) {
     res.status(403).json({ error: 'Only an admin signed in to the app in the browser can revoke an intake webhook.', code: 'admin_browser_only' })
     return
   }

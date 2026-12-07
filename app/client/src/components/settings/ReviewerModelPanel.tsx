@@ -9,18 +9,13 @@
  * same model grading its own work.
  */
 import { useEffect, useState } from 'react'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { Alert, SettingsSection, Skeleton } from '../ui'
 import { Switch } from '../ui/Switch'
 
 interface ReviewerSettingsView {
   prefer_different_model: boolean
-}
-
-function errText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return (err.body as { error?: string } | null)?.error || err.message || fallback
-  if (err instanceof Error) return err.message || fallback
-  return fallback
 }
 
 export function ReviewerModelPanel() {

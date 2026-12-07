@@ -42,7 +42,6 @@ router.use(requireAuth, requireAdmin)
 const db = () => getDb()
 
 const CHANGELOG_STATUSES = ['draft', 'published', 'skipped'] as const
-type ChangelogStatusLiteral = (typeof CHANGELOG_STATUSES)[number]
 
 const CATEGORIES = ['feature', 'fix', 'improvement', 'infra'] as const
 

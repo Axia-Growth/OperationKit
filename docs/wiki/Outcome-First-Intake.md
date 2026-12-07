@@ -50,6 +50,19 @@ screenshots in the pull request", "link the card in every PR".
   approval, or `POST /api/agent-chat/outcome-rules` from a signed-in browser. A bot only
   *suggests* a rule (`standing_rules` on `propose_outcome`).
 - `applies_to`: `pr` (default: only cards that open a pull request) or `all`.
+- **Every new rule says why (obj 902361).** `why` (one sentence) is required for a NEW rule on
+  both app paths: `POST /outcome-rules` answers `400 {code: 'why_required'}` without it, and a
+  suggested rule ticked to save on the panel (or in `propose_outcome`) is a gap until it has one.
+  `revisit` (a date `YYYY-MM-DD` or a condition) is optional. Saving sets `last_confirmed` to now.
+  Rules saved before keep NULL in all three: they still load and apply, and show "No reason
+  recorded".
+- **The why is shown where the rule is used.** Prompt lines read
+  `- <text> — why: <why> (revisit: <revisit>)`; a rule with no why reads `- <text> (no reason
+  recorded)`; a revisit date that has come is flagged ("date passed, still applies until a person
+  changes it"). The worker block adds: "If a rule's reason clearly does not apply to this card,
+  follow the rule anyway and say so in your summary, or raise a decision; never silently skip it."
+  The reviewer still grades such a rule, and notes it in its findings. A frozen `rule-<id>`
+  criterion carries `(Why: …)` when the rule has one.
 - On approval each rule that applies is frozen into the card's acceptance criteria as
   `rule-<id>`, so the reviewer grades it by id. A bot cannot forge a `rule-*` criterion: such
   ids are renumbered.
@@ -81,7 +94,7 @@ All under `/api/agent-chat`, behind sign-in.
 | `POST /outcome-proposals/:id/approve` `{proposal?, file_anyway?}` | that person, signed-in browser only; never an API key or a bot |
 | `POST /outcome-proposals/:id/discard` | that person, signed-in browser only |
 | `GET /outcome-rules?workspace=` | members of the workspace, admins |
-| `POST /outcome-rules` `{workspace, text, applies_to}` | members, signed-in browser only |
+| `POST /outcome-rules` `{workspace, text, applies_to, why, revisit?}` | members, signed-in browser only; `why` required for a new rule |
 | `DELETE /outcome-rules/:id` | an admin or the rule's author, signed-in browser only |
 
 Tables (`db/schema/outcome-intake.ts`, additive): `outcome_proposals`

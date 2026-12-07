@@ -122,10 +122,13 @@ export function renderMarkdown(text: string): string {
   html = html.replace(/(<br\/>)+(<hr)/g, '$2')
   // A fenced block is its own block (my-2): drop the blank-line <br/>s around
   // it, which otherwise left a tall empty gap under every code block (obj 900750).
+  // eslint-disable-next-line no-control-regex -- intentional: \x00 marks code-block placeholders
   html = html.replace(/(<br\/>)+(\x00CODEBLOCK)/g, '$2')
+  // eslint-disable-next-line no-control-regex -- intentional: \x00 marks code-block placeholders
   html = html.replace(/(\x00CODEBLOCK\d+\x00)(<br\/>)+/g, '$1')
 
   // Restore code blocks
+  // eslint-disable-next-line no-control-regex -- intentional: \x00 marks code-block placeholders
   html = html.replace(/\x00CODEBLOCK(\d+)\x00/g, (_m, idx) => codeBlocks[parseInt(idx)])
 
   return html

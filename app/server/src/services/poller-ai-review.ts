@@ -18,6 +18,7 @@ import {
   computeObjectiveSpend,
   resolveWorkdir,
   startSession,
+  spawnReviewerSession,
 } from './session-manager.js'
 import { sendTelegram, insertAlert } from './notifier.js'
 import { runCompletionGate, applyGateHandback } from './ci-green-gate.js'
@@ -34,6 +35,7 @@ import { holdForOpenPr } from './pr-merge-hold.js'
 import { kickStandingMerge } from './standing-merge.js'
 import { TRANSCRIPT_DIR } from '../config.js'
 import { deriveWorktreeBranchName } from './branch-scope.js'
+import { appendTranscriptSync, readReviewShotSync } from './jail-path-guard.js'
 import { isGateRejectionMemoryEnabled, getObjectiveTreeSha } from './governance.js'
 import { parsePrNumberFromUrl } from './pr-url.js'
 import {
@@ -72,6 +74,31 @@ import { delegatorParentOf } from './poller-delegator.js'
 import { noteStartReason } from './session-start-reasons.js'
 import { resolveHarnessRepo } from '../lib/install-defaults.js'
 import { captureReviewHeadSha } from './review-head.js'
+import { objectiveArtifactPath } from './prompt-builder-blocks.js'
+import {
+  cardNeedsArtifact, findUnverifiableReasons, reconcileUnverifiablePass, unverifiableFindingsNote,
+  hasTestsOnlyReason, applyCiTestEvidence, ciEvidenceFindingsNote,
+  type UnverifiableReason, type CiTestEvidence,
+} from './reviewer-unverifiable.js'
+import { readCiTestEvidence } from './reviewer-ci-evidence.js'
+import type { ExecFn as CiExecFn } from './ci-green-gate-decide.js'
+import {
+  decideUnverifiableNext, isUnverifiableRetrySession, noteUnverifiableHandoff, retryUnverifiableReview,
+  type RetryResult,
+} from './reviewer-unverifiable-retry.js'
+import { decidePassOverFail, type PassOverFailDecision } from './verdict-stickiness.js'
+
+/**
+ * obj 902428: the `gh` runner for the CI-as-test-evidence read. A test that
+ * drives the real poller never shells out to the real `gh` (same convention as
+ * review-head.ts); it mocks `readCiTestEvidence` instead.
+ */
+async function reviewCiEvidenceExec(): Promise<CiExecFn> {
+  if (process.env.VITEST && process.env.CC_REVIEW_CI_EVIDENCE_IN_TESTS !== '1') {
+    return async () => { throw new Error('gh is not called from tests') }
+  }
+  return (await import('./ci-green-gate-github.js')).defaultExec
+}
 
 /** A single parsed test-agent criterion result (PR-gated harness loop). */
 interface CriterionResult {
@@ -177,21 +204,33 @@ export function extractReviewerOutput(sessionId: string): {
 // NEVER throw or block the verdict/persistence path — if Supabase is unconfigured
 // (getStorageConfig throws) or any upload fails, we log and return whatever
 // succeeded (possibly []).
+//
+// obj 902465: the paths come from the reviewer's own transcript, so they are
+// untrusted. Each one must be a PNG/JPEG (by magic bytes) directly inside
+// `cc-review-shots/<objectiveId>/` — `/tmp/…` for a tmux reviewer, its own
+// `~/…` for a jailed one — checked on the opened file (readReviewShotSync).
+// Anything else is skipped, never read, never uploaded.
 export async function uploadReviewScreenshots(
   objectiveId: number,
   iteration: number,
   localPaths: string[],
+  reviewerSessionId?: string | null,
 ): Promise<string[]> {
   if (!localPaths.length) return []
   const urls: string[] = []
   try {
     for (const localPath of localPaths) {
       try {
-        if (!localPath || !fs.existsSync(localPath) || !fs.statSync(localPath).isFile()) continue
-        const bytes = fs.readFileSync(localPath)
-        const base = path.basename(localPath)
-        const ext = path.extname(base).toLowerCase()
-        const contentType = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png'
+        let shot: ReturnType<typeof readReviewShotSync>
+        try {
+          shot = readReviewShotSync(localPath, { objectiveId, reviewerSessionId })
+        } catch (err) {
+          console.warn(`[state-poller] screenshot skipped for obj ${objectiveId}: ${err instanceof Error ? err.message : err}`)
+          continue
+        }
+        const bytes = shot.bytes
+        const base = path.basename(shot.hostPath)
+        const contentType = shot.contentType
         const objectPath = `ai-review-screenshots/${objectiveId}/${iteration}/${base}`
         const { putUrl, publicUrl } = await signUpload(objectPath)
         const res = await fetch(putUrl, {
@@ -317,7 +356,7 @@ export function escalateCapOut(
   if (obj.session_id) {
     try {
       const jsonlPath = path.join(TRANSCRIPT_DIR, `${obj.session_id}.jsonl`)
-      fs.appendFileSync(
+      appendTranscriptSync(
         jsonlPath,
         JSON.stringify({
           type: 'warning',
@@ -417,8 +456,9 @@ export function currentTreeShaForObjective(obj: Objective): string | null {
   return getObjectiveTreeSha({
     objectiveId: obj.id,
     branchName: branch,
+    // resolveWorkdir is the TRUSTED project checkout (not the worktree); the
+    // worktree defaults to /tmp/cc-worktree-<id> and is read via session-git.
     projectDir: workdir,
-    worktreePath: workdir, // resolveWorkdir returns the per-objective worktree for isolated sessions
   })
 }
 
@@ -717,13 +757,56 @@ export async function pollAIReviewSessions(): Promise<void> {
     // If the reviewer said "pass" but marked a criterion [FAIL], treat the review as
     // a fail. Everything below uses that corrected verdict, and the findings start
     // with a note explaining the change.
-    const { verdict, contradictedBy } = reconcilePassVerdict(reviewerVerdict, parsedCriteria)
-    const findings = contradictedBy.length > 0
+    const { verdict: reconciledVerdict, contradictedBy } = reconcilePassVerdict(reviewerVerdict, parsedCriteria)
+    // obj 901973: a pass the reviewer could not back up — the card needs an
+    // ARTIFACT.md and there is none, the reviewer could not read it or wrote it
+    // itself, or the browser / test runner could not run — is recorded as
+    // `blocked` and parked in review, so it is checked again once that is fixed.
+    let unverifiable: UnverifiableReason[] = []
+    if (reconciledVerdict === 'pass') {
+      try {
+        unverifiable = findUnverifiableReasons({
+          messages: getSessionOutput(obj.ai_review_session_id),
+          findings: reviewerFindings,
+          needsArtifact: cardNeedsArtifact(obj as unknown as Parameters<typeof cardNeedsArtifact>[0]),
+          artifactExists: (() => { try { return fs.existsSync(objectiveArtifactPath(obj.id)) } catch { return false } })(),
+        })
+      } catch (err) {
+        console.warn(`[state-poller] unverifiable-pass check failed for obj ${obj.id}:`, (err as Error).message)
+      }
+    }
+    // obj 902428: tests that could not run in the reviewer sandbox are covered
+    // when the PR's required CI is green at the exact commit the review graded.
+    // Only a tests-only gap is ever waived; a red / pending / skipped-required
+    // check, a moved head or an unreadable GitHub keeps the #901973 block.
+    let ciAccepted: CiTestEvidence | null = null
+    let ciWaived: UnverifiableReason[] = []
+    if (hasTestsOnlyReason(unverifiable) && obj.pr_url) {
+      const evidence = await readCiTestEvidence(obj, await reviewCiEvidenceExec())
+      const applied = applyCiTestEvidence(unverifiable, evidence)
+      if (applied.ciAccepted) {
+        ciWaived = unverifiable.filter(r => r.testsOnly)
+        ciAccepted = applied.ciAccepted
+        unverifiable = applied.reasons
+        console.log(`[state-poller] Reviewer ${obj.ai_review_session_id} could not run tests; ${evidence.summary} — accepted as test evidence for objective ${obj.id}`)
+      } else {
+        console.warn(`[state-poller] Reviewer ${obj.ai_review_session_id}: ${evidence.summary} (objective ${obj.id})`)
+      }
+    }
+    const { verdict, blockedBy: unverifiableBy } = reconcileUnverifiablePass(reconciledVerdict, unverifiable)
+    let findings = contradictedBy.length > 0
       ? `> Verdict recorded as FAIL because the reviewer wrote \`pass\` but marked ${contradictedBy.map(id => `\`${id}\``).join(', ')} [FAIL] below.\n\n${reviewerFindings ?? ''}`
       : reviewerFindings
     if (contradictedBy.length > 0) {
       // The ids come from the reviewer's own text, so quote them before logging.
       console.warn(`[state-poller] Reviewer ${obj.ai_review_session_id} said pass but marked ${JSON.stringify(contradictedBy)} [FAIL] — objective ${obj.id} recorded as fail`)
+    }
+    if (ciAccepted && unverifiableBy.length === 0 && verdict === 'pass') {
+      findings = `${ciEvidenceFindingsNote(ciAccepted, ciWaived)}\n\n${findings ?? ''}`
+    }
+    if (unverifiableBy.length > 0) {
+      findings = `${unverifiableFindingsNote(unverifiableBy)}\n\n${reviewerFindings ?? ''}`
+      console.warn(`[state-poller] Reviewer ${obj.ai_review_session_id} said pass but could not check the work (${unverifiableBy.map(r => r.kind).join(', ')}) — objective ${obj.id} recorded as blocked`)
     }
     // Screenshots scraped from the rubric evidence + findings/transcript (deduped).
     const recScreenshotPaths = [
@@ -766,6 +849,7 @@ export async function pollAIReviewSessions(): Promise<void> {
       obj.id,
       iterationForRow,
       screenshotPathsList,
+      obj.ai_review_session_id,
     )
     if (publicScreenshotUrls.length > 0) {
       screenshotPathsToStore = JSON.stringify(publicScreenshotUrls)
@@ -774,13 +858,29 @@ export async function pollAIReviewSessions(): Promise<void> {
     // Human may have clicked Done during screenshot upload / transcript parse.
     if (skipMachineStatusWrite(db, obj.id)) continue
 
+    // obj 901975 — a `fail` is sticky: a pass that did not re-check what the
+    // earlier review failed (e.g. a reconcile sweep re-reviewing part of the
+    // work, #719987) cannot overwrite it. Read the latest EARLIER review row.
+    let partialPass: PassOverFailDecision = { hold: false, unchecked: [], reason: '' }
+    if (verdict === 'pass') {
+      try {
+        const prior = db.prepare(
+          'SELECT verdict, criteria_results, iteration FROM objective_reviews WHERE objective_id = ? AND iteration < ? ORDER BY iteration DESC LIMIT 1'
+        ).get(obj.id, iterationForRow) as { verdict: string | null; criteria_results: string | null; iteration: number } | undefined
+        partialPass = decidePassOverFail(prior ?? null, criteriaResultsToStore)
+      } catch (err) {
+        console.error(`[state-poller] prior review read failed for obj ${obj.id} (pass-over-fail check skipped):`, err)
+      }
+    }
+    const rowFindings = partialPass.hold ? `> ${partialPass.reason}\n\n${findings ?? ''}` : findings
+
     // Persist per-iteration review row. The reviewer was incremented to
     // `ai_review_iteration` when it was spawned, so that's the iteration this
     // verdict belongs to. Use INSERT OR REPLACE so crash-recovery is idempotent
     // (the unique index on (objective_id, iteration) backs this).
     // obj 900959: a reviewer runner failure writes NO review row (it used to
     // write `blocked`): nothing was reviewed in that round.
-    const persistedVerdict: 'pass' | 'fail' | 'blocked' = verdict ?? 'blocked'
+    const persistedVerdict: 'pass' | 'fail' | 'blocked' = partialPass.hold ? 'fail' : (verdict ?? 'blocked')
     if (!reviewerRunnerFailed) try {
       db.prepare(
         `INSERT OR REPLACE INTO objective_reviews
@@ -796,7 +896,7 @@ export async function pollAIReviewSessions(): Promise<void> {
         criteriaResultsToStore,
         screenshotPathsToStore,
         featureBrief || '',
-        findings || ''
+        rowFindings || ''
       )
     } catch (err) {
       console.error(`[state-poller] Failed to persist objective_reviews row for obj ${obj.id} iter ${iterationForRow}:`, err)
@@ -865,7 +965,9 @@ export async function pollAIReviewSessions(): Promise<void> {
       if (await ciGateBlocks(nextStatus)) continue
       runMachineStatusUpdate(
         db,
-        "UPDATE objectives SET status = ?, ai_review_verdict = 'blocked', ai_review_findings = ?, updated_at = datetime('now') WHERE id = ?",
+        // obj 902430: a fresh verdict, so an older blocked_reason (e.g. a past
+        // reviewer-unverifiable handoff to the owner bot) must not linger on it.
+        "UPDATE objectives SET status = ?, ai_review_verdict = 'blocked', ai_review_findings = ?, blocked_reason = NULL, updated_at = datetime('now') WHERE id = ?",
         nextStatus,
         findings || 'Reviewer ended without emitting a verdict block.',
         obj.id,
@@ -876,7 +978,56 @@ export async function pollAIReviewSessions(): Promise<void> {
       continue
     }
 
-    if (verdict === 'pass') {
+    // obj 902430: the first unverifiable result of a streak starts one automatic
+    // re-review; the re-review's own result is never retried (it is handed to
+    // the owner bot below), so this cannot loop.
+    let unverifiableRetry: RetryResult | null = null
+    if (!partialPass.hold && verdict === 'blocked' && unverifiableBy.length > 0
+      && decideUnverifiableNext({ isRetryResult: isUnverifiableRetrySession(db, obj.id, obj.ai_review_session_id) }).action === 'retry') {
+      unverifiableRetry = await retryUnverifiableReview(db, obj, unverifiableBy, {
+        spawnReviewer: spawnReviewerSession,
+        stopSession: async (sid) => { await stopSession(sid) },
+        captureHead: (o, sid) => { void captureReviewHeadSha(db, o, sid) },
+      })
+    }
+
+    if (partialPass.hold) {
+      // obj 901975 — partial pass over a fail. Keep the fail, park the card in
+      // review for a person (no worker bounce: nothing new was found wrong, the
+      // review just did not cover it), and make it loud.
+      runMachineStatusUpdate(
+        db,
+        "UPDATE objectives SET status = 'review', ai_review_verdict = 'fail', ai_review_findings = ?, updated_at = datetime('now') WHERE id = ?",
+        rowFindings,
+        obj.id,
+      )
+      console.warn(`[state-poller] Reviewer PASS on objective ${obj.id} did not re-check ${JSON.stringify(partialPass.unchecked)} from the earlier FAIL — fail kept, parked in review`)
+      try {
+        db.prepare(
+          "INSERT INTO activity_log (project, workspace, objective_id, session_id, event_type, title, detail, metadata) VALUES (?, ?, ?, ?, 'decision', ?, ?, ?)"
+        ).run(
+          obj.project || 'unknown',
+          obj.workspace,
+          obj.id,
+          obj.ai_review_session_id,
+          `Card #${obj.id}: partial pass did not overwrite the earlier FAIL`,
+          partialPass.reason,
+          JSON.stringify({ kind: 'partial_pass_over_fail', unchecked: partialPass.unchecked }),
+        )
+      } catch (err) {
+        console.error(`[state-poller] Failed to log partial-pass hold for obj ${obj.id}:`, err)
+      }
+      try {
+        insertAlert({
+          severity: 'high',
+          title: `Card #${obj.id}: a partial pass tried to overwrite a failed review`,
+          message: partialPass.reason,
+          source: 'state-poller',
+          dedup_key: `partial-pass-over-fail:${obj.id}:${obj.ai_review_session_id}`,
+        })
+      } catch { /* alert delivery is best-effort */ }
+      postHarnessStatus(obj, 'failure', 'Earlier review failed; this pass did not re-check it (fail kept).')
+    } else if (verdict === 'pass') {
       // obj 901455: a pass is tied to the commit the reviewer read. The spawn
       // site records it; if that GitHub read failed, record the head now so the
       // grant merge can still tell whether the PR moved after this review.
@@ -904,8 +1055,22 @@ export async function pollAIReviewSessions(): Promise<void> {
       // without asking me each time" on. A no-op without such a grant; never
       // reads auto_merge_enabled. All guards are mergeUnderGrant's.
       if (passed.status === 'review') kickStandingMerge(passed.id)
+    } else if (unverifiableRetry?.ok) {
+      // obj 902430: the reviewer could not check the work. That is its tooling,
+      // not the work, so the card got ONE automatic re-review (same card, even
+      // when the PR head did not move) before anything is handed on.
+      console.warn(`[state-poller] Reviewer ${obj.ai_review_session_id} could not check objective ${obj.id} — one automatic re-review started`)
     } else if (verdict === 'blocked') {
-      let nextStatus: ObjectiveStatus = (obj.type === 'task' && delegatorParent == null) ? 'done' : 'review'
+      // obj 901973: a pass downgraded for missing artifact / tooling never closes
+      // the card — it waits in review to be checked again.
+      // obj 902430: ...and it waits for its OWNER BOT (independent review), never
+      // a person: the retry above is spent or could not start.
+      if (unverifiableBy.length > 0) {
+        const failedRetry = unverifiableRetry && !unverifiableRetry.ok ? unverifiableRetry.detail : undefined
+        const { note } = noteUnverifiableHandoff(db, obj, unverifiableBy, failedRetry ? 'retry_failed' : 'retry_spent', failedRetry)
+        findings = `${note}\n\n${findings ?? ''}`
+      }
+      let nextStatus: ObjectiveStatus = (obj.type === 'task' && delegatorParent == null && unverifiableBy.length === 0) ? 'done' : 'review'
       if (mustRouteToHumanReview(obj) && nextStatus === 'done') nextStatus = 'review'
       if (await ciGateBlocks(nextStatus)) continue
       // obj 719328 — P1 (session-reviewer-prompt.ts) teaches the reviewer to open its
@@ -913,7 +1078,8 @@ export async function pollAIReviewSessions(): Promise<void> {
       // when the block is a dead preview HOST, not an app bug. Tag that distinctly so the
       // preview-infra-resurrect sweep can find it later without re-parsing findings prose.
       // Any other blocked reason (findings don't start with the marker) stays NULL.
-      const blockedReason = isPreviewInfraBlockedFindings(findings) ? 'preview-infra' : null
+      const blockedReason = unverifiableBy.length > 0 ? 'reviewer-unverifiable'
+        : isPreviewInfraBlockedFindings(findings) ? 'preview-infra' : null
       const blockedWrite = runMachineStatusUpdate(
         db,
         "UPDATE objectives SET status = ?, ai_review_verdict = 'blocked', ai_review_findings = ?, blocked_reason = ?, updated_at = datetime('now') WHERE id = ?",
@@ -938,7 +1104,9 @@ export async function pollAIReviewSessions(): Promise<void> {
         })
       }
       console.log(`[state-poller] Reviewer BLOCKED on objective ${obj.id} → ${nextStatus}${blockedReason ? ` (blocked_reason=${blockedReason})` : ''}`)
-      postHarnessStatus(obj, 'failure', 'Test-agent could not verify the PR preview (blocked).')
+      postHarnessStatus(obj, 'failure', unverifiableBy.length > 0
+        ? 'Test-agent could not check the work: missing artifact or tooling (blocked).'
+        : 'Test-agent could not verify the PR preview (blocked).')
     } else {
       // unless a cap-out condition fires: iteration cap (backstop), CUMULATIVE
       // objective spend ≥ ceiling (ST3 — the per-spawn dollar cap resets every

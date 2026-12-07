@@ -258,7 +258,7 @@ function FollowupLog({ followups, agentName }: { followups: BotFollowupLogItem[]
           const when = f.status === 'pending' || f.status === 'running' ? f.due_at : f.fired_at ?? f.finished_at ?? f.due_at
           const why =
             f.status === 'cancelled'
-              ? f.end_reason === 'person' ? 'by you' : f.end_reason === 'bot' ? 'by the bot' : ''
+              ? f.end_reason === 'person' ? 'by you' : f.end_reason === 'bot' ? 'by the agent' : ''
               : f.status === 'fired'
                 ? f.fire_reason === 'card_changed' ? 'the card changed' : ''
                 : f.status === 'dropped' || f.status === 'failed'
@@ -337,7 +337,7 @@ export function BotActivityFeed({ agent }: { agent: Pick<ChatAgentInfo, 'slug' |
           description={
             data.high_agency
               ? `${agent.name}'s actions — cards it files or starts, PRs it opens, High Agency wakes — will show here.`
-              : `${agent.name}'s actions will show here as they happen. High Agency is off, so an admin can turn it on in this bot's Settings to add scheduled wakes too.`
+              : `${agent.name}'s actions will show here as they happen. High Agency is off, so an admin can turn it on in this agent's Settings to add scheduled wakes too.`
           }
         />
       ) : (

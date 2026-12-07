@@ -97,6 +97,8 @@ describe('DelegationSection', () => {
     await render()
     expect(requests[0]).toMatchObject({ method: 'GET', url: '/api/agent-chat/agents/acme-cto/delegations' })
     expect(host.textContent).toContain('Approve on my behalf')
+    expect(host.textContent).toContain("Merge grants cover only CTO's own cards")
+    expect(host.textContent).toContain('deploy or prod migration grants do not run from chat')
     expect(host.textContent).toContain('Off')
     expect(theSwitch().getAttribute('aria-checked')).toBe('false')
     expect(button('Grant')).toBeUndefined()
@@ -132,6 +134,7 @@ describe('DelegationSection', () => {
     expect(checkbox(label)).toBeUndefined() // deploy alone: never offered
     await click(checkbox('Merge'))
     expect(checkbox(label).checked).toBe(false) // off by default
+    expect(host.textContent).toContain('If Full Auto is on for CTO in this workspace, an active merge grant merges its own passed PRs automatically even with this box unchecked.')
     expect(host.textContent).toContain('It never deploys')
     await click(checkbox(label))
     await click(button('Grant')!)
@@ -195,7 +198,7 @@ describe('DelegationSection', () => {
     expect(theSwitch().hasAttribute('disabled') || theSwitch().getAttribute('data-disabled') !== null).toBe(true)
     expect(button('Revoke grant #9')).toBeUndefined()
     expect(button('Add another grant')).toBeUndefined()
-    expect(host.textContent).toContain("API keys and bots can't change them")
+    expect(host.textContent).toContain("API keys and agents can't change them")
   })
 
   it('a non-admin never loads grants and is told only the owner can set this', async () => {
@@ -213,14 +216,14 @@ describe('DelegationSection', () => {
     expect(host.textContent).toContain("isn't registered as a bot yet")
     expect(host.textContent).not.toContain('settings.bot_registry')
     expect(host.querySelector('[role="switch"]')).toBeNull()
-    expect(fieldFor('Register CTO as')!.textContent).toContain('Existing bot: CTO (Grok: CTO) · suggested')
+    expect(fieldFor('Register CTO as')!.textContent).toContain('Existing agent: CTO (Grok: CTO) · suggested')
 
-    await click(button('Register this bot')!)
+    await click(button('Register this agent')!)
     const reg = requests.find(r => r.method === 'POST')!
     expect(reg.url).toBe('/api/agent-chat/agents/acme-cto/registry')
     expect(reg.body).toEqual({ bot: 'Grok: CTO' })
     expect(host.textContent).toContain('Registered CTO.')
-    expect(host.textContent).toContain('Grants are held by the registered bot CTO (Grok: CTO)')
+    expect(host.textContent).toContain('Grants are held by the registered agent CTO (Grok: CTO)')
     // Straight into the form: workspace, the three actions, an expiry.
     expect(theSwitch().getAttribute('aria-checked')).toBe('true')
     expect(button('Grant')).toBeDefined()
@@ -233,8 +236,8 @@ describe('DelegationSection', () => {
   it('the owner can register it as a NEW bot instead', async () => {
     registered = false
     await render()
-    await chooseOption(fieldFor('Register CTO as'), 'A new bot named “Example CTO”')
-    await click(button('Register this bot')!)
+    await chooseOption(fieldFor('Register CTO as'), 'A new agent named “Example CTO”')
+    await click(button('Register this agent')!)
     expect(requests.find(r => r.method === 'POST')!.body).toEqual({ bot: null })
   })
 
@@ -243,7 +246,7 @@ describe('DelegationSection', () => {
     canManage = false
     await render()
     expect(host.textContent).toContain("isn't registered as a bot yet")
-    expect(button('Register this bot')).toBeUndefined()
+    expect(button('Register this agent')).toBeUndefined()
   })
 
   it('an automatically registered bot (obj 900862) says so, shows no Register control, and the grant form works straight away', async () => {
@@ -251,7 +254,7 @@ describe('DelegationSection', () => {
     await render()
     expect(host.textContent).toContain('Registered automatically as CTO')
     expect(host.textContent).toContain('No setup needed')
-    expect(button('Register this bot')).toBeUndefined()
+    expect(button('Register this agent')).toBeUndefined()
     expect(requests.some(r => r.url.includes('/registry'))).toBe(false)
     await click(theSwitch())
     expect(button('Grant')).toBeTruthy()

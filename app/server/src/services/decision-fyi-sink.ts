@@ -4,7 +4,7 @@
  * event_type CHECK constraint allows no new types; new kinds go in metadata).
  */
 import type { FyiSink } from './decision-autobrief.js'
-import { logActivity } from '../routes/feed.js'
+import { logActivity } from './activity-log.js'
 
 export const fyiSink: FyiSink = {
   logFyi: ({ objective, decision, summary }) => {

@@ -19,9 +19,16 @@
  * `rule-<id>`, so the independent reviewer grades it like any other criterion.
  *
  * This file is the ONE definition of the proposal shape and its checks. The
- * chat tool, the approve route and the chat panel all read it. No imports: it
- * must load in the browser and in Node alike.
+ * chat tool, the approve route and the chat panel all read it. It must load in
+ * the browser and in Node alike, so its only import is `memory-log.ts`, which
+ * has no imports of its own.
+ *
+ * Since obj 902361 a standing rule carries its reason: `why` (one sentence,
+ * required for a NEW rule a person saves), `revisit` (optional: a date or a
+ * condition) and `last_confirmed` (set by the server when a person saves it;
+ * NULL on older rules = unknown).
  */
+import { normalizeRuleRevisit, normalizeRuleWhy } from './memory-log.js'
 
 export type CriterionType = 'functional' | 'visual' | 'data'
 export type CriterionMethod = 'browser' | 'api' | 'doc'
@@ -50,6 +57,10 @@ export type RuleScope = 'pr' | 'all'
 export interface SuggestedRule {
   text: string
   applies_to: RuleScope
+  /** Why this rule should apply to every card (one sentence). Required to save it. */
+  why: string
+  /** Optional: when to look at it again, `YYYY-MM-DD` or a condition. '' = none. */
+  revisit: string
   /** Save it on approval. Defaults to true; the person can untick it. */
   save: boolean
 }
@@ -74,6 +85,12 @@ export interface OutcomeRule {
   applies_to: RuleScope
   created_by: number | null
   created_at: string
+  /** Why the rule exists. NULL = no reason recorded (rules saved before obj 902361). */
+  why?: string | null
+  /** When to look at it again: `YYYY-MM-DD` or a condition. NULL = none. */
+  revisit?: string | null
+  /** When a person last confirmed it (SQLite UTC time). NULL = unknown. */
+  last_confirmed?: string | null
 }
 
 export type ProposalStatus = 'pending' | 'approving' | 'approved' | 'discarded'
@@ -193,7 +210,13 @@ function normalizeSuggestedRules(raw: unknown): SuggestedRule[] {
     const t = normalizeRuleText(o.text ?? o.rule)
     if (!t || seen.has(t.toLowerCase())) continue
     seen.add(t.toLowerCase())
-    out.push({ text: t, applies_to: normalizeRuleScope(o.applies_to), save: o.save !== false })
+    out.push({
+      text: t,
+      applies_to: normalizeRuleScope(o.applies_to),
+      why: normalizeRuleWhy(o.why ?? o.reason),
+      revisit: normalizeRuleRevisit(o.revisit ?? o.revisit_when),
+      save: o.save !== false,
+    })
     if (out.length >= MAX_SUGGESTED_RULES) break
   }
   return out
@@ -238,6 +261,9 @@ export function normalizeProposal(raw: unknown): NormalizeResult {
   if (!proposal.outcome) errors.push('outcome is required: the person\'s own words for what they want')
   errors.push(...cardErrors(proposal.card, null))
   proposal.children.forEach((c, i) => errors.push(...cardErrors(c, i)))
+  for (const r of proposal.suggested_rules) {
+    if (r.save && !r.why) errors.push(`The standing rule "${r.text}" needs a why: one sentence on why it should apply to every card (or untick it)`)
+  }
   if (childrenRaw.length > MAX_CHILDREN) errors.push(`At most ${MAX_CHILDREN} child cards; merge the smaller parts`)
   const titles = new Set<string>([proposal.card.title.toLowerCase()])
   for (const c of proposal.children) {
@@ -258,15 +284,17 @@ export function ruleCriterionId(ruleId: number): string {
  * words, so the reviewer skips it on a card that opened no pull request instead
  * of failing it.
  */
-export function ruleCriterion(rule: Pick<OutcomeRule, 'id' | 'text' | 'applies_to'>): OutcomeCriterion {
+export function ruleCriterion(rule: Pick<OutcomeRule, 'id' | 'text' | 'applies_to' | 'why'>): OutcomeCriterion {
+  // obj 902361: the reason rides along when the rule has one, so the reviewer can weigh it. No why = the old wording.
+  const why = rule.why ? ` (Why: ${rule.why})` : ''
   const criterion = rule.applies_to === 'pr'
-    ? `Standing rule for every pull request: ${rule.text} (If this card opens no pull request, mark this criterion skipped.)`
-    : `Standing rule: ${rule.text}`
+    ? `Standing rule for every pull request: ${rule.text}${why} (If this card opens no pull request, mark this criterion skipped.)`
+    : `Standing rule: ${rule.text}${why}`
   return { id: ruleCriterionId(rule.id), criterion, type: 'functional', method: 'doc' }
 }
 
 /** A card's criteria plus the standing rules that apply to it, never twice. */
-export function withRuleCriteria(criteria: OutcomeCriterion[], rules: Pick<OutcomeRule, 'id' | 'text' | 'applies_to'>[]): OutcomeCriterion[] {
+export function withRuleCriteria(criteria: OutcomeCriterion[], rules: Pick<OutcomeRule, 'id' | 'text' | 'applies_to' | 'why'>[]): OutcomeCriterion[] {
   const out = [...criteria]
   const ids = new Set(out.map(c => c.id))
   for (const r of rules) {

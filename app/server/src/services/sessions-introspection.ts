@@ -69,7 +69,7 @@ interface CardRow {
  * The board's visibility for this viewer, pinned to one workspace. null = sees no card there.
  *
  * Built from the SAME membership read the board list and the card page use
- * (visibilityClause → getUserWorkspaces, routes/objectives-helpers.ts
+ * (visibilityClause → getUserWorkspaces, services/objectives-helpers.ts
  * canReadObjective), so a row here never links to a card that would refuse to
  * open. If that read changes, this list follows it.
  */

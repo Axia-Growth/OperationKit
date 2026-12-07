@@ -65,7 +65,7 @@ async function fakeExec(file: string, args: string[]): Promise<string> {
   }
   if (args[0] === 'pr' && args[1] === 'view') {
     const fields = args[args.indexOf('--json') + 1]
-    if (fields === 'state,mergeStateStatus') return JSON.stringify({ state: p.state, mergeStateStatus: p.mergeStateStatus })
+    if (fields === 'state,mergeStateStatus,labels') return JSON.stringify({ state: p.state, mergeStateStatus: p.mergeStateStatus })
     return JSON.stringify({ number: Number(args[2]), url: `https://github.com/acme/app/pull/${args[2]}`, headRefOid: p.headSha, baseRefName: 'main', statusCheckRollup: p.rollup, state: p.state })
   }
   if (args[0] === 'pr' && args[1] === 'merge') {
@@ -89,7 +89,7 @@ vi.mock('./session-manager.js', async importOriginal => {
 })
 
 const { initDb, getDb } = await import('../db/index.js')
-const { createGrant, revokeGrant, DelegationError } = await import('./delegated-approvals.js')
+const { createGrant, revokeGrant } = await import('./delegated-approvals.js')
 const { clearRequiredChecksCache } = await import('./ci-green-gate-github.js')
 const { clearInstalledChatBotCache } = await import('./bots/card-owner.js')
 const { chatBotGrantName } = await import('./agent-chat/grant-merge-tool.js')
@@ -135,7 +135,7 @@ function card(spec: { worker?: string; ownerBot?: string | null; status?: string
   ).lastInsertRowid)
 }
 
-function grant(opts: { standing?: boolean; actions?: string[]; grantor?: { id: number; username: string }; now?: Date; expiresAt?: string } = {}) {
+function _grant(opts: { standing?: boolean; actions?: string[]; grantor?: { id: number; username: string }; now?: Date; expiresAt?: string } = {}) {
   const botName = chatBotGrantName(findAgent('dev')!)
   if (!botName) throw new Error('no grant identity for dev')
   return createGrant(getDb(), {

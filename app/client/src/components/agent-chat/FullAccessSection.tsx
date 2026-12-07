@@ -181,7 +181,7 @@ export function FullAccessSection({
         <span className={cn('rounded-full px-2 py-0.5 text-xs', onCount > 0 ? 'bg-[var(--accent-tint)] text-accent-hover' : 'bg-surface-2 text-fg-2')}>{pill}</span>
       </div>
       <p id={id('help')} className="text-xs text-fg-2">
-        In a workspace where Full access is on, {agent.name} can read and act on every card whoever owns it (take over, comment, restart, hand to a new owner), read and write the whole workspace knowledge base, read and edit workflows and scheduled tasks, read bot settings and run history, start a repo session, and file and own cards. It applies when the bot is working for an admin. Every change and every use is logged.
+        In a workspace where Full access is on, {agent.name} can read and act on every card whoever owns it (take over, comment, restart, hand to a new owner), read and write the whole workspace knowledge base, read and edit workflows and scheduled tasks, read agent settings and run history, start a repo session, and file and own cards. It applies when the agent is working for an admin. Every change and every use is logged.
       </p>
 
       {loadError && <Alert tone="alarm">{loadError}</Alert>}
@@ -238,7 +238,7 @@ export function FullAccessSection({
 
                 <div className="flex flex-col gap-1 rounded-md border border-line bg-surface-1 p-3" data-full-access-never="">
                   <p className="text-xs font-medium text-fg-1">Never included</p>
-                  <p className="text-xs text-fg-2">There is no switch for these. With Full access on, the bot is always refused and the refusal is logged.</p>
+                  <p className="text-xs text-fg-2">There is no switch for these. With Full access on, the agent is always refused and the refusal is logged.</p>
                   <ul aria-label={`Never included in ${w.workspace}`} className="mt-1 flex flex-col">
                     {FULL_ACCESS_PERMANENT_EXCLUSIONS.map(x => (
                       <li key={x} data-full-access-never-kind={x} className="flex flex-wrap items-center justify-between gap-x-3 border-t border-line first:border-t-0">
@@ -261,7 +261,7 @@ export function FullAccessSection({
 
                 <fieldset className="flex flex-col gap-1 rounded-md border border-line bg-surface-1 p-3" disabled={!on}>
                   <legend className="px-1 text-xs font-medium text-fg-1">Not included unless you switch it on</legend>
-                  <p className="text-xs text-fg-2">Off until you switch it on here. While off, the bot is refused and the refusal is logged.</p>
+                  <p className="text-xs text-fg-2">Off until you switch it on here. While off, the agent is refused and the refusal is logged.</p>
                   <ul className="mt-1 flex flex-col">
                     {FULL_ACCESS_SWITCHES.map(x => (
                       <li key={x} className="flex flex-wrap items-center justify-between gap-x-3 border-t border-line first:border-t-0">
@@ -312,7 +312,7 @@ export function FullAccessSection({
       {data && !canManage && (
         <p className="text-xs text-fg-2">
           {isAdmin
-            ? 'Sign in here in the browser to change Full access. API keys and bots can\'t change it.'
+            ? 'Sign in here in the browser to change Full access. API keys and agents can\'t change it.'
             : 'Only an admin can change Full access.'}
         </p>
       )}

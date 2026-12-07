@@ -59,6 +59,10 @@ describe('disabled-model rescue migration (bug #836)', () => {
 
     // Re-run initDb (idempotent) — the guarded rescue pass should fire.
     initDb()
+    // initDb() queues the alert; the server raises it after boot (obj 902473).
+    const { takeBootAlerts } = await import('../db/index.js')
+    const { publishBootAlerts } = await import('../services/boot-alerts.js')
+    publishBootAlerts(takeBootAlerts())
 
     // The model is LEFT UNTOUCHED (not silently rebased onto Opus) so attribution
     // stays honest; an operator decides via the alert.

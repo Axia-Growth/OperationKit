@@ -8,6 +8,15 @@ import fs from 'fs'
 import { easternDayKey } from '../lib/eastern-day.js'
 import { ResultCostTracker } from './result-cost.js'
 import { UnresultedUsageTracker } from './unresulted-usage.js'
+import {
+  AGY_QUOTA_RE,
+  agyResultDedupKey,
+  agyStepToolCall,
+  agyToolPathParam,
+  agyUsage,
+  parseAgyInitModel,
+  parseAgyResult,
+} from './antigravity-engine.js'
 
 export interface DeterministicIntel {
   filesCreated: string[]
@@ -81,6 +90,9 @@ export async function extractDeterministic(jsonlPath: string): Promise<Determini
   let durationMs = 0
   let completedWithAnswer = false
   let lastTs = ''
+  let agyModel = ''
+  let agyInitSeq = 0
+  const seenAgySteps = new Set<string>()
   // Set/cleared on every `result` event so the FINAL value reflects the
   // terminal turn only — a transient 429 mid-run that later recovered to a
   // clean result must NOT flag the session as truncated.
@@ -276,6 +288,108 @@ export async function extractDeterministic(jsonlPath: string): Promise<Determini
       modelUsage['codex'] = agg
       bumpDaily(easternDayKey(lastTs || startedAt || new Date()), 'codex', 0, turnTokens)
       exitCode = 0
+    }
+
+    // Antigravity engine (`agy --output-format stream-json`, obj 902540):
+    // `init` carries the model slug; `step_update` (step_type='tool') emits one
+    // line per state transition (ACTIVE -> DONE), so tool counts dedupe by
+    // (conversation_id, step_index); terminal `result` carries per-turn usage
+    // (cost stays 0, Google AI subscription).
+    if (event.event === 'init' && event.type === undefined) {
+      agyInitSeq++
+      const m = parseAgyInitModel(event)
+      if (m) agyModel = m
+    }
+
+    const agyTool = agyStepToolCall(event)
+    if (agyTool) {
+      const stepKey =
+        agyTool.stepIndex !== null
+          ? `${agyTool.conversationId || `init#${agyInitSeq}`}:${agyTool.stepIndex}`
+          : null
+      const isNewStep = stepKey === null || !seenAgySteps.has(stepKey)
+      if (isNewStep) {
+        if (stepKey !== null) seenAgySteps.add(stepKey)
+        toolCalls++
+        if (agyTool.toolName === 'run_command' || agyTool.toolName === 'run_terminal_command') {
+          commandsRun++
+        }
+      }
+      const fp = agyToolPathParam(agyTool.parameters)
+      switch (agyTool.toolName) {
+        case 'write_file':
+        case 'write_to_file':
+          if (fp) filesCreated.add(fp)
+          break
+        case 'edit_file':
+        case 'replace_file_content':
+        case 'multi_replace_file_content':
+        case 'sed_file':
+        case 'notebook_edit':
+          if (fp) filesModified.add(fp)
+          break
+        case 'read_file':
+        case 'view_file':
+          if (fp) {
+            const skillMatch = fp.match(/skills\/([^/]+)\/SKILL\.md/)
+            if (skillMatch) skillsUsed.add(skillMatch[1])
+            const agentMatch = fp.match(/\/agents\/([^/]+)\.md$/)
+            if (agentMatch) agentsInvoked.add(agentMatch[1])
+          }
+          break
+        case 'invoke_subagent': {
+          const t =
+            (typeof agyTool.parameters.TypeName === 'string' && agyTool.parameters.TypeName) ||
+            (typeof agyTool.parameters.type_name === 'string' && agyTool.parameters.type_name) ||
+            (typeof agyTool.parameters.subagent_type === 'string' && agyTool.parameters.subagent_type) ||
+            'general-purpose'
+          if (t) subagentsSpawned.add(t)
+          break
+        }
+        case 'browser_subagent':
+          subagentsSpawned.add('browser')
+          break
+      }
+    }
+
+    const agyRes = parseAgyResult(event)
+    if (agyRes) {
+      const isSuccess = agyRes.status === 'SUCCESS'
+      if (!isSuccess) {
+        const agyError = agyRes.error || `Antigravity run ended (${agyRes.status || 'unknown status'})`
+        if (agyError) errors.push(agyError.slice(0, 500))
+      }
+      const agyShare = costTracker.take({
+        uuid: agyResultDedupKey(event, agyRes, agyInitSeq),
+        total_cost_usd: 0,
+      })
+      if (agyShare) {
+        exitCode = isSuccess ? 0 : 1
+        if (isSuccess && agyRes.response.trim()) {
+          finalResultText = agyRes.response
+        }
+        truncatedByUsageLimit =
+          !isSuccess &&
+          (AGY_QUOTA_RE.test(agyRes.error) || /\b(?:http|status|error)\s*429\b/i.test(agyRes.error))
+        completedWithAnswer =
+          isSuccess &&
+          agyRes.response.trim().length > 0 &&
+          !truncatedByUsageLimit
+
+        const u = agyUsage(event)
+        const turnTokens = u ? u.totalTokens : 0
+        totalTokens += turnTokens
+        if (agyRes.duration_seconds > 0) {
+          durationMs += Math.round(agyRes.duration_seconds * 1000)
+        }
+        if (turnTokens > 0) {
+          const model = agyModel || 'antigravity'
+          const agg = modelUsage[model] ?? { tokens: 0, cost_usd: 0 }
+          agg.tokens += turnTokens
+          modelUsage[model] = agg
+          bumpDaily(easternDayKey(lastTs || startedAt || new Date()), model, 0, turnTokens)
+        }
+      }
     }
   }
 

@@ -4,7 +4,7 @@
  * redacted; workspace scoping; audit without values. Outbound HTTP goes to a
  * fake fetch so the test can see exactly what would have left the server.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -25,13 +25,15 @@ const { issueApiKey } = await import('../lib/api-keys.js')
 const { setSecret } = await import('../services/secrets-store.js')
 const { resetRateLimits } = await import('../services/file-access.js')
 const { setBrokerFetchForTests, hostAllowed } = await import('../services/secrets-broker.js')
+const { setOutboundDnsLookupForTests } = await import('../services/outbound-guard.js')
 const { default: brokerRouter } = await import('./secrets-broker.js')
 
 const SUPA = 'supa_service_role_value_0123456789'
 const EXAMPLE = 'example_only_value_abcdefghij'
 const EXAMPLE2 = 'example2_only_value_klmnopqrst'
 const UNPOLICIED = 'no_policy_value_uvwxyz0123'
-const ALL_VALUES = [SUPA, EXAMPLE, EXAMPLE2, UNPOLICIED]
+const INTERNAL = 'internal_only_value_9876543210'
+const ALL_VALUES = [SUPA, EXAMPLE, EXAMPLE2, UNPOLICIED, INTERNAL]
 
 let server: http.Server
 let baseUrl: string
@@ -58,10 +60,13 @@ beforeAll(async () => {
   setSecret({ scope: { scopeType: 'workspace', workspace: 'example' }, key: 'EXAMPLE_API_KEY', value: EXAMPLE })
   setSecret({ scope: { scopeType: 'workspace', workspace: 'example2' }, key: 'EXAMPLE2_API_KEY', value: EXAMPLE2 })
   setSecret({ scope: { scopeType: 'global' }, key: 'NO_POLICY_KEY', value: UNPOLICIED })
+  setSecret({ scope: { scopeType: 'global' }, key: 'INTERNAL_KEY', value: INTERNAL })
   process.env.CC_SECRETS_BROKER_POLICY = JSON.stringify({
     SUPABASE_SERVICE_ROLE: { hosts: ['*.supabase.co'], description: 'service role', workspaces: ['example2'] },
     EXAMPLE_API_KEY: { hosts: ['api.example.example'], methods: ['GET'] },
     EXAMPLE2_API_KEY: { hosts: ['api.example2.example'] },
+    // obj 902541: an allowlist that names internal destinations must still not reach them.
+    INTERNAL_KEY: { hosts: ['169.254.169.254', '10.1.2.3', 'localhost', 'internal.example.example', '*.rebind.example'] },
   })
 
   const db = getDb()
@@ -120,7 +125,7 @@ describe('GET /list', () => {
     noValues(raw)
     const body = JSON.parse(raw) as { secrets: Array<Record<string, unknown>> }
     // Both sides sorted: the OSS publish transform renames these literals, which reorders them.
-    expect(body.secrets.map(s => s.name).sort()).toEqual(['EXAMPLE_API_KEY', 'EXAMPLE2_API_KEY', 'NO_POLICY_KEY', 'SUPABASE_SERVICE_ROLE'].sort())
+    expect(body.secrets.map(s => s.name).sort()).toEqual(['EXAMPLE_API_KEY', 'EXAMPLE2_API_KEY', 'INTERNAL_KEY', 'NO_POLICY_KEY', 'SUPABASE_SERVICE_ROLE'].sort())
     expect(body.secrets.find(s => s.name === 'SUPABASE_SERVICE_ROLE')).toEqual({
       name: 'SUPABASE_SERVICE_ROLE', description: 'service role', scope: 'global', workspace: null,
       allowed_hosts: ['*.supabase.co'], allowed_methods: null, usable: true,
@@ -280,5 +285,64 @@ describe('hostAllowed', () => {
     expect(hostAllowed('xsupabase.co', ['*.supabase.co'])).toBe(false)
     expect(hostAllowed('api.github.com', ['api.github.com'])).toBe(true)
     expect(hostAllowed('api.github.com.evil.io', ['api.github.com'])).toBe(false)
+  })
+})
+
+describe('SSRF: the real transport refuses internal destinations (obj 902541)', () => {
+  const useReal = () => setBrokerFetchForTests(null)
+  const useFake = () => setBrokerFetchForTests(async (url, init) => { sent.push({ url, init }); return reply() })
+  afterEach(() => { useFake(); setOutboundDnsLookupForTests(null) })
+
+  it.each([
+    ['the cloud metadata address', 'https://169.254.169.254/latest/meta-data/'],
+    ['a private address', 'https://10.1.2.3/admin'],
+    ['localhost', 'https://localhost/x'],
+  ])('refuses %s even when the policy lists it (403, nothing sent)', async (_n, url) => {
+    useReal()
+    setOutboundDnsLookupForTests(async () => { throw new Error('must not resolve') })
+    const res = await call('POST', '/api/secrets-broker/http', adminKey, { url, headers: { k: '{{secret:INTERNAL_KEY}}' } })
+    expect(res.status).toBe(403)
+    const text = await res.text()
+    expect(text).toMatch(/not (on the public internet|a public address)/)
+    noValues(text)
+  })
+
+  it.each([
+    ['a private address', '10.0.0.5'],
+    ['the metadata address', '169.254.169.254'],
+    ['loopback', '127.0.0.1'],
+    ['IPv6 link-local', 'fe80::1'],
+  ])('refuses an allowed name that resolves to %s (403)', async (_n, ip) => {
+    useReal()
+    setOutboundDnsLookupForTests(async () => [{ address: ip, family: ip.includes(':') ? 6 : 4 }])
+    for (const url of ['https://internal.example.example/x', 'https://a.rebind.example/x']) {
+      const res = await call('POST', '/api/secrets-broker/http', adminKey, { url, headers: { k: '{{secret:INTERNAL_KEY}}' } })
+      expect(res.status).toBe(403)
+      expect(await res.text()).toMatch(/did not resolve to a public address/)
+    }
+  })
+
+  it('a redirect is never followed: the 3xx and its (redacted) Location go back to the caller', async () => {
+    reply = () => new Response('', { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data/' } })
+    const res = await call('POST', '/api/secrets-broker/http', adminKey, { url: 'https://abc.supabase.co/x', headers: { a: '{{secret:SUPABASE_SERVICE_ROLE}}' } })
+    const body = await res.json()
+    expect(body.status).toBe(302)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].init.redirect).toBe('manual')
+  })
+
+  it('the request is rebuilt from the allowlist entry: host lower-cased, path and query kept, fragment dropped', async () => {
+    const res = await call('POST', '/api/secrets-broker/http', adminKey, {
+      url: 'https://ABC.Supabase.co/rest/v1/t?select=*&k={{secret:SUPABASE_SERVICE_ROLE}}#frag',
+    })
+    expect(res.status).toBe(200)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].url).toBe(`https://abc.supabase.co/rest/v1/t?select=*&k=${SUPA}`)
+  })
+
+  it('an exact-host policy still reaches its host (legitimate use is unchanged)', async () => {
+    const res = await call('POST', '/api/secrets-broker/http', adminKey, { url: 'https://api.example.example/v2/me', headers: { k: '{{secret:EXAMPLE_API_KEY}}' } })
+    expect(res.status).toBe(200)
+    expect(sent.map(x => x.url)).toEqual(['https://api.example.example/v2/me'])
   })
 })

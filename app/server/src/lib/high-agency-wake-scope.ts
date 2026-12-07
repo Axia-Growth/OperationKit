@@ -34,10 +34,16 @@
  * | PATCH `/objectives/:id/status` | same, and `status` ∈ working / review / done / cancelled (start, hold, close) |
  * | POST `/objectives/:id/message` | same (steer) |
  * | GET `/supervisor/flags` | `bot` = its own slug (required); `workspace`, if given, = its workspace |
+ * | GET `/loops` | `owned_by_bot` = its own slug (required); `workspace`, if given, = its workspace (obj 902224) |
+ * | POST `/loops` | starts a loop its bot owns, in its workspace (the handler pins both) |
+ * | GET `/loops/:id`, POST `/loops/:id/{updates,cards,helpers,handoff,complete}`, DELETE `/loops/:id/cards/:card`, DELETE `/loops/:id/helpers/:slug` | the loop is in its workspace and ITS bot is its owner (`loops.owner_bot`) |
  *
  * "Its bot owns" is `cardOwnerBot` (services/bots/card-owner.ts), the ONE
  * ownership rule — owner_bot first, else agent_context. Another bot's card, an
- * unowned card, a deleted card and any other workspace stay 403. A normal
+ * unowned card, a deleted card and any other workspace stay 403. The loop rows
+ * (docs/design/LOOPS.md §5.2) use `loops.owner_bot`, the single owner: another
+ * bot's loop (even one the wake's bot helps on) and another workspace's loop
+ * stay 403; each handler (routes/internal-loop-wake.ts) re-checks. A normal
  * (non-wake) card session never reaches this table: the PR 847 allow-list is
  * evaluated first and is unchanged.
  */
@@ -46,7 +52,7 @@ import type { CardSessionCaller } from './card-session-scope.js'
 import { cardOwnerBot, ownerHasSlug } from '../services/bots/card-owner.js'
 import { botMayUseWorkspace, highAgencyRoutineSlug } from '../services/agent-chat/bot-workspaces.js'
 
-export type WakeScope = 'wake_list' | 'wake_card' | 'wake_flags'
+export type WakeScope = 'wake_list' | 'wake_card' | 'wake_flags' | 'wake_loop_list' | 'wake_loop_start' | 'wake_loop'
 
 export interface HighAgencyWake {
   /** The wake card's id (the caller). */
@@ -69,6 +75,13 @@ export const HIGH_AGENCY_WAKE_ROUTES: ReadonlyArray<{ methods: readonly string[]
   { methods: ['PATCH'], pattern: new RegExp(`^/objectives/${ID}/status$`), scope: 'wake_card' },
   { methods: ['POST'], pattern: new RegExp(`^/objectives/${ID}/message$`), scope: 'wake_card' },
   { methods: ['GET'], pattern: /^\/supervisor\/flags$/, scope: 'wake_flags' },
+  // Loops its bot owns (obj 902224, docs/design/LOOPS.md §5.2). Group 1 = the loop id.
+  { methods: ['GET'], pattern: /^\/loops$/, scope: 'wake_loop_list' },
+  { methods: ['POST'], pattern: /^\/loops$/, scope: 'wake_loop_start' },
+  { methods: ['GET'], pattern: new RegExp(`^/loops/${ID}$`), scope: 'wake_loop' },
+  { methods: ['POST'], pattern: new RegExp(`^/loops/${ID}/(?:updates|cards|helpers|handoff|complete)$`), scope: 'wake_loop' },
+  { methods: ['DELETE'], pattern: new RegExp(`^/loops/${ID}/cards/\\d{1,12}$`), scope: 'wake_loop' },
+  { methods: ['DELETE'], pattern: new RegExp(`^/loops/${ID}/helpers/[a-z0-9][a-z0-9-]{0,63}$`), scope: 'wake_loop' },
 ]
 
 export function matchWakeRoute(method: string, subPath: string | null): { scope: WakeScope; id: number | null } | null {
@@ -158,7 +171,25 @@ function single(v: unknown): string | null | undefined {
   return typeof v === 'string' ? v : null // an array / object is never a match
 }
 
-/** Query check for the two scoped reads: `key` must name the bot, `workspace` (if any) its workspace. */
+export type WakeLoopRefusal = 'not_found' | 'other_workspace' | 'not_owned'
+
+/**
+ * May this wake act on loop `loopId`? Its bot must be the loop's ONE owner
+ * (`loops.owner_bot`; a helper is not enough), in the wake's workspace.
+ */
+export function wakeMayActOnLoop(wake: Pick<HighAgencyWake, 'slug' | 'workspace'>, loopId: number, db: Database.Database): { ok: true } | { ok: false; reason: WakeLoopRefusal } {
+  try {
+    const row = db.prepare('SELECT workspace, owner_bot FROM loops WHERE id = ?').get(loopId) as { workspace: string; owner_bot: string } | undefined
+    if (!row) return { ok: false, reason: 'not_found' }
+    if (row.workspace !== wake.workspace) return { ok: false, reason: 'other_workspace' }
+    if (lower(row.owner_bot) !== wake.slug) return { ok: false, reason: 'not_owned' }
+    return { ok: true }
+  } catch {
+    return { ok: false, reason: 'not_found' }
+  }
+}
+
+/** Query check for the scoped reads: `key` must name the bot, `workspace` (if any) its workspace. */
 function queryScopeOk(wake: HighAgencyWake, query: Record<string, unknown>, key: 'owned_by_bot' | 'bot'): boolean {
   const who = single(query[key])
   if (typeof who !== 'string' || lower(who) !== wake.slug) return false
@@ -194,6 +225,16 @@ export function authorizeHighAgencyWakeRequest(
       return queryScopeOk(wake, query, 'owned_by_bot') ? { ok: true, wake, ...route } : { ok: false, reason: 'out_of_scope_query' }
     case 'wake_flags':
       return queryScopeOk(wake, query, 'bot') ? { ok: true, wake, ...route } : { ok: false, reason: 'out_of_scope_query' }
+    case 'wake_loop_list':
+      return queryScopeOk(wake, query, 'owned_by_bot') ? { ok: true, wake, ...route } : { ok: false, reason: 'out_of_scope_query' }
+    case 'wake_loop_start': {
+      const ws = (req.body as { workspace?: unknown } | undefined)?.workspace
+      if (ws !== undefined && ws !== null && ws !== '' && (typeof ws !== 'string' || ws.trim() !== wake.workspace)) return { ok: false, reason: 'out_of_scope_query' }
+      return { ok: true, wake, ...route }
+    }
+    case 'wake_loop':
+      if (route.id == null) return { ok: false, reason: 'not_owned' }
+      return wakeMayActOnLoop(wake, route.id, db).ok ? { ok: true, wake, ...route } : { ok: false, reason: 'not_owned' }
     case 'wake_card': {
       if (route.id == null) return { ok: false, reason: 'not_owned' }
       if (req.method.toUpperCase() === 'PATCH') {

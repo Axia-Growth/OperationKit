@@ -183,3 +183,86 @@ describe('useObjectives failed main load', () => {
     root.unmount()
   })
 })
+
+// obj 902477 (audit F13): the lazy Done / Retired pages belong to the scope they
+// were requested for. A page that lands after the workspace switched is dropped
+// (it used to fill the new board with the old workspace's done cards), and the
+// board's auto-load running twice (StrictMode) asks for one page, not two.
+describe('useObjectives lazy pages and the workspace (obj 902477)', () => {
+  function mountScoped(initial: string) {
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const view: { latest: ReturnType<typeof useObjectives> | null } = { latest: null }
+    function ScopedHarness({ ws }: { ws: string }) {
+      view.latest = useObjectives(ws as never)
+      return null
+    }
+    flushSync(() => root.render(<ScopedHarness ws={initial} />))
+    return { root, view, switchTo: (ws: string) => flushSync(() => root.render(<ScopedHarness ws={ws} />)) }
+  }
+
+  it('loadMoreDone discards a page that lands after the workspace changed', async () => {
+    let releaseOldPage: (v: Objective[]) => void = () => {}
+    getMock.mockImplementation((path: string) => {
+      if (path === '/objectives?status=done&limit=50&offset=0&workspace=alpha') {
+        return new Promise<Objective[]>(r => { releaseOldPage = r })
+      }
+      if (path.startsWith('/objectives?status=done')) return Promise.resolve([{ ...obj(21, 'beta'), status: 'done' }])
+      return Promise.resolve([])
+    })
+    const { root, view, switchTo } = mountScoped('alpha')
+    await flush()
+    const pending = view.latest!.loadMoreDone()
+    await flush()
+    switchTo('beta')
+    await flush()
+    // Alpha's done page lands late.
+    releaseOldPage([{ ...obj(11, 'alpha'), status: 'done' } as Objective])
+    await pending
+    await flush()
+    expect(view.latest!.doneObjectives).toEqual([])
+    expect(view.latest!.doneLoaded).toBe(false)
+    expect(view.latest!.doneLoading).toBe(false)
+    // Beta's own page still loads normally afterwards.
+    await view.latest!.loadMoreDone()
+    await flush()
+    expect(view.latest!.doneObjectives.map(o => o.id)).toEqual([21])
+    expect(getMock).toHaveBeenLastCalledWith('/objectives?status=done&limit=50&offset=0&workspace=beta')
+    root.unmount()
+  })
+
+  it('loadMoreCancelled discards a page that lands after the workspace changed', async () => {
+    let releaseOldPage: (v: Objective[]) => void = () => {}
+    getMock.mockImplementation((path: string) => {
+      if (path.startsWith('/objectives?status=cancelled') && path.endsWith('workspace=alpha')) {
+        return new Promise<Objective[]>(r => { releaseOldPage = r })
+      }
+      return Promise.resolve([])
+    })
+    const { root, view, switchTo } = mountScoped('alpha')
+    await flush()
+    const pending = view.latest!.loadMoreCancelled()
+    switchTo('beta')
+    await flush()
+    releaseOldPage([{ ...obj(12, 'alpha'), status: 'cancelled' } as Objective])
+    await pending
+    await flush()
+    expect(view.latest!.cancelledObjectives).toEqual([])
+    expect(view.latest!.cancelledLoaded).toBe(false)
+    root.unmount()
+  })
+
+  it('two loadMoreDone calls before the first answers fetch one page', async () => {
+    getMock.mockResolvedValue([])
+    const { root, view } = mountScoped('alpha')
+    await flush()
+    getMock.mockClear()
+    getMock.mockResolvedValue([{ ...obj(31, 'alpha'), status: 'done' }])
+    const load = view.latest!.loadMoreDone
+    await Promise.all([load(), load()])
+    await flush()
+    expect(getMock.mock.calls.filter(c => String(c[0]).includes('status=done'))).toHaveLength(1)
+    expect(view.latest!.doneObjectives.map(o => o.id)).toEqual([31])
+    root.unmount()
+  })
+})

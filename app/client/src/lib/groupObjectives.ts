@@ -9,7 +9,7 @@ export interface GroupedObjectives {
 
 /**
  * Nest any child whose parent is ALSO present in the list, pulling it out of the
- * top-level set so it renders inside the parent's card (WorkerRollup) instead of
+ * top-level set so it renders inside the parent's card instead of
  * floating as a duplicate top-level card.
  *
  * This covers both delegator workers (parent runs delegate_mode) AND auto-created

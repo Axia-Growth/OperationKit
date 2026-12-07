@@ -33,6 +33,7 @@ import { frameAndScan } from './injection-telemetry.js'
 import { defaultModelIdIn } from './model-registry.js'
 
 import { PRODUCTION_ISSUE_ORIGIN, isProductionIssueCard } from '../lib/production-issue.js'
+import { readFlag, readInt } from '../lib/settings.js'
 
 export { PRODUCTION_ISSUE_ORIGIN, isProductionIssueCard }
 
@@ -90,22 +91,13 @@ export const PRODUCTION_ISSUE_CRITERIA = [
 
 // ── settings ────────────────────────────────────────────────────────────────
 
-function readSetting(db: Database.Database, key: string): string | null {
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value?: string } | undefined
-    return row?.value ?? null
-  } catch {
-    return null
-  }
-}
-
 export function productionIntakeEnabled(db: Database.Database): boolean {
-  return readSetting(db, 'production_intake_enabled') !== '0'
+  return readFlag(db, 'production_intake_enabled', true)
 }
 
 export function maxCardsPerHour(db: Database.Database): number {
-  const n = Number(readSetting(db, 'production_intake_max_cards_per_hour'))
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_MAX_CARDS_PER_HOUR
+  const n = readInt(db, 'production_intake_max_cards_per_hour', 0)
+  return n > 0 ? n : DEFAULT_MAX_CARDS_PER_HOUR
 }
 
 // ── normalisation ───────────────────────────────────────────────────────────

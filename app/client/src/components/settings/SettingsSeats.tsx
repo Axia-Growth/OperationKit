@@ -12,59 +12,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Plus } from 'lucide-react'
 import { api, ApiError } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { useWorkspaces } from '../../hooks/useWorkspaces'
 import { ChevronDown } from 'lucide-react'
 import { Alert, Badge, Button, Card, EmptyState, Field, IconButton, Input, SectionHeader, SettingsSection, Skeleton, cn, useConfirm } from '../../components/ui'
 import { Switch } from '../ui/Switch'
 import { SeatDeviceLogin } from './SeatDeviceLogin'
 import { SeatClaudeSignIn } from './SeatClaudeSignIn'
-import { ProvisioningBanner, SeatUsageStats, type ProvisioningHint, type SeatUsage } from './SeatUsage'
+import { ProvisioningBanner, SeatUsageStats, type ProvisioningHint } from './SeatUsage'
 import { ProviderKeysSection } from './ProviderKeysSection'
 import { SeatRotationPanel } from './SeatRotationPanel'
 import { ReviewerModelPanel } from './ReviewerModelPanel'
 import { ModelsModule } from '../ModelsModule'
 import { ModelsHelp, PRIORITY_FIELD_HINT } from './ModelsHelp'
 import { Select } from '../ui/Select'
+import type {
+  SeatKind,
+  SeatSummary,
+  SeatTestOutcome as TestOutcome,
+  WorkspaceFailoverPolicy as FailoverPolicy,
+} from '@operationkit/shared'
 
 export type { ProvisioningHint, SeatUsage } from './SeatUsage'
-
-// ── Types (mirror server/src/services/seat-credentials.ts SeatSummary) ──────
-export type SeatKind = 'claude' | 'codex' | 'grok' | 'antigravity'
-export type SeatHealth = 'healthy' | 'cooling_down' | 'needs_reconnect' | 'needs_admin' | 'credits_exhausted' | 'disabled'
-
-export interface SeatSummary {
-  id: string
-  label: string
-  kind: SeatKind
-  priority: number
-  enabled: boolean
-  health: SeatHealth
-  available: boolean
-  cooldownUntil: string | null
-  /** obj 901395: why it rests. 'limit' = usage limit, 'empty_turn' = a reply came back empty. Absent on older servers. */
-  cooldownReason?: 'limit' | 'empty_turn' | null
-  consecutiveFailures: number
-  credential: {
-    kind: 'setup_token' | 'cli_login'
-    /** oauth = Sign in with Claude; pasted = pasted setup token (or older record); cli_login = CLI login files. Absent on older servers. */
-    source?: 'oauth' | 'pasted' | 'cli_login'
-    last4: string | null
-    addedAt: string | null
-    expiresAt: string | null
-    expiry: 'expired' | 'expiring' | null
-    /** Can a session started now use this credential? (absent on older servers) */
-    usable?: boolean
-    /** Claude seat on a CLI login sessions cannot use — fix is Sign in with Claude. */
-    needsClaudeSignIn?: boolean
-  }
-  sessions: { active: number; today: number }
-  usageToday: { tokens: number; cost: number }
-  /** Rolling 24h / 7d usage + rate-limit state; absent from older servers. */
-  usage?: SeatUsage
-}
-
-interface FailoverPolicy { workspace: string; enabled: boolean; order: SeatKind[] }
-type TestOutcome = 'healthy' | 'unparked' | 'parked' | 'rate_limited' | 'inconclusive' | 'skipped'
+export type { SeatHealth, SeatKind, SeatSummary } from '@operationkit/shared'
 
 const ENGINES: { kind: SeatKind; name: string; empty: string }[] = [
   { kind: 'claude', name: 'Claude', empty: 'No Claude seats yet — sessions use the server token if one is set' },
@@ -110,11 +80,6 @@ export function modelsNote(models?: { listed: string[]; error?: string }): strin
   return neon.length > 0
     ? ` Gemini 4 Neon is now in the model picker (${neon.join(', ')}).`
     : ` This subscription lists ${models.listed.length} Gemini model${models.listed.length === 1 ? '' : 's'} but no Gemini 4 Neon.`
-}
-
-function errText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return (err.body as { error?: string } | null)?.error || err.message || fallback
-  return err instanceof Error ? err.message : fallback
 }
 
 function fmtTime(iso: string): string {

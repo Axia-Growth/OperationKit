@@ -140,7 +140,7 @@ We will acknowledge, fix, and credit (unless you ask not to).
 
 ## Self-host checklist
 
-1. Bind the app to localhost; put TLS in front (the Caddyfile in `config/caddy/` is the reference).
+1. Bind the app to localhost; put TLS in front. The installer does this with a Cloudflare Tunnel and Access ([How the pieces fit](INSTALL.md#how-the-pieces-fit)); any reverse proxy that terminates TLS works.
 2. Generate `CC_JWT_SECRET` and `INTERNAL_API_SECRET`. Confirm the process will not boot without them.
 3. Pre-populate `~/.ssh/known_hosts` on the host (`ssh-keyscan github.com`) — the `.ssh` mount is read-only, so `accept-new` cannot append.
 4. Set `UPTIMEROBOT_WEBHOOK_TOKEN` and `GITHUB_WEBHOOK_SECRET` if those routes are reachable.

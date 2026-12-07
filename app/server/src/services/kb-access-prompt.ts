@@ -17,13 +17,18 @@
 import type { Objective } from '@operationkit/shared'
 import { jailEnabled } from './session-jail.js'
 import { resolveWriteWorkspace } from './workspaces.js'
-import { captureDir, captureLayout, captureSubdir, decisionsDir, MONTH_PLACEHOLDER, type CaptureLayout } from '../lib/vault-layout.js'
+import { auditsDir, captureDir, captureLayout, captureSubdir, decisionsDir, MONTH_PLACEHOLDER, type CaptureLayout } from '../lib/vault-layout.js'
 
 export const CC_API = 'http://localhost:3002'
 
 /** The vault's decisions folder as a NON-jailed session sees it (unchanged). */
 export function vaultDecisionsPath(workspace: string | null | undefined): string {
   return `~/second-brain/${decisionsDir(workspace)}/`
+}
+
+/** The vault's audits folder as a NON-jailed session sees it. */
+export function vaultAuditsPath(workspace: string | null | undefined): string {
+  return `~/second-brain/${auditsDir(workspace)}/`
 }
 
 /**

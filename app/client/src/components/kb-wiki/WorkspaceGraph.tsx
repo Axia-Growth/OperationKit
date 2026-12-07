@@ -56,6 +56,12 @@ export function WorkspaceGraph({
   onOpenNote,
   refreshKey = 0,
   fill = false,
+  limit,
+  hiddenRels = null,
+  dashedRels = null,
+  selectedRel = null,
+  onSelectNote,
+  onShowMore,
 }: {
   workspace: string
   /** Open a page; `root` is the absolute folder `rel` is relative to. */
@@ -63,9 +69,21 @@ export function WorkspaceGraph({
   refreshKey?: number
   /** Grow to the height of the parent (a flex column) instead of a fixed height. */
   fill?: boolean
+  /** Ask the server for only the N best-connected pages (obj 902314); unset = the server's cap. */
+  limit?: number
+  /** Pages left out with every link to them — the notes a "Viewing as" role cannot open (obj 902314). */
+  hiddenRels?: ReadonlySet<string> | null
+  /** Pages drawn with a dashed outline — restricted notes (obj 902314). */
+  dashedRels?: ReadonlySet<string> | null
+  /** The page whose details are open beside the graph: drawn with a ring. */
+  selectedRel?: string | null
+  /** When given, a click (or Enter) selects a page instead of opening it. */
+  onSelectNote?: (node: WorkspaceGraphNode, root?: string) => void
+  /** When given and the server left pages out, a "Show more pages" button asks for more. */
+  onShowMore?: () => void
 }) {
   // Cached per user (obj 900867): a return visit draws the last graph at once; the server is asked again in the background.
-  const graphRes = useKbResource(kbGraphSpec(workspace), { refreshKey })
+  const graphRes = useKbResource(kbGraphSpec(workspace, limit), { refreshKey })
   const { data, error, loading } = graphRes
   const [hiddenKinds, setHiddenKinds] = useState<Set<string>>(() => new Set())
   const [showIsolated, setShowIsolated] = useState(true)
@@ -90,7 +108,9 @@ export function WorkspaceGraph({
   const drag = useRef<Drag | null>(null)
   const raf = useRef<number | null>(null)
 
-  const wanted = useMemo(() => (data ? visibleGraph(data, { hiddenKinds, showIsolated }) : null), [data, hiddenKinds, showIsolated])
+  const wanted = useMemo(() => (data ? visibleGraph(data, { hiddenKinds, showIsolated, hiddenRels }) : null), [data, hiddenKinds, showIsolated, hiddenRels])
+  // A click or Enter on a page: select it when the parent shows details, else open it.
+  const activate = (n: WorkspaceGraphNode) => { if (onSelectNote) onSelectNote(n, data?.root); else onOpenNote(n.rel, data?.root) }
 
   // ── Layout (obj 900867) ──
   // 1. The server's layout (sent with the graph, cached with it) places every drawn
@@ -271,7 +291,7 @@ export function WorkspaceGraph({
     if (d.kind === 'node' && sim) {
       const n = sim.nodes[d.index]
       n.fx = null; n.fy = null
-      if (!d.moved) onOpenNote(n.id, data?.root)
+      if (!d.moved) { const hit = shown?.nodes[d.index]; if (hit) activate(hit) }
     }
   }
 
@@ -384,7 +404,7 @@ export function WorkspaceGraph({
           value={query}
           onChange={e => { setQuery(e.target.value); setHover(null) }}
           onKeyDown={e => {
-            if (e.key === 'Enter' && matches[0]) { e.preventDefault(); onOpenNote(matches[0].rel, data.root) }
+            if (e.key === 'Enter' && matches[0]) { e.preventDefault(); activate(matches[0]) }
           }}
           placeholder="Find a page"
           aria-label="Find a page in the graph (Enter opens the best match)"
@@ -469,16 +489,26 @@ export function WorkspaceGraph({
                   data-rel={n.rel}
                   role="button"
                   tabIndex={tabbable ? 0 : -1}
-                  aria-label={`Open ${n.title} (${kindName(n.kind)}, ${n.degree} connection${n.degree === 1 ? '' : 's'})`}
-                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onOpenNote(n.rel, data.root) } }}
+                  aria-label={`${onSelectNote ? 'Show' : 'Open'} ${n.title} (${kindName(n.kind)}, ${n.degree} connection${n.degree === 1 ? '' : 's'}${dashedRels?.has(n.rel) ? ', restricted' : ''})`}
+                  aria-pressed={onSelectNote ? n.rel === selectedRel : undefined}
+                  data-restricted={dashedRels?.has(n.rel) || undefined}
+                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(n) } }}
                   onFocus={() => focusOn(n.rel)}
                   onBlur={() => setHover(h => (h === n.rel ? null : h))}
                   className={cn('outline-none transition-opacity duration-fast', faded && 'opacity-20')}
                 >
-                  {(isFocus || (searching && matchSet.has(n.rel))) && (
+                  {(isFocus || n.rel === selectedRel || (searching && matchSet.has(n.rel))) && (
                     <circle cx={p.x} cy={p.y} r={r + 3.5 / v.k} className="fill-none stroke-accent" strokeWidth={2 / v.k} />
                   )}
-                  <circle cx={p.x} cy={p.y} r={r} className={cn(toneOf(n.kind).fill, 'stroke-surface-1')} strokeWidth={1.2 / v.k} />
+                  {dashedRels?.has(n.rel) ? (
+                    // Restricted (obj 902314): a pale dot inside a dashed ring, so it reads as "not everyone sees this".
+                    <>
+                      <circle cx={p.x} cy={p.y} r={r} className={cn(toneOf(n.kind).fill, 'opacity-35')} />
+                      <circle cx={p.x} cy={p.y} r={r} className="fill-none stroke-fg-2" strokeWidth={1.4 / v.k} strokeDasharray={`${2.5 / v.k} ${2 / v.k}`} />
+                    </>
+                  ) : (
+                    <circle cx={p.x} cy={p.y} r={r} className={cn(toneOf(n.kind).fill, 'stroke-surface-1')} strokeWidth={1.2 / v.k} />
+                  )}
                 </g>
               )
             })}
@@ -521,7 +551,7 @@ export function WorkspaceGraph({
             </div>
             <div className="mt-0.5 text-sm font-medium leading-snug text-fg-0">{focusNode.title}</div>
             <div className="mt-0.5 text-xs text-fg-2">
-              {focusNode.degree} connection{focusNode.degree === 1 ? '' : 's'} · click to open
+              {focusNode.degree} connection{focusNode.degree === 1 ? '' : 's'}{dashedRels?.has(focusNode.rel) ? ' · restricted' : ''} · click to {onSelectNote ? 'see details' : 'open'}
             </div>
           </div>
         )}
@@ -542,10 +572,18 @@ export function WorkspaceGraph({
       </div>
 
       <p className="text-xs leading-relaxed text-fg-3">
-        Bigger dots link to more pages. Hover a page to light up what it connects to, click to open it, drag it to pull its
+        Bigger dots link to more pages. Hover a page to light up what it connects to, click to {onSelectNote ? 'see its details' : 'open it'}, drag it to pull its
         neighbours along. Dashed lines are “cited by a source” only.
         {data.truncated && ` The ${data.nodes.length} best-connected of ${data.counts.pages} pages are drawn.`}
         {!!data.counts.unresolved && ` ${data.counts.unresolved} link${data.counts.unresolved === 1 ? ' points' : 's point'} at a page that is not in this Context.`}
+        {data.truncated && onShowMore && (
+          <>
+            {' '}
+            <button type="button" onClick={onShowMore} className="font-medium text-accent-text underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus">
+              Show more pages
+            </button>
+          </>
+        )}
       </p>
     </div>
   )

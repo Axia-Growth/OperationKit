@@ -112,11 +112,13 @@ export function Modal({
           return panel.querySelector<HTMLElement>('[data-autofocus]') ?? panel.querySelector<HTMLElement>(FOCUSABLE) ?? panel
         }}
         className={cn(
-          'fixed z-50 m-0 overflow-y-auto border border-line bg-surface-1 p-0 text-fg-0 shadow-float outline-none',
+          // Calm (obj 902310): raised panel, line-default hairline, modal /
+          // drawer elevation; the drawer sits flush on the right edge.
+          'fixed z-50 m-0 overflow-y-auto border border-line-default bg-raised p-0 text-primary outline-none',
           isSheet
-            ? 'cc-sheet-in sm:cc-drawer-in inset-x-0 bottom-0 top-auto max-h-[88vh] w-full max-w-none rounded-t-2xl sm:inset-y-0 sm:left-auto sm:right-0 sm:h-full sm:max-h-none sm:w-[440px] sm:rounded-none sm:rounded-l-2xl sm:border-y-0 sm:border-r-0'
+            ? 'cc-sheet-in sm:cc-drawer-in shadow-drawer inset-x-0 bottom-0 top-auto max-h-[88vh] w-full max-w-none rounded-t-xl sm:inset-y-0 sm:left-auto sm:right-0 sm:h-full sm:max-h-none sm:w-[440px] sm:rounded-none sm:border-y-0 sm:border-r-0'
             : cn(
-                'cc-pop-in inset-0 m-auto h-fit max-h-[88vh] w-[calc(100%-2rem)] rounded-xl',
+                'cc-pop-in shadow-modal inset-0 m-auto h-fit max-h-[88vh] w-[calc(100%-2rem)] rounded-xl',
                 MODAL_WIDTH[size],
                 placement === 'top' && TOP_PLACEMENT,
               ),

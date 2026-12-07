@@ -13,8 +13,8 @@
  * (MENTOR_SERVICE_TOKEN bridge), but exposed as a reusable middleware so the
  * three surfaces share one implementation.
  */
-import crypto from 'crypto'
 import type { Request, Response } from 'express'
+import { safeEqual } from '../lib/crypto-util.js'
 
 // Non-production fallback so local dev / the Vitest suite / first-party callers
 // all agree on a value without requiring Doppler. This is NOT a production
@@ -46,14 +46,6 @@ export function assertInternalApiSecret(): void {
         '(routines, deploy/restart, test-credentials fetch) would otherwise be unauthenticated.'
     )
   }
-}
-
-/** Constant-time string compare; false (not throw) on length mismatch. */
-function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a, 'utf8')
-  const bb = Buffer.from(b, 'utf8')
-  if (ab.length !== bb.length) return false
-  return crypto.timingSafeEqual(ab, bb)
 }
 
 /**

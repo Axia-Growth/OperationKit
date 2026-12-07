@@ -20,34 +20,51 @@
  * existing /message and /status routes; /message accepts the same relation
  * (routes/internal-hermes.ts). Every use and every refusal is audit-logged.
  */
-import type { Router } from 'express'
+import type { Request, Response, Router } from 'express'
 import type { Objective } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
 import { sessionTokenFromHeaders, verifySessionToken } from '../lib/session-trust.js'
+import { sessionTokenRequestRefusal } from '../lib/session-token-guard.js'
 import { cardSessionFullAccess, fullAccessActive, getFullAccess, protectedCardRefusal, writeFullAccessAudit } from '../services/agent-chat/bot-full-access.js'
 import { botOwnershipRefusal, ownerBotName } from '../services/agent-chat/full-access-tools.js'
 import { findAgent } from '../services/agent-chat/engine.js'
 import { broadcast } from '../ws/index.js'
-import { logActivity } from './feed.js'
+import { logActivity } from '../services/activity-log.js'
 
 interface CallerCard { id: number; workspace: string; agent_context: string | null }
 
-/** The calling card, from its session token. null = no valid token. */
-function callerCard(headers: Record<string, string | string[] | undefined>): CallerCard | null {
+const NO_TOKEN = 'Send this card\'s session token: -H "X-CC-Session-Token: $CC_SESSION_TOKEN".'
+
+/**
+ * The calling card, from its session token. Sends the refusal itself and
+ * returns null: 401 for no/invalid token or a gone card, and (audit F4) 403 for
+ * a token presented from off the box or a reviewer's read-only token on a
+ * route that writes.
+ */
+function callerCard(req: Request, res: Response, opts: { write?: boolean } = {}): CallerCard | null {
   let claims = null
-  try { claims = verifySessionToken(sessionTokenFromHeaders(headers)) } catch { claims = null }
-  if (!claims) return null
+  try { claims = verifySessionToken(sessionTokenFromHeaders(req.headers as Record<string, string | string[] | undefined>)) } catch { claims = null }
+  if (!claims) {
+    res.status(401).json({ error: NO_TOKEN })
+    return null
+  }
+  const refusal = sessionTokenRequestRefusal(req, claims, opts)
+  if (refusal) {
+    res.status(refusal.status).json({ error: refusal.error, code: refusal.code })
+    return null
+  }
   const row = getDb().prepare('SELECT id, workspace, agent_context FROM objectives WHERE id = ? AND deleted_at IS NULL').get(claims.objectiveId) as CallerCard | undefined
-  return row ?? null
+  if (!row) {
+    res.status(401).json({ error: NO_TOKEN })
+    return null
+  }
+  return row
 }
 
 export function registerInternalFullAccessRoutes(router: Router): void {
   router.get('/full-access', (req, res) => {
-    const card = callerCard(req.headers)
-    if (!card) {
-      res.status(401).json({ error: 'Send this card\'s session token: -H "X-CC-Session-Token: $CC_SESSION_TOKEN".' })
-      return
-    }
+    const card = callerCard(req, res)
+    if (!card) return
     const slug = cardSessionFullAccess(card.id, card.workspace)
     if (!slug) {
       res.json({ card: card.id, workspace: card.workspace, bot: card.agent_context, full_access: false })
@@ -67,11 +84,8 @@ export function registerInternalFullAccessRoutes(router: Router): void {
   })
 
   router.post('/full-access/cards/:id/take-over', (req, res) => {
-    const from = callerCard(req.headers)
-    if (!from) {
-      res.status(401).json({ error: 'Send this card\'s session token: -H "X-CC-Session-Token: $CC_SESSION_TOKEN".' })
-      return
-    }
+    const from = callerCard(req, res, { write: true })
+    if (!from) return
     const db = getDb()
     const id = Number(req.params.id)
     const target = Number.isInteger(id) && id > 0

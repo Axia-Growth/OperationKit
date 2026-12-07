@@ -39,7 +39,7 @@
 import fs from 'fs'
 import path from 'path'
 import { knowledgeBaseRoot } from './knowledge-base-root.js'
-import { getWorkspace, listWorkspaces } from '../services/workspaces.js'
+import { listWorkspaces } from '../services/workspaces.js'
 
 /** Workspace slugs are folder names. Anything else (``..``, ``/``, NUL) is refused. */
 export const WORKSPACE_SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/i

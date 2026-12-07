@@ -312,3 +312,43 @@ describe('buildReviewerArtifactBlock (unit)', () => {
     expect(block).toMatch(/No branch, PR, or final summary was recorded/i)
   })
 })
+
+// obj 901973 — a jailed reviewer has no objective-memory folder on disk, so the
+// artifact path reads "No such file or directory" (#901888). It gets the text inline.
+describe('buildReviewerArtifactBlock — jailed reviewer gets the artifact inline (obj 901973)', () => {
+  const prev = process.env.SESSION_ISOLATION
+  afterEach(() => {
+    if (prev === undefined) delete process.env.SESSION_ISOLATION
+    else process.env.SESSION_ISOLATION = prev
+  })
+
+  it('inlines the artifact text in an untrusted frame when jailed', () => {
+    process.env.SESSION_ISOLATION = 'docker'
+    const id = 707061
+    writeArtifactFor(id, `# Artifact\nShipped PR #42; see my ${SCRATCH_BASENAME} for notes.\n`)
+    const block = buildReviewerArtifactBlock(makeObjective({ id } as Partial<Objective>))
+    expect(block).toContain('cannot open that path')
+    expect(block).toContain('Shipped PR #42')
+    expect(block).toContain('source="worker-artifact"')
+    // The mask holds for inlined text too.
+    expect(block).not.toContain(SCRATCH_BASENAME)
+  })
+
+  it('does not inline when not jailed (the reviewer reads the file)', () => {
+    process.env.SESSION_ISOLATION = 'tmux'
+    const id = 707062
+    writeArtifactFor(id, '# Artifact\nShipped PR #43.\n')
+    const block = buildReviewerArtifactBlock(makeObjective({ id } as Partial<Objective>))
+    expect(block).toContain(objectiveArtifactPath(id))
+    expect(block).not.toContain('Shipped PR #43')
+  })
+
+  it('caps a huge artifact', () => {
+    process.env.SESSION_ISOLATION = 'docker'
+    const id = 707063
+    writeArtifactFor(id, 'x'.repeat(70_000))
+    const block = buildReviewerArtifactBlock(makeObjective({ id } as Partial<Objective>))
+    expect(block).toContain('truncated at 60000 characters')
+    expect(block.length).toBeLessThan(70_000)
+  })
+})

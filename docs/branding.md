@@ -1,30 +1,37 @@
 # Branding your install
 
-Every install ships with the Operation Kit brand 1.0 ("circle O") defaults —
-Ultramarine accent on neutral GitHub-style surfaces, light theme by default
-with a dark toggle, the OK wordmark/icon/favicon. You can re-brand without
+Every install ships with the Operation Kit defaults — the Calm design
+tokens (obj 902309): a black-and-white core with one Blue accent, light theme
+by default with a dark toggle, the OK logo kit (mark, horizontal and stacked
+lockups, each for light and dark backgrounds) and favicon. You can re-brand without
 touching code or rebuilding
 the container: set env vars, drop in a config file, or use the
 Settings > Branding admin panel.
 
 ## White-labeling = one accent + your logo
 
-The UI follows the GitHub / enterprise-tool model (obj 900750): every page
-background, card, sidebar, border and line of text is a **neutral grey** in
-both light and dark mode, and the brand appears in exactly one place — the
-**primary accent**. It is used for primary buttons, links, focus rings, the
-selected-item marker and the "Needs you" state; never as a page, card or
-sidebar fill.
+The UI follows the Calm design (obj 902309): every page background, card,
+sidebar, border and line of text is a **neutral grey** in both light and dark
+mode, and the brand appears in exactly one place — the **accent token set**
+(`--accent-solid`, `-solid-hover`, `-solid-press`, `-tint`, `-on-solid`,
+`-text`, `-focus`). It is used for primary buttons, links, focus rings and the
+selected-item marker; never as a page, card or sidebar fill. Status colours
+are separate and never follow the brand: "Needs you" is orange (`--sig-needs`)
+and "Ready for review" is violet (`--sig-review`).
 
 So re-branding an install is:
 
 1. Set the **accent** (one hex — env, config file or the Branding panel).
-2. Upload a **wordmark / icon / favicon** (or leave the defaults).
+2. Upload your **logos / favicon** (or leave the defaults).
 
-That's it. The hover and pressed shades, the text-on-accent colour (white or
-near-black, whichever reads better) and a per-theme **accent text** colour
-that clears WCAG AA 4.5:1 on both the light and dark grounds are **derived**
-from that one hex (`app/shared/brand-color.ts`, `deriveAccent`). Set any of
+That's it. The hover and pressed shades, the text-on-accent colour, a
+per-theme **accent text** colour that clears WCAG AA 4.5:1 on both the light
+and dark grounds, and the focus-ring colour are **derived** from that one hex
+(`app/shared/brand-color.ts`, `deriveAccent`). Text on a solid accent is
+**white** whenever white reads at 3:1 or better (WCAG AA for large text and
+controls) — the Blue default and most brand colours — and flips to black only
+on light brand colours such as yellow (`onSolidFor`). The server's first paint
+and the client publish the same variables (`brandCssVars`). Set any of
 them explicitly only if you want to override the derivation — the panel shows
 them as "Auto (from accent)" until you do.
 
@@ -33,25 +40,35 @@ them as "Auto (from accent)" until you do.
 | What | Default |
 |---|---|
 | Product name | `Operation Kit` |
-| Accent (primary) — **the one brand lever** | `#2B2BE8` (Ultramarine) |
-| Accent hover / pressed | derived from the accent (`#2727C9` / `#2323A9` for the default) |
-| Text-on-accent | derived (`#FFFFFF` for the default) |
-| Success color (light, dark) — semantic, not brand | `#1A7F37` / `#3FB950` |
-| Danger color (light, dark) — semantic, not brand | `#D1242F` / `#F85149` |
-| Wordmark (light bg, dark bg) | shipped OK wordmark SVGs |
-| Icon (sign-in mark, app icons) | shipped OK icon SVG |
+| Accent (primary) — **the one brand lever** | `#1084FE` (Calm Blue) |
+| Accent hover / pressed | `#0572E0` / `#0460C2` for the default; derived from any other accent |
+| Text-on-accent | `#FFFFFF` for the default; derived (white or black by contrast) |
+| Success color (light, dark) — semantic, not brand | `#1F8A4C` / `#4FBF7F` |
+| Danger color (light, dark) — semantic, not brand | `#D12B2B` / `#F26B6B` |
+| Wordmark — horizontal lockup (light bg, dark bg) | shipped OK wordmark SVGs |
+| Icon — the mark (light bg, dark bg; sign-in mark, app icons) | shipped OK icon SVGs |
+| Stacked logo (light bg, dark bg) | shipped OK stacked SVGs |
 | Favicon | shipped OK favicon |
 
-Success / danger (plus warning `#9a6700` and info `#0969da`) are **status**
+The Calm "Clay" brand (`#C8643F`, hover `#B35535`, press `#9A4729`) is the
+design's alternate brand; `app/client/src/lib/accent-whitelabel.test.tsx`
+swaps it in and checks the primary button turns Clay with white text.
+
+Success / danger (plus warning, needs-you orange, review violet and info) are **status**
 colours — they carry meaning, not brand, and most installs never change them
 (the panel keeps them under "Advanced").
 
 Everything else in the UI (neutral surfaces, text, hairlines, the status
 pipeline, agent-identity colors) lives in CSS custom properties in
-`app/client/src/index.css` — there is no other hardcoded brand color to hunt
-down; Tailwind's color theme (`app/client/tailwind.config.ts`) resolves every
-utility class (`bg-surface-0`, `text-accent`, …) to the same custom
-properties, for both light and dark (`[data-theme="dark"]`).
+`app/client/src/index.css`, named after the Calm Figma variables (`--bg-canvas`,
+`--text-secondary`, `--line-default`, `--sig-needs-tint`, …) — there is no
+other hardcoded brand color to hunt down; Tailwind's theme
+(`app/client/tailwind.config.ts`) resolves every utility class (`bg-canvas`,
+`text-primary`, `bg-sig-needs-tint`, `bg-accent-solid`, and the older
+`bg-surface-0`, `text-accent`, …) to the same custom properties, for both
+light and dark (`[data-theme="dark"]`). Type (`text-page-title` … `text-mono`,
+Inter + JetBrains Mono), radius (`rounded-xs` … `rounded-pill`) and elevation
+(`shadow-popover`, `shadow-modal`, `shadow-drawer`) are tokens too.
 
 ## Precedence (highest wins)
 
@@ -100,7 +117,9 @@ panel saved all eight tokens on every Save, so an older
 `config/branding.json` may still hold the previous shipped defaults
 (`accentHover #2727C9`, `accentPress #2323A9`, `accentFg #F3F0E8`,
 `verify #0B7643`, `verifyOnDark #63D18F`, `caution #BD321B`,
-`cautionOnDark #F47D67`). Those exact values are read as **unset**
+`cautionOnDark #F47D67`), or the obj-900750 defaults that shipped before the
+Calm redesign (`accent #2B2BE8`, `verify #1A7F37`, `verifyOnDark #3FB950`,
+`caution #D1242F`, `cautionOnDark #F85149`). Those exact values are read as **unset**
 (`LEGACY_DEFAULT_TOKENS` in `branding-config.ts`), so changing only the
 accent still re-derives every shade, and the next panel Save removes them
 from the file. Any other value you set by hand is kept.
@@ -121,11 +140,17 @@ frozen into the file.
 
 ## Logos, icon & favicon
 
-Upload a wordmark (full logo, optionally a separate dark-background variant),
-an icon (square mark — used on the sign-in page and to derive the favicon/app
-icons), and/or a favicon, from the Branding panel. SVG, PNG or ICO, 2MB max.
-Uploads land in the install's data dir (next to the SQLite DB, under
-`branding/`) and are served from `GET /api/branding/{wordmark,wordmark-dark,icon,favicon}`
+The logo kit has four orientations — the mark on a light background, the
+mark on a dark background, the horizontal lockup and the stacked lockup — and
+the app picks the right file per theme (`pickLogo` in
+`app/client/src/components/BrandLogo.tsx`). Upload a wordmark (horizontal
+lockup, optionally a separate dark-background variant), an icon (square mark —
+used on the sign-in page and to derive the favicon/app icons) and its
+dark-background variant, a stacked logo (light and dark), and/or a favicon,
+from the Branding panel. SVG, PNG or ICO, 2MB max. A dark-background file you
+leave unset falls back to the light one. Uploads land in the install's data
+dir (next to the SQLite DB, under `branding/`) and are served from
+`GET /api/branding/{wordmark,wordmark-dark,icon,icon-dark,stacked,stacked-dark,favicon}`
 — falling back to the shipped Operation Kit default for any slot you haven't
 set. Clear a slot in the panel to revert just that asset to the default.
 
@@ -153,7 +178,7 @@ A capable agent will: fetch the site, pick out the primary brand color (and
 a sensible hover/pressed shade), grab the logo/favicon assets, and either set
 `OK_BRAND_*` env vars or write `config/branding.json`, plus drop the logo
 files via the Branding panel's upload endpoints (`POST
-/api/branding/upload/{wordmark,wordmark-dark,icon,favicon}`) or directly into
+/api/branding/upload/{wordmark,wordmark-dark,icon,icon-dark,stacked,stacked-dark,favicon}`) or directly into
 the install's `branding/` data directory.
 
 ## Custom domain

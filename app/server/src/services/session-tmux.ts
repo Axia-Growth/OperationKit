@@ -2,13 +2,16 @@
  * tmux spawn wrapper — extracted from session-manager.ts (behavior frozen).
  * Does not own the live-session table; that lives in session-registry.ts.
  */
-import { BROKER_BIN_DIRNAME, connectorBrokerSessionEnv, ensureConnectorBrokerShims } from './connector-broker-shims.js'
+import { BROKER_BIN_DIRNAME, connectorBrokerSessionEnv, ensureConnectorBrokerShims, ghGuardSessionEnv } from './connector-broker-shims.js'
 import { CONNECTOR_CREDENTIAL_ENV, GOOGLE_BROKER_ENV, MCP_TOKEN_ENV_PREFIX, stripConnectorCredentials } from '../lib/connector-credential-env.js'
 import { withheldUnsetLine } from './bot-session-scope.js'
+import { reviewerUnsetLines, stripReviewerServiceSecrets } from '../lib/reviewer-session-env.js'
+import { secretStoreKeyNames } from './secrets-store.js'
 import { execFileSync, execSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
-import { PROJECTS_DIR, SECOND_BRAIN_DIR, AI_WORKSPACE_DIR } from '../config.js'
+import { PROJECTS_DIR, AI_WORKSPACE_DIR } from '../config.js'
+import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
 import { canonicalRootEnv } from './design-context.js'
 import { getModelEngine } from './model-registry.js'
 import { buildClaudeCommand, CODEX_HOME_DIR, codexConfigHome } from './session-spawn-command.js'
@@ -38,30 +41,40 @@ import { resolveJailWorkspace, ensureJailScratchDir, applyJailOwnership, JAIL_UI
 import { resolveJailGitMount, jailGitSafeDirEnv, ensureJailGitWritable, type JailGitMount } from './worktree-gitdir.js'
 import { buildWorkdirGuard } from './session-startup-failure.js'
 import { stageUploadsIntoJail, rewriteUploadPaths } from './jail-uploads.js'
+import { stageSeatLoginForJail } from './jail-seat-login.js'
 import type { SeatMount } from './seat-credentials.js'
 import { planJailCardBrowser, planTmuxCardBrowser, refusedBrowserEnv, type CardBrowserPlan } from './card-browser-spawn.js'
 import { buildCardBrowserPromptBlock } from '../lib/card-browser.js'
 import { renderEnvExports } from '../lib/shell-quote.js'
+import {
+  REVIEWER_TEST_TOOLING_ENV, installReviewerTestTooling, reviewerTestToolingPreStep, type ReviewCheckoutTarget,
+} from '../lib/reviewer-test-tooling.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 // ── `~`-home false-negative fix (obj 532 / 553) ──
 // Spawned sessions run as OS user `ccuser` with HOME pointed at a per-account
 // scratch dir (its seat's HOME). So a session that types `~/second-brain/...`
-// expands `~` to that scratch home — NOT /home/operator — and the path "does not
+// expands `~` to that scratch home — NOT the install home — and the path "does not
 // exist", producing false-negative reviews (obj 532's first ai_review failed this
-// way). We cannot set HOME=/home/operator (each account needs its own Claude OAuth
+// way). We cannot set HOME to the install home (each account needs its own Claude OAuth
 // config + Playwright profile under its own HOME), so instead we drop convenience
 // symlinks INTO each account home so `~/second-brain`, `~/projects`, and
-// `~/ai-workspace` resolve to the real /home/operator roots. Idempotent; skips any
+// `~/ai-workspace` resolve to the install's real roots. Idempotent; skips any
 // name already occupied by a real (non-symlink) entry. Combined with the canonical
 // root env vars (canonicalRootEnv) injected at spawn, both `~`-relative and
-// env-based absolute paths now land on /home/operator.
-const canonicalLinkTargets: Record<string, string> = {
-  'second-brain': SECOND_BRAIN_DIR,
-  projects: PROJECTS_DIR,
-  'ai-workspace': AI_WORKSPACE_DIR,
+// env-based absolute paths now land on the install's roots.
+// obj 902485: `~/second-brain` points at the install's knowledge base
+// (`knowledgeBaseRoot()`, read per call): the same folder every knowledge tool
+// uses, including the /app/data knowledge base on an install with no vault.
+function canonicalLinkTargets(): Record<string, string> {
+  return {
+    'second-brain': knowledgeBaseRoot(),
+    projects: PROJECTS_DIR,
+    'ai-workspace': AI_WORKSPACE_DIR,
+  }
 }
 function ensureCanonicalRootLinks(homeDir: string): void {
-  for (const [name, target] of Object.entries(canonicalLinkTargets)) {
+  for (const [name, target] of Object.entries(canonicalLinkTargets())) {
     const linkPath = path.join(homeDir, name)
     try {
       const cur = fs.lstatSync(linkPath, { throwIfNoEntry: false } as { throwIfNoEntry: false })
@@ -102,8 +115,15 @@ export const JAIL_HOME_ROOT = JAIL_HOME_ROOT_CANONICAL
 function linkTranscript(canonicalPath: string, jailPath: string): void {
   try {
     let existing = ''
-    try { existing = fs.readFileSync(canonicalPath, 'utf8') } catch { /* nothing yet */ }
-    fs.writeFileSync(jailPath, existing)
+    // obj 902465: a resumed session's canonical path may already be a link
+    // into its jail HOME; read it through the guard, never blindly.
+    try { existing = readTranscriptSync(canonicalPath, 'utf8') } catch { /* nothing yet, or refused */ }
+    // Never write THROUGH whatever sits at the jail-side name: the jail owns
+    // `.cc/`, so it may be a planted link to a host file (obj 902465).
+    const scriptDir = path.dirname(jailPath)
+    if (!fs.lstatSync(scriptDir).isDirectory()) throw new Error(`${scriptDir} is not a real directory`)
+    fs.rmSync(jailPath, { force: true })
+    fs.writeFileSync(jailPath, existing, { flag: 'wx' })
     // obj 900038: the jail uid owns its transcript; nothing else on the host
     // needs write access to it, and 0666 inside a shared /tmp made every
     // session's live transcript writable by every other session.
@@ -404,12 +424,25 @@ export function spawnInTmux(opts: {
   gitCommonDir?: string               // obj 900829: trusted <project>/.git of worktreeRoot — jail mode mounts it so the worktree's .git pointer resolves
   objectiveId?: number | string       // required when SESSION_ISOLATION=docker — names the jail `ok-jail-<id>`
   seatEnv?: Record<string, string>    // seat pool v2: the assigned seat's sign-in env (a pasted token)
-  seatMount?: SeatMount | null        // seat pool v2: sandboxed Codex/Grok seat login dir to bind into the jail
+  seatMount?: SeatMount | null        // seat pool v2: sandboxed Codex/Grok/Antigravity seat login dir to bind into the jail
   cardBrowser?: boolean               // obj 901029/901075: a WORKER spawn — try to give it the locked-down browser (every card; no per-card switch)
   /** obj 901075 (internal): the browser jail could not be started; this is the retry on the stock image. */
   browserFallbackReason?: string
+  /** obj 901974: an AI reviewer — no service secret or store connection string in its env, inherited or passed. */
+  reviewerEnv?: boolean
+  /**
+   * obj 902428: an AI reviewer gets the lockfile installer (`$CC_REVIEWER_TEST_TOOLING`);
+   * in jail mode with a `target` PR, also a pre-installed clone (`$CC_REVIEW_CHECKOUT`).
+   */
+  reviewerTestTooling?: { target: ReviewCheckoutTarget | null }
 }): string {
-  const { sessionId, homeDir, workdir, prompt, jsonlPath, logPath, env, effort, model, resumeSessionId, settingsPath, worktreeRoot, gitCommonDir, objectiveId, seatEnv, seatMount, cardBrowser, browserFallbackReason } = opts
+  const { reviewerEnv } = opts
+  const { sessionId, homeDir, workdir, prompt, jsonlPath, logPath, env: rawEnv, effort, model, resumeSessionId, settingsPath, worktreeRoot, gitCommonDir, objectiveId, seatEnv, seatMount, cardBrowser, browserFallbackReason } = opts
+  // obj 901974: a reviewer's caller env is stripped again here (second wall
+  // after buildSpawnEnv), BEFORE the seat sign-in, browser and broker env are
+  // added — those are what the reviewer runs on and stay.
+  const env: Record<string, string> = reviewerEnv ? { ...rawEnv } : rawEnv
+  if (reviewerEnv) stripReviewerServiceSecrets(env, secretStoreKeyNames())
   let { mcpConfigPath } = opts
   // SESSION_ISOLATION=docker → sibling-container jail. Unset/`tmux` (Operator's live
   // droplet default) keeps every line below byte-identical to the pre-flag path.
@@ -419,7 +452,7 @@ export function spawnInTmux(opts: {
   // ── Jail-mode path plan (SESSION_ISOLATION=docker) ──
   // The frozen mount set (PRD §6.2) gives the jail exactly TWO binds: its own
   // worktree at /workspace and its own HOME at /home/jailuser. /tmp/cc-scripts
-  // and /home/operator/transcripts are NOT visible inside. So in jail mode the
+  // and the host transcript dir are NOT visible inside. So in jail mode the
   // wrapper script, prompt file and transcripts are written into the HOME bind
   // (host side) and referenced by their container-side paths in the script; the
   // caller's canonical transcript paths are then symlinked onto them so every
@@ -506,7 +539,7 @@ export function spawnInTmux(opts: {
   }
 
   // `~`-home fix: ensure ~/second-brain, ~/projects, ~/ai-workspace in this
-  // account home resolve to the real /home/operator roots before the session starts.
+  // account home resolve to the install's real roots before the session starts.
   ensureCanonicalRootLinks(homeDir)
 
   fs.mkdirSync(TMUX_SCRIPT_DIR, { recursive: true })
@@ -537,12 +570,12 @@ export function spawnInTmux(opts: {
   if (useJail) applyJailOwnership(promptFile, 'jail-read')
   else fs.chmodSync(promptFile, 0o666)
 
-  // Build env exports for the wrapper script. Canonical /home/operator roots are
+  // Build env exports for the wrapper script. Canonical install roots are
   // merged in (caller env wins on collision) so every session can reference the
   // real vault/projects/workspace via env vars instead of brittle `~` expansion.
   // Isolated sessions (obj 1059): expose the worktree root to the PreToolUse guard.
-  // In jail mode the canonical /home/operator roots are NOT injected: the frozen
-  // mount set does not expose /home/operator, so PROJECTS_DIR / SECOND_BRAIN_DIR /
+  // In jail mode the canonical install roots are NOT injected: the frozen
+  // mount set does not expose the host home, so PROJECTS_DIR / SECOND_BRAIN_DIR /
   // AI_WORKSPACE_DIR would be dangling pointers inside the jail and reproduce
   // exactly the "path does not exist" false negative they were added to fix
   // (obj 532/553). CC_WORKTREE_ROOT becomes the container-side /workspace.
@@ -573,6 +606,28 @@ export function spawnInTmux(opts: {
       Object.assign(fullEnv, connectorBrokerSessionEnv(fullEnv, binGuest))
     } catch (err) {
       console.warn(`[session-manager] GitHub broker helper not installed for ${sessionId}:`, (err as Error).message)
+    }
+  } else {
+    // obj 901971: the gh shim's admin-merge guard covers an unbrokered session
+    // too (an install's own bot login can be a repo admin as well).
+    const binHost = path.join(scriptDirHost, BROKER_BIN_DIRNAME)
+    const binGuest = useJail ? `${scriptDirGuest}/${BROKER_BIN_DIRNAME}` : binHost
+    try {
+      ensureConnectorBrokerShims(binHost)
+      fs.chmodSync(binHost, 0o755)
+      Object.assign(fullEnv, ghGuardSessionEnv(fullEnv, binGuest))
+    } catch (err) {
+      console.warn(`[session-manager] gh admin-merge guard not installed for ${sessionId}:`, (err as Error).message)
+    }
+  }
+  // obj 902428: the reviewer's lockfile installer sits beside its wrapper (no secret in it).
+  let testToolingGuest: string | undefined
+  if (opts.reviewerTestTooling) {
+    const host = path.join(scriptDirHost, `${sessionId}.test-tooling.sh`)
+    if (installReviewerTestTooling(host)) {
+      if (useJail) applyJailOwnership(host, 'jail-read')
+      testToolingGuest = useJail ? `${scriptDirGuest}/${sessionId}.test-tooling.sh` : host
+      fullEnv[REVIEWER_TEST_TOOLING_ENV] = testToolingGuest
     }
   }
   const engine = getModelEngine(model)
@@ -696,6 +751,11 @@ export function spawnInTmux(opts: {
   const unsetSigning = env.CC_STRIP_SIGNING_SECRETS === '1' ? '\nunset JWT_SECRET CC_JWT_SECRET' : ''
   // obj 901330: a scoped bot must not inherit withheld store keys from the tmux server env.
   const unsetWithheld = withheldUnsetLine(fullEnv)
+  // obj 901974: tmux mode inherits the tmux server env (every store key the
+  // server hydrated at boot). A reviewer wrapper drops all of them, and every
+  // inherited secret- or connection-string-shaped name, before its own exports.
+  // Jail mode needs none of this: the jail env is exactly the --env-file.
+  const unsetReviewer = reviewerEnv && !useJail ? `\n${reviewerUnsetLines(secretStoreKeyNames())}` : ''
   fs.writeFileSync(scriptFile, `#!/bin/bash
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY GOOGLE_API_KEY XAI_API_KEY GROK_CODE_XAI_API_KEY${unsetSigning}${unsetWithheld}
 unset CARD_BROWSER_CF_ACCESS_CLIENT_ID CARD_BROWSER_CF_ACCESS_CLIENT_SECRET
@@ -707,7 +767,7 @@ for __cc_v in $(compgen -e); do case "$__cc_v" in ${MCP_TOKEN_ENV_PREFIX}*) unse
 # D2 (obj 900540): the secrets-store KEK is the server's alone. A tmux server
 # started from a container env that still carries the legacy SECRETS_MASTER_KEY
 # must not hand it to a session.
-unset SECRETS_MASTER_KEY SECRETS_KEK_FILE SECRETS_KEK_PROVIDER
+unset SECRETS_MASTER_KEY SECRETS_KEK_FILE SECRETS_KEK_PROVIDER${unsetReviewer}
 # Run session work at lower CPU priority so heavy concurrent sessions don't
 # starve the control plane — the Node web server + state-poller stay at nice 0
 # and the UI keeps responding. Self-renice (raising OWN niceness) needs no
@@ -730,11 +790,16 @@ ${buildWorkdirGuard({
   logGuest: JSON.stringify(logGuest),
   jsonlGuest: JSON.stringify(jsonlGuest),
   sessionId,
-})}
+})}${useJail && testToolingGuest ? reviewerTestToolingPreStep({
+  scriptGuest: testToolingGuest,
+  logGuest,
+  checkoutGuest: `${JAIL_HOME_PATH}/review-checkout`,
+  target: opts.reviewerTestTooling?.target ?? null,
+}) : ''}
 echo "[wrapper] Prompt file size: $(wc -c < ${JSON.stringify(promptFileGuest)})" >> ${JSON.stringify(logGuest)}
 ${runLine}
 EXIT_CODE=${piped ? '${PIPESTATUS[0]}' : '$?'}
-rm -f ${JSON.stringify(promptFileGuest)} ${JSON.stringify(scriptFileGuest)}${useJail ? ` ${JSON.stringify(`${scriptDirGuest}/${sessionId}.env`)}` : ''} 2>/dev/null || true
+rm -f ${JSON.stringify(promptFileGuest)} ${JSON.stringify(scriptFileGuest)}${testToolingGuest ? ` ${JSON.stringify(testToolingGuest)}` : ''}${useJail ? ` ${JSON.stringify(`${scriptDirGuest}/${sessionId}.env`)}` : ''} 2>/dev/null || true
 exit $EXIT_CODE
 `)
   // obj 900038: the wrapper contains `export KEY='value'` for every injected
@@ -749,7 +814,7 @@ exit $EXIT_CODE
   // jsonl, so the death-scan attributes rate limits only to events from THIS
   // segment — not a prior account's events left in the shared jsonl by auto-resume.
   let priorLineCount = 0
-  try { priorLineCount = fs.readFileSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim()).length } catch {}
+  try { priorLineCount = readTranscriptSync(jsonlPath, 'utf-8').split('\n').filter(l => l.trim()).length } catch {}
   spawnSegmentOffset.set(sessionId, priorLineCount)
 
   if (useJail) {
@@ -766,6 +831,13 @@ exit $EXIT_CODE
         `(${jailWorkspace!.reason}) - mounting per-card scratch ${jailWorkspace!.source} at ${JAIL_WORKSPACE_PATH}.`,
       )
     }
+    // obj 902436: a seat login the jail uid cannot read (the Antigravity seat's
+    // ~/.gemini is app-user owned, 0700/0600) is bound as a per-card copy handed
+    // to the jail uid, staged here after the old jail is gone. Throws (fail
+    // closed) when the seat's login dir is missing.
+    const jailSeatMount = seatMount?.copyForJailUser
+      ? stageSeatLoginForJail({ objectiveId: objectiveId!, sessionId, mount: seatMount }).mount
+      : seatMount ? { source: seatMount.source, target: seatMount.target } : undefined
     // obj 900113: on a shared jail network, `localhost:3002` must reach the app.
     const jailNetwork = resolveJailNetwork()
     // obj 900402: optional CLAUDE_CODE_TMPDIR on the disk-backed jail HOME.
@@ -781,7 +853,7 @@ exit $EXIT_CODE
       // the browser seccomp profile; a refused one keeps the stock image (no Chromium).
       image: browserPlan?.jail?.image ?? jailImage(),
       seccompProfile: browserPlan?.jail?.seccompProfile,
-      seatMount: seatMount || undefined,
+      seatMount: jailSeatMount,
       network: jailNetwork || undefined,
       claudeTmpdir: jailClaudeTmpdir || undefined,
       gitMount: jailGitMount,

@@ -13,13 +13,15 @@
  *
  * The internal-only POST is idempotent: if `acceptance_criteria` is already
  * set we return 409 with the existing payload rather than overwriting — this
- * is the lock that lets us trust the rubric across iterations.
+ * is the lock that lets us trust the rubric across iterations. Two exceptions (obj 901972):
+ * a placeholder / near-empty rubric is refused outright, and a card gets exactly ONE re-lock
+ * (a stored placeholder replaced, or `relock: true` + `reason`), audited in activity_log.
  */
 import { Router } from 'express'
-import type { Request } from 'express'
 import { getDb } from '../db/index.js'
 import { requireAuth, type AuthRequest } from '../middleware/auth.js'
 import { userHasWorkspace } from '../middleware/workspace.js'
+import { checkObjectiveAccess } from '../lib/objective-access.js'
 import { rubricForChangedFiles, isBackendOnlyChange } from '../services/design-context.js'
 import {
   resolveFilesTouched,
@@ -37,7 +39,23 @@ import type {
 } from '@operationkit/shared'
 import { isLocalhost } from '../lib/is-localhost.js'
 import { withSandboxCardGuard } from '../lib/card-session-scope.js'
-import { ensureReviewRubric, hasLockedCriteria, parseLockedCriteria } from '../services/review-rubric.js'
+import {
+  describeRubricProblems,
+  ensureReviewRubric,
+  MAX_RUBRIC_RELOCKS,
+  parseLockedCriteria,
+  recordRubricRelock,
+  rubricQuality,
+} from '../services/review-rubric.js'
+
+interface RelockRow {
+  id: number
+  title: string | null
+  description: string | null
+  completion_goal: string | null
+  acceptance_criteria: string | null
+  acceptance_criteria_relocks: number | null
+}
 
 interface ObjectiveReviewRow {
   id: number
@@ -129,22 +147,24 @@ reviewsRouter.get('/:id/prs', (req: AuthRequest, res) => {
 
 // GET /api/objectives/:id/intel — per-session intelligence rows (newest-first).
 // Backs the SessionViewer "skills / sub-agents invoked" surface (obj-2387).
-// Same workspace-scoped access check as /reviews and /prs.
+// Intel exposes session summaries, blockers and file ops, so it takes the
+// owner-level check (checkObjectiveAccess), not just workspace membership.
 reviewsRouter.get('/:id/intel', (req: AuthRequest, res) => {
-  const db = getDb()
-  const obj = db
-    .prepare('SELECT id, workspace FROM objectives WHERE id = ?')
-    .get(req.params.id) as { id: number; workspace: string } | undefined
-  if (!obj) {
+  const id = Number(req.params.id)
+  if (!Number.isInteger(id)) {
+    res.status(400).json({ error: 'invalid id' })
+    return
+  }
+  if (!getDb().prepare('SELECT 1 FROM objectives WHERE id = ?').get(id)) {
     res.status(404).json({ error: 'Objective not found' })
     return
   }
-  const user = req.user!
-  if (user.role !== 'admin' && !userHasWorkspace(user.id, obj.workspace)) {
-    res.status(403).json({ error: `No access to workspace '${obj.workspace}'` })
+  const err = checkObjectiveAccess(req, id)
+  if (err) {
+    res.status(err.status).json({ error: err.error })
     return
   }
-  res.json(getIntelForObjective(obj.id))
+  res.json(getIntelForObjective(id))
 })
 
 // ─── Localhost-only (no auth) routes ────────────────────────────────────────
@@ -152,14 +172,17 @@ reviewsRouter.get('/:id/intel', (req: AuthRequest, res) => {
 export const internalReviewsRouter = Router()
 
 // POST /api/internal/reviews/:id/criteria
-// Body: { criteria: AcceptanceCriterion[] }
+// Body: { criteria: AcceptanceCriterion[], relock?: true, reason?: string }
 // Locks the rubric onto the objective. If already set, 409 + existing payload.
+// obj 901972: a placeholder / near-empty rubric is refused (400 + `problems`). A card gets ONE
+// re-lock: a stored placeholder may be replaced by a real rubric, or a real-looking one with
+// `relock: true` + `reason`. After that, 409 as before.
 internalReviewsRouter.post('/:id/criteria', withSandboxCardGuard((req, res) => {
   if (!isLocalhost(req)) {
     res.status(403).json({ error: 'Internal API: localhost only' })
     return
   }
-  const body = req.body as { criteria?: unknown }
+  const body = req.body as { criteria?: unknown; relock?: unknown; reason?: unknown }
   const criteria = body?.criteria
   if (!Array.isArray(criteria)) {
     res.status(400).json({ error: 'criteria must be an array' })
@@ -181,18 +204,45 @@ internalReviewsRouter.post('/:id/criteria', withSandboxCardGuard((req, res) => {
     }
   }
 
+  const relockAsked = body?.relock === true
+  const reason = typeof body?.reason === 'string' ? body.reason.trim() : ''
+
   const db = getDb()
   const row = db
-    .prepare('SELECT id, acceptance_criteria FROM objectives WHERE id = ?')
-    .get(req.params.id) as { id: number; acceptance_criteria: string | null } | undefined
+    .prepare(
+      `SELECT id, title, description, completion_goal, acceptance_criteria, acceptance_criteria_relocks
+         FROM objectives WHERE id = ?`,
+    )
+    .get(req.params.id) as RelockRow | undefined
   if (!row) {
     res.status(404).json({ error: 'Objective not found' })
     return
   }
-  if (hasLockedCriteria(row.acceptance_criteria)) {
-    // Already locked — return existing payload so the reviewer can proceed. A stored
-    // empty/unparseable value is NOT a lock (obj 901460), so the POST may replace it.
-    res.status(409).json({ error: 'criteria already locked', criteria: parseLockedCriteria(row.acceptance_criteria) })
+  const existing = parseLockedCriteria(row.acceptance_criteria)
+  const existingQuality = existing.length > 0 ? rubricQuality(existing, row) : null
+  const relocksUsed = Number(row.acceptance_criteria_relocks ?? 0)
+  const relockAvailable = relocksUsed < MAX_RUBRIC_RELOCKS
+
+  // A stored empty/unparseable value is NOT a lock (obj 901460), and neither is a stored
+  // placeholder (obj 901972): both may be replaced. Replacing a stored rubric is a RE-LOCK.
+  const isRelock = existing.length > 0
+  if (existingQuality?.ok && !relockAsked) {
+    // Already locked — return existing payload so the reviewer can proceed.
+    res.status(409).json({ error: 'criteria already locked', criteria: existing, relock_available: relockAvailable })
+    return
+  }
+  if (isRelock && !relockAvailable) {
+    res.status(409).json({
+      error: 'criteria already locked and this card\'s one re-lock is used',
+      criteria: existing,
+      relock_available: false,
+      ...(existingQuality && !existingQuality.ok ? { rubric_problems: existingQuality.problems } : {}),
+    })
+    return
+  }
+  if (isRelock && existingQuality?.ok && !reason) {
+    // Swapping a real-looking rubric is the card's only re-lock: say why, so it is auditable.
+    res.status(400).json({ error: 'a re-lock of a real rubric needs a reason (why the locked rubric is wrong for this card)' })
     return
   }
 
@@ -202,11 +252,53 @@ internalReviewsRouter.post('/:id/criteria', withSandboxCardGuard((req, res) => {
     return
   }
 
-  db.prepare(
-    "UPDATE objectives SET acceptance_criteria = ?, updated_at = datetime('now') WHERE id = ?"
-  ).run(JSON.stringify(criteria), row.id)
+  // obj 901972: never lock a placeholder ("test1: simple test") or near-empty bar.
+  const quality = rubricQuality(criteria as AcceptanceCriterion[], row)
+  if (!quality.ok) {
+    res.status(400).json({
+      error: 'placeholder or near-empty rubric refused: write real, checkable criteria taken from the card',
+      problems: quality.problems,
+      detail: describeRubricProblems(quality.problems),
+    })
+    return
+  }
 
-  res.status(201).json({ ok: true, criteria })
+  const json = JSON.stringify(criteria)
+  if (isRelock) {
+    const upd = db.prepare(
+      `UPDATE objectives SET acceptance_criteria = ?, acceptance_criteria_relocks = COALESCE(acceptance_criteria_relocks, 0) + 1,
+              updated_at = datetime('now')
+        WHERE id = ? AND COALESCE(acceptance_criteria_relocks, 0) < ? AND acceptance_criteria IS ?`,
+    ).run(json, row.id, MAX_RUBRIC_RELOCKS, row.acceptance_criteria)
+    if (upd.changes === 0) {
+      const now = db.prepare('SELECT acceptance_criteria FROM objectives WHERE id = ?').get(row.id) as { acceptance_criteria: string | null }
+      res.status(409).json({ error: 'the rubric changed while re-locking; read it again', criteria: parseLockedCriteria(now?.acceptance_criteria), relock_available: false })
+      return
+    }
+    recordRubricRelock(db, row.id, {
+      previous: existing,
+      next: criteria as AcceptanceCriterion[],
+      reason: existingQuality?.ok
+        ? reason
+        : `Locked rubric was a placeholder (${describeRubricProblems(existingQuality?.problems ?? [])})${reason ? `: ${reason}` : ''}`,
+      by: 'reviewer',
+    })
+    res.status(201).json({ ok: true, criteria, relocked: true, relock_available: false })
+    return
+  }
+
+  const upd = db.prepare(
+    `UPDATE objectives SET acceptance_criteria = ?, updated_at = datetime('now')
+      WHERE id = ? AND (acceptance_criteria IS NULL OR TRIM(acceptance_criteria) IN ('', '[]', 'null') OR acceptance_criteria IS ?)`,
+  ).run(json, row.id, row.acceptance_criteria)
+  if (upd.changes === 0) {
+    // A concurrent reviewer locked first — theirs is the lock.
+    const now = db.prepare('SELECT acceptance_criteria FROM objectives WHERE id = ?').get(row.id) as { acceptance_criteria: string | null }
+    res.status(409).json({ error: 'criteria already locked', criteria: parseLockedCriteria(now?.acceptance_criteria), relock_available: relockAvailable })
+    return
+  }
+
+  res.status(201).json({ ok: true, criteria, relocked: false, relock_available: relockAvailable })
 }))
 
 // GET /api/internal/reviews/:id/criteria — return locked rubric (or null).

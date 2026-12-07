@@ -75,7 +75,7 @@ describe('one icon set guard', () => {
 
   it('no hand-copied SVG icons: inline <svg> only for charts and graphs', () => {
     // Data visualisations draw their own SVG; icons come from lucide-react.
-    const allowed = new Set(['components/CostsPage.tsx', 'components/kb-wiki/PageGraph.tsx', 'components/kb-wiki/WorkspaceGraph.tsx'])
+    const allowed = new Set(['components/kb-wiki/PageGraph.tsx', 'components/kb-wiki/WorkspaceGraph.tsx'])
     const withSvg = walk(SRC)
       .filter(f => /\.tsx$/.test(f) && /<svg[\s>]/.test(stripComments(fs.readFileSync(f, 'utf8'))))
       .map(f => path.relative(SRC, f))

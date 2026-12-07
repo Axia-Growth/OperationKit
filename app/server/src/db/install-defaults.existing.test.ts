@@ -4,7 +4,7 @@
  * Built from the checked-in production schema snapshot plus this install's own
  * workspace rows, then booted with the new code: every existing workspace row
  * is byte-for-byte untouched, and the old built-in defaults (CORS origin,
- * preview domain, harness repo, Assistant nudge ON) are carried over ONCE as
+ * preview domain, harness repo, owner name) are carried over ONCE as
  * settings rows, so behaviour does not change. An operator's own setting is
  * never overwritten, and a later edit survives restarts.
  */
@@ -59,7 +59,7 @@ let before: ReturnType<typeof snapshotRows>
 const { initDb, getDb } = await import('./index.js')
 const {
   LEGACY_INSTALL_DEFAULTS, LEGACY_DEFAULTS_MARKER, INSTALL_SETTING, resolveCorsOrigins, resolvePreviewDomain,
-  resolveHarnessRepo, assistantNudgeEnabled, resolveOwnerName,
+  resolveHarnessRepo, resolveOwnerName,
 } = await import('../lib/install-defaults.js')
 
 describe('existing install keeps its workspaces and its old defaults (obj 900803)', () => {
@@ -85,7 +85,6 @@ describe('existing install keeps its workspaces and its old defaults (obj 900803
     expect(get(LEGACY_DEFAULTS_MARKER)).toBe('carried')
     expect(get(INSTALL_SETTING.corsOrigins)).toBe(LEGACY_INSTALL_DEFAULTS[INSTALL_SETTING.corsOrigins])
     expect(get(INSTALL_SETTING.previewDomain)).toBe(LEGACY_INSTALL_DEFAULTS[INSTALL_SETTING.previewDomain])
-    expect(get(INSTALL_SETTING.assistantNudge)).toBe('1')
     expect(get(INSTALL_SETTING.ownerName)).toBe('Operator')
     expect(get(INSTALL_SETTING.harnessRepo)).toBe('Acme/own-fork') // not overwritten
   })
@@ -93,7 +92,6 @@ describe('existing install keeps its workspaces and its old defaults (obj 900803
   it('so the resolved behaviour equals the pre-change defaults', () => {
     expect(resolveCorsOrigins()).toEqual(['https://cc.example.com', 'http://localhost:5173', 'http://localhost:3002'])
     expect(resolvePreviewDomain()).toBe('cc.example.com')
-    expect(assistantNudgeEnabled()).toBe(true)
     expect(resolveHarnessRepo()).toBe('Acme/own-fork')
     // first admin here is a generic 'admin' account: the carried name wins
     expect(resolveOwnerName()).toBe('Operator')
@@ -101,14 +99,13 @@ describe('existing install keeps its workspaces and its old defaults (obj 900803
 
   it('env still wins over the carried settings', () => {
     expect(resolveCorsOrigins({ CORS_ORIGINS: 'https://x.test' } as NodeJS.ProcessEnv)).toEqual(['https://x.test'])
-    expect(assistantNudgeEnabled({ ASSISTANT_NUDGE_ENABLED: 'false' } as NodeJS.ProcessEnv)).toBe(false)
     expect(resolveHarnessRepo({ HARNESS_REPO: 'Org/repo' } as NodeJS.ProcessEnv)).toBe('Org/repo')
   })
 
-  it('runs once: an operator turning Assistant off is not undone by the next boot', () => {
-    getDb().prepare("UPDATE settings SET value = '0' WHERE key = ?").run(INSTALL_SETTING.assistantNudge)
+  it('runs once: an operator changing a carried default is not undone by the next boot', () => {
+    getDb().prepare("UPDATE settings SET value = 'Dana' WHERE key = ?").run(INSTALL_SETTING.ownerName)
     initDb()
-    expect(assistantNudgeEnabled()).toBe(false)
+    expect(resolveOwnerName()).toBe('Dana')
     expect(snapshotRows(getDb()).workspaces).toEqual(before.workspaces)
   })
 })

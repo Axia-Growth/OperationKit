@@ -8,7 +8,8 @@
  *     which is pasted here and typed into the waiting `agy` sign-in.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { Alert, Button, Input, SectionHeader, Spinner } from '../../components/ui'
 
 export const LOGIN_POLL_MS = 3000
@@ -17,11 +18,6 @@ interface StartResponse { ok: boolean; flow?: 'device' | 'code'; url?: string; u
 interface ModelsReport { listed: string[]; added: string[]; disabled: string[]; error?: string }
 interface CodeResponse<S> { ok: boolean; success?: boolean; pending?: boolean; error?: string; seat?: S; models?: ModelsReport }
 interface StatusResponse<S> { ok: boolean; success?: boolean; pending?: boolean; url?: string; userCode?: string; error?: string; seat?: S }
-
-function errText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return (err.body as { error?: string } | null)?.error || err.message || fallback
-  return err instanceof Error ? err.message : fallback
-}
 
 export function SeatDeviceLogin<S>({
   seatId,

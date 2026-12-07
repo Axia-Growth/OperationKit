@@ -53,40 +53,45 @@ export function Alert({
   )
 }
 
-/* Toast — the same language as Alert but for transient, floating feedback.
-   Render inside a fixed container; surface-3 + float shadow (overlay = shadow OK). */
+/* Toast (Figma 32:1535, obj 902310) — transient, floating feedback. The
+   Calm toast is the one inverse surface: bg-inverse + text-on-inverse
+   (dark on light, light on dark), a tone dot, an optional action ("Undo")
+   and a dismiss button. ui/Toaster draws the live queue the same way. */
+export const TOAST_PANEL =
+  'pointer-events-auto flex w-[320px] max-w-[calc(100vw-2rem)] items-start gap-2.5 rounded-lg bg-inverse px-3 py-2.5 text-on-inverse shadow-popover'
+const TOAST_DOT: Record<Tone, string> = {
+  info: 'bg-accent-solid', verify: 'bg-sig-ok', amber: 'bg-sig-warn', alarm: 'bg-sig-bad', accent: 'bg-accent-solid',
+}
+
 export function Toast({
   tone = 'info',
   title,
   children,
+  action,
   onDismiss,
   className,
 }: {
   tone?: Tone
   title?: ReactNode
   children?: ReactNode
+  /** A short text action, e.g. an Undo button. */
+  action?: ReactNode
   onDismiss?: () => void
   className?: string
 }) {
-  const t = TONE[tone]
   return (
-    <div
-      role="status"
-      className={cn(
-        'pointer-events-auto flex w-[320px] max-w-[calc(100vw-2rem)] gap-2.5 rounded-lg border border-line bg-surface-3 p-3 shadow-float',
-        className,
-      )}
-    >
-      <span className={cn('mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full', t.dot)} aria-hidden="true" />
-      <div className="min-w-0 flex-1 text-sm leading-relaxed">
-        {title && <p className={cn('font-medium', t.title)}>{title}</p>}
-        {children && <div className="text-fg-2">{children}</div>}
+    <div role="status" className={cn(TOAST_PANEL, className)}>
+      <span className={cn('mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full', TOAST_DOT[tone])} aria-hidden="true" />
+      <div className="min-w-0 flex-1 text-body-sm">
+        {title && <p className="font-medium">{title}</p>}
+        {children && <div className="text-on-inverse/70">{children}</div>}
       </div>
+      {action && <div className="shrink-0 text-label">{action}</div>}
       {onDismiss && (
         <button
           onClick={onDismiss}
           aria-label="Dismiss"
-          className="-mr-1 -mt-1 grid h-6 w-6 shrink-0 place-items-center rounded text-fg-3 transition-colors duration-fast hover:bg-surface-4 hover:text-fg-1"
+          className="-mr-1 grid h-6 w-6 shrink-0 place-items-center rounded text-on-inverse/70 transition-colors duration-fast hover:text-on-inverse focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus"
         >
           <X aria-hidden="true" className="h-3.5 w-3.5" />
         </button>

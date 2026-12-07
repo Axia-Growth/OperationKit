@@ -25,7 +25,29 @@ export function dispatchServerMessage(msg: ServerMessage): void {
   }
 }
 
-export function useWebSocket(onMessage: MessageHandler, scope?: string) {
+/**
+ * How many page sockets are mounted (obj 902546). The Needs you badges listen
+ * for `decisions_changed` on whichever socket the page already has; on a page
+ * with none, Layout mounts one standby socket (`NeedsYouLiveSocket`) so other
+ * tabs and devices still drop a count as soon as it is answered. A standby
+ * socket (`{ standby: true }`) is not counted, so it never keeps itself alive.
+ */
+let pageSockets = 0
+const pageSocketListeners = new Set<() => void>()
+export function pageSocketCount(): number {
+  return pageSockets
+}
+export function subscribePageSocketCount(fn: () => void): () => void {
+  pageSocketListeners.add(fn)
+  return () => { pageSocketListeners.delete(fn) }
+}
+function bumpPageSockets(by: number): void {
+  pageSockets = Math.max(0, pageSockets + by)
+  for (const fn of [...pageSocketListeners]) fn()
+}
+
+export function useWebSocket(onMessage: MessageHandler, scope?: string, opts?: { standby?: boolean }) {
+  const standby = opts?.standby === true
   const wsRef = useRef<WebSocket | null>(null)
   const [state, setState] = useState<ConnectionState>('reconnecting')
   const handlersRef = useRef<MessageHandler>(onMessage)
@@ -42,6 +64,7 @@ export function useWebSocket(onMessage: MessageHandler, scope?: string) {
 
   useEffect(() => {
     mountedRef.current = true
+    if (!standby) bumpPageSockets(1)
 
     function connect() {
       if (!mountedRef.current) return
@@ -85,9 +108,12 @@ export function useWebSocket(onMessage: MessageHandler, scope?: string) {
 
     return () => {
       mountedRef.current = false
+      if (!standby) bumpPageSockets(-1)
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current)
       wsRef.current?.close()
     }
+    // `standby` is fixed for a caller's lifetime.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const send = useCallback((msg: ClientMessage) => {

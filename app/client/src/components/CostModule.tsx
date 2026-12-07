@@ -6,7 +6,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { api } from '../lib/api'
-import { Card, CardHeader, CardBody, SegmentedControl, Alert, EmptyState, Skeleton, cn, type TabItem } from './ui'
+import { Card, CardHeader, CardBody, SegmentedControl, Alert, EmptyState, Skeleton, type TabItem } from './ui'
 import { CircleDollarSign } from 'lucide-react'
 import { formatCost, formatDate, friendlyError } from '../lib/format'
 

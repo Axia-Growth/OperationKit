@@ -8,18 +8,16 @@
  *   POST /api/alerts/:id/ack                 mark read
  *   POST /api/alerts/ack-all                 mark all read
  */
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useState, useRef, useMemo } from 'react'
 import { Bell, BellOff } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@ui-sdk/react/popover'
 import type { Alert } from '@operationkit/shared'
-import { api } from '../lib/api'
+import { useAlertsFeed, type AlertsFilter } from '../hooks/useAlertsFeed'
 import { formatAbsoluteTime, formatDateTime, humanize } from '../lib/format'
 import { cn } from './ui/cn'
 import { Tabs } from './ui/Tabs'
 
-const POLL_INTERVAL_MS = 30_000
-
-type Filter = 'unread' | 'all'
+type Filter = AlertsFilter
 
 const FILTER_TABS: { key: Filter; label: string }[] = [
   { key: 'unread', label: 'Unread' },
@@ -59,36 +57,24 @@ export function groupByDay(alerts: Alert[], now = new Date()): { label: DayGroup
   return order.filter(g => map.has(g)).map(g => ({ label: g, items: map.get(g)! }))
 }
 
-export function AlertBell() {
+export function AlertBell({
+  side = 'bottom',
+  align = 'end',
+  showLabel = false,
+  className,
+}: {
+  /** Where the panel opens: under the bell (phone bar) or to its right (the sidebar, obj 902359). */
+  side?: 'bottom' | 'right' | 'top'
+  align?: 'start' | 'center' | 'end'
+  /** Show "Notifications" beside the bell (the expanded sidebar). */
+  showLabel?: boolean
+  className?: string
+} = {}) {
   const [open, setOpen] = useState(false)
-  const [filter, setFilter] = useState<Filter>('unread')
-  const [alerts, setAlerts] = useState<Alert[]>([])
-  const [unreadCount, setUnreadCount] = useState(0)
-  const [loaded, setLoaded] = useState(false)
+  // obj 902477 (F13): the data lives in ONE feed (Layout's provider), shared by
+  // the sidebar bell and the phone-bar bell, so /api/alerts is polled once.
+  const { filter, alerts, unreadCount, loaded, refresh, setFilter, markRead: ackOne, markAllRead: ackAll } = useAlertsFeed()
   const panelRef = useRef<HTMLDivElement>(null)
-
-  const refresh = useCallback(async (which: Filter = filter) => {
-    try {
-      const q = which === 'unread' ? '/alerts?unacked=true&limit=50' : '/alerts?limit=50'
-      const data = await api.get<{ alerts: Alert[]; unacked_count: number }>(q)
-      setAlerts(data.alerts)
-      setUnreadCount(data.unacked_count)
-      setLoaded(true)
-    } catch {
-      // Silent — the notifications UI shouldn't surface its own failures
-    }
-  }, [filter])
-
-  useEffect(() => {
-    refresh()
-    const timer = setInterval(() => refresh(), POLL_INTERVAL_MS)
-    const onVisible = () => { if (!document.hidden) refresh() }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => {
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisible)
-    }
-  }, [refresh])
 
   // A Mark read button that is about to disappear holds focus: park it on the
   // panel so focus stays in the popover instead of falling to the page.
@@ -97,25 +83,11 @@ export function AlertBell() {
   }
 
   const markRead = async (id: number) => {
-    try {
-      await api.post(`/alerts/${id}/ack`)
-      parkFocus()
-      const at = new Date().toISOString()
-      setAlerts(prev => filter === 'unread'
-        ? prev.filter(a => a.id !== id)
-        : prev.map(a => (a.id === id ? { ...a, acked_at: at } : a)))
-      setUnreadCount(n => Math.max(0, n - 1))
-    } catch {}
+    if (await ackOne(id)) parkFocus()
   }
 
   const markAllRead = async () => {
-    try {
-      await api.post('/alerts/ack-all')
-      parkFocus()
-      const at = new Date().toISOString()
-      setAlerts(prev => (filter === 'unread' ? [] : prev.map(a => (a.acked_at ? a : { ...a, acked_at: at }))))
-      setUnreadCount(0)
-    } catch {}
+    if (await ackAll()) parkFocus()
   }
 
   const onOpenChange = (next: boolean) => {
@@ -123,10 +95,8 @@ export function AlertBell() {
     if (next) void refresh()
   }
 
-  const changeFilter = (f: Filter) => {
-    setFilter(f)
-    void refresh(f)
-  }
+  // The filter change itself re-reads the list (one request, from the feed).
+  const changeFilter = (f: Filter) => setFilter(f)
 
   const groups = useMemo(() => groupByDay(alerts), [alerts])
 
@@ -134,12 +104,14 @@ export function AlertBell() {
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger
         type="button"
-        className="relative flex items-center justify-center rounded-md p-1.5 text-fg-2 outline-none transition-colors duration-fast ease-out hover:bg-surface-3 hover:text-fg-0 focus-visible:ring-2 focus-visible:ring-accent/60"
+        className={cn('relative flex items-center rounded-md p-1.5 text-fg-2 outline-none transition-colors duration-fast ease-out hover:bg-surface-3 hover:text-fg-0 focus-visible:ring-2 focus-visible:ring-accent/60', showLabel ? 'gap-2.5' : 'justify-center', className)}
         aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
+        title={showLabel ? undefined : 'Notifications'}
       >
-        <Bell aria-hidden="true" className="h-5 w-5" />
+        <Bell aria-hidden="true" className={showLabel ? 'h-4 w-4' : 'h-5 w-5'} />
+        {showLabel && <span aria-hidden="true" className="text-label">Notifications</span>}
         {unreadCount > 0 && (
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--t-alarm)] px-1 font-mono text-xs font-medium leading-none text-surface-0">
+          <span className={cn('absolute -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--t-alarm)] px-1 font-mono text-xs font-medium leading-none text-surface-0', showLabel ? 'left-4' : '-right-0.5')}>
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}
@@ -152,8 +124,8 @@ export function AlertBell() {
       <PopoverContent
         ref={panelRef}
         aria-label="Notifications"
-        side="bottom"
-        align="end"
+        side={side}
+        align={align}
         sideOffset={6}
         collisionPadding={8}
         data-testid="notifications-panel"
@@ -181,7 +153,13 @@ export function AlertBell() {
           onChange={k => changeFilter(k as Filter)}
           label="Filter notifications"
           rootClassName="flex min-h-0 flex-1 flex-col"
-          className="mx-3 my-1.5 self-start"
+          // obj 902493: the strip is a fixed-height row that never scrolls or
+          // shrinks. ui/Tabs' default overflow-x-auto made it a scroll box (a 1px
+          // vertical scrollbar from the tabs' -mb-px) and, as a flex child with
+          // overflow, let it shrink to a sliver once the All list grew. Only the
+          // panel below scrolls. No rule of its own: the selected underline sits on
+          // the panel's full-width top border instead of a short second line.
+          className="mx-3 mt-1 h-9 shrink-0 self-start border-b-0 overflow-x-visible overflow-y-visible"
           panelClassName="min-h-0 flex-1 overflow-y-auto border-t border-line-soft"
         >
           {loaded && alerts.length === 0 ? (

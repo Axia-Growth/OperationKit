@@ -18,6 +18,9 @@
  * Everything here is DERIVED from fields the board already keeps (status,
  * session, blockers, ceilings, the delegation audit). Nothing is stored twice.
  */
+import { isUnverifiableReviewHandoff } from './ownership.js'
+
+import type { BotsHandlingKind } from './person-ask.js'
 
 /** Work-tab groups, in display order. */
 export const WORK_GROUPS = ['running', 'review', 'queued', 'done'] as const
@@ -86,17 +89,21 @@ export function workGroupOf(status: string): WorkGroup | null {
  *  - review_escalated:    AI review ended `fail` / `blocked` and the card is
  *                         parked with nobody on it (a fail that went back to
  *                         the worker is `working`, or has a live session).
+ *  - bot_review:          obj 902430: the AI reviewer could not run its checks,
+ *                         twice, so the owner bot does an independent review.
+ *                         The bot's turn, never the person's.
  *  - no_ai_review:        AI review does not apply (no pull request, or the
  *                         card opted out with skip_ai_review), so the person
  *                         is the only gate.
  */
-export type ReviewStage = 'not_review' | 'agent_running' | 'awaiting_ai_review' | 'sign_off' | 'review_escalated' | 'no_ai_review'
+export type ReviewStage = 'not_review' | 'agent_running' | 'awaiting_ai_review' | 'sign_off' | 'review_escalated' | 'bot_review' | 'no_ai_review'
 
 export const REVIEW_STAGE_LABELS: Record<Exclude<ReviewStage, 'not_review'>, string> = {
   agent_running: 'Agent still working',
   awaiting_ai_review: 'Waiting on AI review',
   sign_off: 'Ready for your sign-off',
   review_escalated: 'AI review needs your call',
+  bot_review: 'Owner bot is checking it',
   no_ai_review: 'Ready for you to accept',
 }
 
@@ -109,6 +116,8 @@ export interface ReviewStageInput {
   /** The card was filed to open a pull request (objectives.create_pr). */
   create_pr?: boolean | number | null
   skip_ai_review?: boolean | number | null
+  /** objectives.blocked_reason — tells a reviewer-unverifiable handoff (obj 902430) apart. */
+  blocked_reason?: string | null
 }
 
 const truthy = (v: boolean | number | null | undefined): boolean => v === true || Number(v) > 0
@@ -118,6 +127,7 @@ export function reviewStageOf(c: ReviewStageInput): ReviewStage {
   if (c.status !== 'review') return 'not_review'
   if (c.session_id != null && c.session_id !== '') return 'agent_running'
   if (c.ai_review_verdict === 'pass') return 'sign_off'
+  if (isUnverifiableReviewHandoff(c)) return 'bot_review'
   if (c.ai_review_verdict === 'fail' || c.ai_review_verdict === 'blocked') return 'review_escalated'
   if (truthy(c.skip_ai_review)) return 'no_ai_review'
   if (truthy(c.has_pr) || truthy(c.create_pr)) return 'awaiting_ai_review'
@@ -134,14 +144,78 @@ export function reviewWaitsOnPerson(c: ReviewStageInput): boolean {
   return reviewStageNeedsPerson(reviewStageOf(c))
 }
 
-export interface NeedsYouInput extends ReviewStageInput {
+/** The card fields `reviewHandledByBots` reads on top of the review stage. */
+export interface BotsHandlingInput extends ReviewStageInput {
+  /** A bot owns the card (`cardOwnerBot` on the server, `current_owner.bot` on the client). */
+  bot_owned?: boolean | null
+}
+
+/**
+ * obj 902432 — the card-side half of "Needs you is for real decisions only"
+ * (the ask-side half is `classifyPersonAsk` in person-ask.ts). A review stage
+ * the stage rule would hand to the person is really the bots' when:
+ *
+ *  - reviewer_unverifiable: the AI reviewer could not check the work (its
+ *    sandbox, e.g. a missing vitest) and the card was handed to the owner bot
+ *    (`bot_review`, `isUnverifiableReviewHandoff`, obj 902430). A tooling
+ *    hiccup, on any card. Card #902416 is this shape. Any other `blocked`
+ *    verdict is not a known hiccup and stays the person's.
+ *  - review_retry: the AI review ended `fail` on a bot's own card and it is
+ *    parked: the owner bot sends the fix back through a worker and a fresh
+ *    review. (A person's own card with a failed review has no bot to retry it,
+ *    so it stays that person's call.)
+ *  - owner_bot_review: a bot owns the card and its review is the owner bot's
+ *    own (AI review passed, or no AI review applies). The bot accepts, merges
+ *    under its grant, or raises a real decision; the stage alone asks nobody.
+ *
+ * Null = not a bots-handling review (not in review, an agent is on it, still
+ * waiting on its AI review, or a person's own card waiting on that person).
+ * A real ask on the same card (an open decision, a secret, a blocker, over its
+ * ceiling, an approval beyond its grant) still reaches Needs you: this only
+ * removes the review STAGE as a reason.
+ */
+export function reviewHandledByBots(c: BotsHandlingInput): BotsHandlingKind | null {
+  const stage = reviewStageOf(c)
+  if (stage === 'bot_review') return 'reviewer_unverifiable'
+  if (stage !== 'review_escalated' && stage !== 'sign_off' && stage !== 'no_ai_review') return null
+  if (!c.bot_owned) return null
+  // obj 902452: any other `blocked` (preview infra, a spend-style park, no
+  // reason recorded) on a bot's card is the owner bot's too. A review stage is
+  // never an answerable question: if the person really has to choose, the bot
+  // raises a decision, and that decision (not the stage) is what Needs you shows.
+  return c.ai_review_verdict === 'fail' ? 'review_retry' : 'owner_bot_review'
+}
+
+/** A review stage that is a real wait on the person: the stage rule, minus what the bots handle. */
+export function reviewAsksPerson(c: BotsHandlingInput): boolean {
+  return reviewWaitsOnPerson(c) && reviewHandledByBots(c) == null
+}
+
+/**
+ * obj 902441: the review stages that only mean "finished work is ready for you
+ * to look at" (AI review passed, or no AI review applies). An escalated review
+ * (`review_escalated`: the AI review failed and needs your call) is not one.
+ */
+export function reviewStageReadyForReview(stage: ReviewStage): boolean {
+  return stage === 'sign_off' || stage === 'no_ai_review'
+}
+
+export interface NeedsYouInput extends BotsHandlingInput {
   has_blockers?: boolean | number | null
   /** Names the card is waiting on (objectives.needs_secret, parsed). */
   needs_secret_count?: number
   stalled?: boolean
   job_disposition?: string | null
-  /** obj 901059: the card has an open decision briefing waiting on the person. */
+  /**
+   * obj 901059: the card has an open decision briefing waiting on the person.
+   * obj 902432: a REAL decision only (`classifyPersonAsk`); a bots-handling ask
+   * is `open_bots_ask` instead. obj 902452: and ANSWERABLE
+   * (`isAnswerableDecision`: a question and 2+ options); a flagged bare note is
+   * `open_bots_ask: 'briefing_pending'` until the owner bot briefs it.
+   */
   open_decision?: boolean
+  /** obj 902432: the card's open ask is one the bots handle (not a real decision): its kind. */
+  open_bots_ask?: BotsHandlingKind | null
   spent_usd: number
   ceiling_usd: number | null
   /** A delegated approval for this card was refused and nobody approved it since. */
@@ -164,7 +238,13 @@ const TERMINAL = new Set(['done', 'cancelled'])
  *    ({@link reviewWaitsOnPerson}: AI review passed, AI review escalated, or no
  *    AI review applies). obj 901387: a card that is merely IN review — still
  *    waiting on its AI review, or with an agent on it — is NOT counted; it only
- *    shows in the plain "N in review" stage count.
+ *    shows in the plain "N in review" stage count. obj 902432: nor is a review
+ *    the bots handle ({@link reviewHandledByBots}: reviewer could not verify,
+ *    review retry, the owner bot's own review); those show as "bots handling".
+ *    obj 902452: on a BOT's card `decision` means exactly one thing: an
+ *    answerable open decision (`open_decision`), so every surface that lists
+ *    it can show the question and its answer buttons. A review stage or a bare
+ *    needs_review on a bot's card is handed back to the owner bot.
  *  - blocker: the card has a blocker, is waiting on a secret, or stalled.
  */
 export function needsYouReasons(c: NeedsYouInput): NeedsYouReason[] {
@@ -174,9 +254,60 @@ export function needsYouReasons(c: NeedsYouInput): NeedsYouReason[] {
   const out: NeedsYouReason[] = []
   if (c.approval_denied) out.push('approval_beyond_grant')
   if (c.ceiling_usd != null && Number.isFinite(c.ceiling_usd) && c.spent_usd >= c.ceiling_usd) out.push('over_ceiling')
-  if (reviewWaitsOnPerson(c) || c.job_disposition === 'needs_review' || c.open_decision) out.push('decision')
+  // obj 902432: a job that ended `needs_review` asks through its decision row;
+  // when that ask is one the bots handle (and no real one is open) it is not a
+  // person ask either. obj 902452: on a bot's card the person is asked only
+  // through an ANSWERABLE decision (`open_decision`); a bare needs_review with
+  // none is the owner bot's to brief (`briefing_pending`).
+  const jobAsks = c.job_disposition === 'needs_review' && !c.bot_owned && !(c.open_bots_ask && !c.open_decision)
+  if (reviewAsksPerson(c) || jobAsks || c.open_decision) out.push('decision')
   if (c.has_blockers === true || Number(c.has_blockers) > 0 || (c.needs_secret_count ?? 0) > 0 || c.stalled) out.push('blocker')
   return out
+}
+
+/**
+ * obj 902432: what the bots are handling on this card without asking, for the
+ * Feed's "Bots handling" group. Null when nothing, when the card is finished, or
+ * when the card needs the person anyway (a real ask always wins the group).
+ */
+export function botsHandlingOf(c: NeedsYouInput): BotsHandlingKind | null {
+  if (TERMINAL.has(c.status)) return null
+  if (needsYouReasons(c).length > 0) return null
+  // The open ask names what the bots are doing most precisely (e.g. still
+  // writing up the question, obj 902452), so it comes before the review stage.
+  if (c.open_bots_ask) return c.open_bots_ask
+  const review = reviewHandledByBots(c)
+  if (review) return review
+  // obj 902452: a bot's job that stopped asking with no answerable decision.
+  if (c.bot_owned && c.job_disposition === 'needs_review') return 'briefing_pending'
+  return null
+}
+
+/**
+ * obj 902441: true when the card is in Needs you ONLY because its finished
+ * work is ready for the person's review (sign-off / accept), with no decision,
+ * job ask, blocker, secret, spend ceiling or refused approval on it. The bot
+ * chat header shows such cards as "ready for review", not as "needs you"
+ * (Operator, 2026-12-06: the header said "1 needs you" in one place and "4 need
+ * you" in another; the 3 extra were review sign-offs). {@link needsYouReasons}
+ * itself is unchanged: every other "needs you" reader keeps its count.
+ */
+export function needsYouOnlyForReview(c: NeedsYouInput): boolean {
+  if (TERMINAL.has(c.status) || c.open_decision) return false
+  // Same job-ask rule as needsYouReasons: a job that ended asking is a real ask.
+  if (c.job_disposition === 'needs_review' && !c.open_bots_ask) return false
+  const reasons = needsYouReasons(c)
+  return reasons.length === 1 && reasons[0] === 'decision' && reviewStageReadyForReview(reviewStageOf(c))
+}
+
+/**
+ * obj 902441: the bot chat's Needs-you number: cards that need the person for
+ * something other than a review sign-off. An older server sends no
+ * `review_only`, so the number is `needs_you` as before.
+ */
+export function needsYouNow(counts: Pick<BotWorkCounts, 'needs_you' | 'review_only'> | null | undefined): number {
+  if (!counts) return 0
+  return Math.max(0, counts.needs_you - (counts.review_only ?? 0))
 }
 
 /** Where a piece of bot activity goes. */
@@ -215,6 +346,15 @@ export interface BotWorkCard {
   needs_you: NeedsYouReason[]
   /** obj 901387: where a review card stands (why it does or does not need you). */
   review_stage?: ReviewStage
+  /** obj 902432: what the bots are handling on it without asking (shown, never counted as needs you). */
+  bots_handling?: BotsHandlingKind | null
+  /** obj 902441: in `needs_you` only because its finished work is ready for review ({@link needsYouOnlyForReview}). */
+  review_only?: boolean
+  /**
+   * obj 902452: the card's open ANSWERABLE decisions (ids), so a Needs-you row
+   * renders the question and its buttons inline instead of "Open card".
+   */
+  decision_ids?: number[]
   /** True for a High Agency wake card (it also has an Activity entry). */
   is_wake: boolean
   updated_at: string
@@ -226,6 +366,8 @@ export interface BotWorkCounts {
   queued: number
   done: number
   needs_you: number
+  /** obj 902441: of `needs_you`, the cards there only for a review sign-off. Absent on an older server. */
+  review_only?: number
 }
 
 export interface BotWorkView {
@@ -248,12 +390,21 @@ export interface BotStatusEntry {
   /** The card the line names ("Working on #…"), if any. */
   focus_id: number | null
   counts: BotWorkCounts
+  /**
+   * obj 902546: card id → open decision ids, for the cards counted in this bot's
+   * `needs_you` ONLY because of those decisions. Once every listed decision is
+   * answered the card leaves Needs you, so the client drops the badge at once.
+   * Absent on an older server.
+   */
+  decision_cards?: Record<string, number[]>
 }
 
 export interface BotStatusResponse {
   bots: Record<string, BotStatusEntry>
   /** "Needs you" across every bot, each card counted once. */
   needs_you_total: number
+  /** obj 902441: of `needs_you_total`, the cards there only for a review sign-off. Absent on an older server. */
+  review_only_total?: number
 }
 
 /**

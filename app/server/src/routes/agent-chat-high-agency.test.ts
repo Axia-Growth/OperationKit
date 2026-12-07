@@ -346,6 +346,16 @@ describe('the wake brief = the vault activation prompt + the operating loop', ()
     expect(brief).not.toContain('/api/internal/objectives -H')
     expect(brief).not.toContain('/api/flows')
   })
+
+  it('obj 901976: the report step says green / mergeable only from a same-turn check, and shows ai: fail and BLOCKED', () => {
+    const agent = { slug: 'sdr', name: 'SDR', description: '', system_prompt: '', knowledge_folders: [] as string[] }
+    const brief = buildHighAgencyBrief(agent, { level: 1, workspace: 'ops', allow_cards: false, allow_workflows: false })
+    const report = brief.indexOf('**5. Report.**')
+    const rule = brief.indexOf('**Green and mergeable come from a check you make NOW.**')
+    expect(rule).toBeGreaterThan(0)
+    expect(rule).toBeLessThan(report)
+    expect(brief).toContain('Always show `ai: fail` and `BLOCKED` in the report')
+  })
 })
 
 describe('switching it on and off', () => {

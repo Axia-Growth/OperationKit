@@ -33,6 +33,7 @@ import { flowsEnabled, listRegisteredFlowTools } from './flow-engine.js'
 import { defaultModelIdIn } from './model-registry.js'
 import { pinFlowEndCondition } from './flow-contract.js'
 import { isAgentWrittenAuthor } from '../../../shared/flow/end-condition.js'
+import { readSetting } from '../lib/settings.js'
 
 /** §5.1: "up to builder.max_iterations (default 6)". */
 export const DEFAULT_BUILDER_MAX_ITERATIONS = 6
@@ -45,15 +46,6 @@ export const FLOWS_DISABLED_HOLD =
   'flows_disabled: settings.flows_enabled is off, so this builder cannot self-test yet. Start it after an operator turns workflows on.'
 
 // ── settings ────────────────────────────────────────────────────────────────
-
-function readSetting(db: Database.Database, key: string): string | null {
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value ?? null
-  } catch {
-    return null
-  }
-}
 
 /** Install default: `settings.flow_builder_max_iterations`, else 6. */
 export function defaultBuilderMaxIterations(db: Database.Database): number {
@@ -188,7 +180,7 @@ export async function toolRegistryForBrief(): Promise<{ tools: BriefTool[]; okit
   const tools: BriefTool[] = listRegisteredFlowTools().map((t) => ({ slug: t.slug, effect: t.effect ?? 'send', source: 'engine' as const }))
   const seen = new Set(tools.map((t) => t.slug))
   try {
-    const { runOkit } = await import('../routes/internal-operationkit.js')
+    const { runOkit } = await import('./okit-cli.js')
     const r = await Promise.race([
       runOkit(['inventory', '--json']),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error('okit timeout')), OKIT_BRIEF_TIMEOUT_MS).unref?.()),

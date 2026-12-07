@@ -123,6 +123,17 @@ describe('readArtifact — content', () => {
     expect(r.truncated).toBe(false)
   })
 
+  it('a non-finite or huge size/offset never reaches the allocation (CodeQL js/resource-exhaustion, obj 902541)', () => {
+    for (const opts of [{ maxBytes: NaN }, { offset: NaN }, { tailBytes: NaN }, { maxBytes: Infinity }, { maxBytes: 1e15 }, { offset: -Infinity }]) {
+      const r = readArtifact(ID, 'live/partial.csv', opts)
+      expect(r.bytes).toBe(100)
+      expect(r.offset).toBe(0)
+      expect(r.content).toBe('0123456789'.repeat(10))
+    }
+    const r = readArtifact(ID, 'live/partial.csv', { offset: Infinity })
+    expect(r.bytes).toBe(0)
+  })
+
   it('offset past EOF yields empty content', () => {
     const r = readArtifact(ID, 'live/partial.csv', { offset: 500 })
     expect(r.bytes).toBe(0)

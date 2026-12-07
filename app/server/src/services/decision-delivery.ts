@@ -112,7 +112,7 @@ export function deliverDecisionToChat(
   let name = slug
   try { name = opts.botName?.(slug)?.trim() || slug } catch { /* the slug will do */ }
   const followUp = decisionFollowUpText({ decisionId: decision.id, briefing: decision.briefing, chosen: decision.chosen as string, note: decision.decision_note })
-  const line = chatActionLine({ action, optionKey: opt.key, optionLabel: opt.label, objectiveId: decision.objective_id, decisionId: decision.id })
+  const line = chatActionLine({ action, optionKey: opt.key, optionLabel: opt.label, objectiveId: decision.objective_id, loopId: decision.loop_id ?? null, decisionId: decision.id })
   db.prepare("INSERT INTO agent_chat_messages (user_id, agent_slug, role, content, meta) VALUES (?, ?, 'assistant', ?, ?)").run(
     p.userId,
     slug,
@@ -120,6 +120,38 @@ export function deliverDecisionToChat(
     JSON.stringify({ kind: 'decision_chat_action', action, decision_id: decision.id, objective_id: decision.objective_id }),
   )
   try { opts.notify?.(p.userId, slug) } catch { /* live refresh is best effort */ }
+  return { slug, name }
+}
+
+/**
+ * obj 902219 (docs/design/LOOPS.md §7) — a choice on a decision about a LOOP as
+ * a whole goes to the loop's owner bot. It is recorded as delivered to that
+ * bot, so its next card session in the loop's workspace gets it (the same
+ * hand-off as a finished bot card, `pendingAnswersFor`), and `queueWake` (the
+ * loop wake, docs/design/LOOPS.md §8.3) is called when one is wired. Nothing is
+ * posted to a chat: answers on a loop are tracked on the loop (the
+ * `decision_answered` event decision-apply.ts writes), owner-approved default.
+ */
+export function deliverDecisionToLoop(
+  db: Database.Database,
+  decision: DecisionView,
+  loop: { id: number; owner_bot: string },
+  p: { userId: number | null },
+  opts: {
+    botName?: (slug: string) => string | null
+    queueWake?: (db: Database.Database, decision: DecisionView, loop: { id: number; owner_bot: string }) => void
+  } = {},
+): DeliveredTo | null {
+  const slug = loop.owner_bot?.trim()
+  if (!slug || decision.objective_id != null) return null
+  db.prepare(
+    "UPDATE decisions SET delivered_to = ?, delivered_user_id = ?, delivered_at = datetime('now'), delivered_consumed_at = NULL, delivered_consumed_by = NULL, delivered_claimed_by = NULL, delivered_claimed_at = NULL WHERE id = ?",
+  ).run(slug, p.userId, decision.id)
+  try { opts.queueWake?.(db, decision, loop) } catch (err) {
+    console.warn(`[decision-delivery] could not queue a loop wake for decision ${decision.id}:`, err instanceof Error ? err.message : String(err))
+  }
+  let name = slug
+  try { name = opts.botName?.(slug)?.trim() || slug } catch { /* the slug will do */ }
   return { slug, name }
 }
 
@@ -152,7 +184,9 @@ export interface PendingAnswerTarget {
  *   - a decision on a routine card (a High Agency wake) goes only to a later
  *     run of THAT routine, so an unrelated card the bot owns cannot take it;
  *     a decision on a non-routine card goes to any card the bot owns there;
- *   - rows another card claimed less than PENDING_CLAIM_MINUTES ago are skipped.
+ *   - rows another card claimed less than PENDING_CLAIM_MINUTES ago are skipped;
+ *   - obj 902219: an answer on a LOOP as a whole goes to a card in that same
+ *     loop, or to a job run (a High Agency wake), never to an unrelated card.
  */
 export function pendingAnswersFor(db: Database.Database, slugs: string[], target: PendingAnswerTarget, limit = 5): DecisionView[] {
   const workspace = (target.workspace ?? '').trim()
@@ -166,8 +200,10 @@ export function pendingAnswersFor(db: Database.Database, slugs: string[], target
           AND lower(d.delivered_to) IN (${slugs.map(() => '?').join(', ')})
           AND d.delivered_at >= datetime('now', ?)
           AND d.workspace = ?
-          AND d.objective_id != ?
+          AND (d.objective_id IS NULL OR d.objective_id != ?)
           AND (o.routine_id IS NULL OR o.routine_id = ?)
+          AND (d.objective_id IS NOT NULL OR ? IS NOT NULL
+               OR EXISTS (SELECT 1 FROM loop_cards lc WHERE lc.objective_id = ? AND lc.loop_id = d.loop_id))
           AND (d.delivered_claimed_by IS NULL OR d.delivered_claimed_by = ?
                OR d.delivered_claimed_at < datetime('now', ?))
         ORDER BY d.id LIMIT ?`,
@@ -178,6 +214,8 @@ export function pendingAnswersFor(db: Database.Database, slugs: string[], target
       workspace,
       target.objectiveId,
       target.routineId ?? null,
+      target.routineId ?? null,
+      target.objectiveId,
       target.objectiveId,
       `-${PENDING_CLAIM_MINUTES} minutes`,
       limit,
@@ -212,7 +250,7 @@ export function takePendingAnswersBlock(db: Database.Database, objective: Object
   ]
   const claim = db.prepare("UPDATE decisions SET delivered_claimed_by = ?, delivered_claimed_at = datetime('now') WHERE id = ? AND delivered_consumed_at IS NULL")
   for (const d of answers) {
-    lines.push('', `### From card #${d.objective_id}`, decisionFollowUpText({ decisionId: d.id, briefing: d.briefing, chosen: d.chosen as string, note: d.decision_note }))
+    lines.push('', d.objective_id != null ? `### From card #${d.objective_id}` : `### On loop L-${d.loop_id ?? '?'}`, decisionFollowUpText({ decisionId: d.id, briefing: d.briefing, chosen: d.chosen as string, note: d.decision_note }))
     claim.run(objective.id, d.id)
   }
   return lines.map(redactDecisionText)

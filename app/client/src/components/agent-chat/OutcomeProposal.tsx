@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Plus, Target, X } from 'lucide-react'
 import { api, ApiError } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { Badge, Button, INPUT_CLS, cn } from '../ui'
 import { CardNumber } from '../CardNumber'
 import {
@@ -51,11 +52,6 @@ const countCriteria = (list: OutcomeCriterion[]): string => {
 }
 const blankCard = (): OutcomeCardDraft => ({ title: '', brief: '', done_when: '', criteria: [blankCriterion()], stop_conditions: [] })
 
-function errorText(e: unknown): string {
-  if (e instanceof ApiError) return e.message
-  return e instanceof Error ? e.message : 'Something went wrong'
-}
-
 /** Loads one proposal by id. */
 export function useOutcomeProposal(id: number) {
   const [view, setView] = useState<OutcomeProposalView | null>(null)
@@ -65,7 +61,7 @@ export function useOutcomeProposal(id: number) {
       setView(await api.get<OutcomeProposalView>(`/agent-chat/outcome-proposals/${id}`))
       setError(null)
     } catch (e) {
-      setError(errorText(e))
+      setError(errText(e))
     }
   }, [id])
   useEffect(() => { void load() }, [load])
@@ -229,7 +225,7 @@ export function OutcomeProposalPanel({ view, onChange }: { view: OutcomeProposal
     } catch (e) {
       const body = e instanceof ApiError ? (e.body as { code?: string; duplicate?: { id: number; title: string } } | undefined) : undefined
       if (body?.code === 'duplicate' && body.duplicate) setDuplicate(body.duplicate)
-      setError(errorText(e))
+      setError(errText(e))
     } finally {
       setBusy(null)
     }
@@ -336,23 +332,52 @@ export function OutcomeProposalPanel({ view, onChange }: { view: OutcomeProposal
                 />
                 <span>
                   {r.text} <span className="text-xs text-fg-3">({r.applies_to === 'pr' ? 'every pull request' : 'every card'}) — apply to these cards</span>
+                  <span className="block text-xs text-fg-3">{r.why ? `Why: ${r.why}` : 'No reason recorded'}{r.revisit ? ` · Revisit: ${r.revisit}` : ''}</span>
                 </span>
               </label>
             ))}
-            {view.status === 'pending' && draft.suggested_rules.map((r, i) => (
-              <label key={r.text} className="flex items-start gap-2 text-sm text-fg-1">
-                <input
-                  type="checkbox"
-                  className="mt-1"
-                  disabled={!editable}
-                  checked={r.save}
-                  onChange={e => setDraft({ ...draft, suggested_rules: draft.suggested_rules.map((x, j) => (j === i ? { ...x, save: e.target.checked } : x)) })}
-                />
-                <span>
-                  {r.text} <span className="text-xs text-fg-3">— save as a standing rule for {r.applies_to === 'pr' ? 'every pull request' : 'every card'} in {view.workspace}</span>
-                </span>
-              </label>
-            ))}
+            {view.status === 'pending' && draft.suggested_rules.map((r, i) => {
+              const setRule = (patch: Partial<typeof r>) =>
+                setDraft({ ...draft, suggested_rules: draft.suggested_rules.map((x, j) => (j === i ? { ...x, ...patch } : x)) })
+              return (
+                <div key={r.text} className="space-y-1">
+                  <label className="flex items-start gap-2 text-sm text-fg-1">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      disabled={!editable}
+                      checked={r.save}
+                      onChange={e => setRule({ save: e.target.checked })}
+                    />
+                    <span>
+                      {r.text} <span className="text-xs text-fg-3">— save as a standing rule for {r.applies_to === 'pr' ? 'every pull request' : 'every card'} in {view.workspace}</span>
+                    </span>
+                  </label>
+                  {/* obj 902361: a new rule says WHY, so it is applied with judgement later; revisit is optional. */}
+                  {r.save && (
+                    <div className="space-y-1 pl-6">
+                      <input
+                        aria-label={`Why rule ${i + 1}`}
+                        className={cn(INPUT_CLS, 'h-8')}
+                        disabled={!editable}
+                        required
+                        value={r.why ?? ''}
+                        placeholder="Why should every card follow this? (required)"
+                        onChange={e => setRule({ why: e.target.value })}
+                      />
+                      <input
+                        aria-label={`Revisit rule ${i + 1}`}
+                        className={cn(INPUT_CLS, 'h-8')}
+                        disabled={!editable}
+                        value={r.revisit ?? ''}
+                        placeholder="Revisit on a date (YYYY-MM-DD) or when… (optional)"
+                        onChange={e => setRule({ revisit: e.target.value })}
+                      />
+                    </div>
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
 

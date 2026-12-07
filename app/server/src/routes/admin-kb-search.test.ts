@@ -67,6 +67,29 @@ describe('GET /api/admin/kb-search', () => {
     expect(body.index).toMatchObject({ docs: 0, chunks: 0 })
     expect(body.job).toBeNull()
     expect(body.providers.openai.apiKeySecret).toBe('OPENAI_API_KEY')
+    expect(body.capture_layout).toBe('decisions')
+    expect(body.capture_layouts).toEqual(['decisions', 'log-by-month'])
+  })
+})
+
+describe('PUT /api/admin/kb-search/layout', () => {
+  const putLayout = (body: unknown) => fetch(`${baseUrl}/api/admin/kb-search/layout`, {
+    method: 'PUT', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  })
+
+  it('switches kb_capture_layout to log-by-month and back to decisions, rejecting unknown values', async () => {
+    expect((await putLayout({ capture_layout: 'by-quarter' })).status).toBe(400)
+
+    const switched = await putLayout({ capture_layout: 'log-by-month' })
+    expect(switched.status).toBe(200)
+    expect(await switched.json()).toEqual({ capture_layout: 'log-by-month', capture_layouts: ['decisions', 'log-by-month'] })
+
+    const status = await (await fetch(`${baseUrl}/api/admin/kb-search`, { headers: { Cookie: cookie } })).json() as Record<string, any>
+    expect(status.capture_layout).toBe('log-by-month')
+
+    const restored = await putLayout({ capture_layout: 'decisions' })
+    expect(restored.status).toBe(200)
+    expect(await restored.json()).toEqual({ capture_layout: 'decisions', capture_layouts: ['decisions', 'log-by-month'] })
   })
 })
 

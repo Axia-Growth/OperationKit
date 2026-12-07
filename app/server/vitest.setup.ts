@@ -26,6 +26,14 @@ process.env.DB_PATH = path.join(os.tmpdir(), `cc-test-suite-${process.pid}.db`)
 process.env.CC_ACCOUNT_ROUTER_STATE_FILE = path.join(os.tmpdir(), `cc-test-account-router-${process.pid}.json`)
 process.env.CC_RATE_LIMIT_LOG = path.join(os.tmpdir(), `cc-test-rate-limit-${process.pid}.jsonl`)
 
+// obj 902485: the operator-only seed (db/operator-seed.ts) is tracked in the
+// private repo and stripped from the public one. Tests never read it, so every
+// suite behaves the same in both trees; a suite that needs a seed points
+// SEED_OPERATOR_PATH at its own temp file (or passes the seed in directly).
+if (process.env.SEED_OPERATOR_PATH === undefined) {
+  process.env.SEED_OPERATOR_PATH = 'none'
+}
+
 // JWT_SECRET has no git-committed fallback. Specs that sign cookies set their
 // own value; this default keeps imports of middleware/auth.ts from throwing.
 if (!process.env.JWT_SECRET) {

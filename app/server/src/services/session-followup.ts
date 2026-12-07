@@ -43,7 +43,7 @@ import {
   resolveResumeCapConfig,
   type ResumeCapDecision,
 } from './resume-cap.js'
-import { logActivity } from '../routes/feed.js'
+import { logActivity } from './activity-log.js'
 import { assertSpawnWithinCeiling } from './spend-guard.js'
 import { computeLiveObjectiveSpend } from './session-usage.js'
 import { isSessionActive } from './session-control.js'
@@ -64,6 +64,7 @@ import {
 import {
   computeIsolation,
   ensureWorktree,
+  ensureWorktreeFailureReason,
   ensureWorktreeHookAssets,
 } from './session-worktree.js'
 import { resolveCommonDir } from './worktree-gitdir.js'
@@ -77,10 +78,11 @@ import {
   SessionLeaseConflictError,
 } from './session-manager.js'
 import { resolveWriteWorkspace } from './workspaces.js'
+import { appendTranscriptSync, readTranscriptSync } from './jail-path-guard.js'
 
 function transcriptCwd(jsonlPath: string): string | null {
   try {
-    const content = fs.readFileSync(jsonlPath, 'utf-8')
+    const content = readTranscriptSync(jsonlPath, 'utf-8')
     for (const line of content.split('\n')) {
       if (!line.includes('"cwd"')) continue
       try {
@@ -187,8 +189,7 @@ export function recordFollowUpInJsonl(sessionId: string, message: string, jsonlP
     // obj 900412: the worker was mid-turn, so this message waits for that turn.
     ...(extra?.queued ? { queued: true } : {}),
   })
-  fs.appendFileSync(file, followupEvent + '\n')
-  try { fs.chmodSync(file, 0o666) } catch {}
+  appendTranscriptSync(file, followupEvent + '\n', { chmod: 0o666 })
 }
 
 const WORKER_SESSION_ID = /^cc-\d+-\d+$/
@@ -244,7 +245,7 @@ function sendFollowUpInner(
       process.kill(session.process.pid!, 0)
 
       // Log the follow-up
-      fs.appendFileSync(session.logPath, `\n\n--- Follow-up (via stdin): ${message.slice(0, 200)} ---\n\n`)
+      appendTranscriptSync(session.logPath, `\n\n--- Follow-up (via stdin): ${message.slice(0, 200)} ---\n\n`)
       if (!opts?.skipJsonl) recordFollowUpInJsonl(sessionId, message, session.jsonlPath, opts?.sender)
 
       // Send via stdin — same process, same context, true multi-turn
@@ -345,15 +346,19 @@ function sendFollowUpInner(
     } else {
       // obj 1451 — fail closed (see startSession). Never relaunch a follow-up
       // unguarded in the live checkout when isolation was required.
+      // obj 902556 — append the real reason ensureWorktree logged (e.g. the
+      // branch is already checked out in ANOTHER worktree), so this does not
+      // reach the owner as a bare "tried 3 times" with no clue why.
+      const reason = ensureWorktreeFailureReason(objective.id)
       throw new Error(
-        `[session-manager] Follow-up ${sessionId} (objective ${objective.id}): worktree isolation REQUIRED (project "${objective.project}") but ensureWorktree failed for "${followUpIsolation.projectDir}" (branch "${wtBranch || '(none)'}"). Refusing to relaunch UNGUARDED in the live checkout — fail-closed (obj 1451).`,
+        `[session-manager] Follow-up ${sessionId} (objective ${objective.id}): worktree isolation REQUIRED (project "${objective.project}") but ensureWorktree failed for "${followUpIsolation.projectDir}" (branch "${wtBranch || '(none)'}"). Refusing to relaunch UNGUARDED in the live checkout — fail-closed (obj 1451).` +
+        (reason ? ` ensureWorktree error: ${reason}` : ''),
       )
     }
   }
 
-  fs.appendFileSync(logPath, `\n\n--- Follow-up (new process): ${message.slice(0, 200)} ---\n\n`)
+  appendTranscriptSync(logPath, `\n\n--- Follow-up (new process): ${message.slice(0, 200)} ---\n\n`, { chmod: 0o666 })
   if (!opts?.skipJsonl) recordFollowUpInJsonl(sessionId, message, jsonlPath, opts?.sender)
-  try { fs.chmodSync(logPath, 0o666) } catch {}
 
   // Seat pool v2: stay on the session's seat while it is healthy; re-pick on
   // the same engine when it is now parked / disabled / out of credits /

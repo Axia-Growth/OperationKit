@@ -59,7 +59,7 @@ function optionsFromChildren(children: ReactNode): SelectOption[] {
 }
 
 export const SELECT_TRIGGER =
-  'inline-flex h-11 min-w-0 sm:h-9 items-center justify-between gap-2 rounded-md border border-line bg-surface-2 px-2.5 text-left text-sm text-fg-0 outline-none transition-colors duration-fast ease-out hover:border-line-strong aria-[invalid=true]:border-danger focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40 data-[open]:border-line-strong data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50'
+  'inline-flex h-11 min-w-0 sm:h-9 items-center justify-between gap-2 rounded-md border border-line-strong bg-surface-2 px-2.5 text-left text-sm text-fg-0 outline-none transition-colors duration-fast ease-out hover:border-line-strong aria-[invalid=true]:border-danger focus-visible:border-accent focus-visible:ring-2 focus-visible:ring-accent/40 data-[open]:border-line-strong data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50'
 
 export function Select({
   value,

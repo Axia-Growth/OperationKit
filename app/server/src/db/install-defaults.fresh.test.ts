@@ -4,7 +4,7 @@
  * A brand-new DB gets none of the original author's workspaces (Example, Weight
  * Supply, Operator, Example Five, Example3) or their repo / integration
  * rows, and none of the author's install defaults (CORS origin, preview
- * domain, harness repo, Assistant nudge ON). Its sibling,
+ * domain, harness repo, owner name). Its sibling,
  * install-defaults.existing.test.ts, proves an install that already existed
  * keeps all of them.
  */
@@ -15,12 +15,12 @@ import path from 'path'
 
 const TMP_DB = path.join(os.tmpdir(), `cc-install-fresh-${process.pid}-${Date.now()}.db`)
 process.env.DB_PATH = TMP_DB
-for (const k of ['CORS_ORIGINS', 'CC_PREVIEW_DOMAIN', 'HARNESS_REPO', 'ASSISTANT_NUDGE_ENABLED', 'CC_PUBLIC_URL', 'APP_BASE_URL', 'OK_DOMAIN']) delete process.env[k]
+for (const k of ['CORS_ORIGINS', 'CC_PREVIEW_DOMAIN', 'HARNESS_REPO', 'CC_PUBLIC_URL', 'APP_BASE_URL', 'OK_DOMAIN']) delete process.env[k]
 
 const { initDb, getDb } = await import('./index.js')
 const {
   LEGACY_INSTALL_DEFAULTS, LEGACY_DEFAULTS_MARKER, resolveCorsOrigins, resolvePreviewDomain,
-  resolveHarnessRepo, assistantNudgeEnabled, resolveOwnerName,
+  resolveHarnessRepo, resolveOwnerName,
 } = await import('../lib/install-defaults.js')
 
 const AUTHOR_WORKSPACES = ['example', 'example-project', 'operator', 'example5', 'example2']
@@ -51,11 +51,10 @@ describe('fresh scratch DB (obj 900803)', () => {
     expect((db.prepare('SELECT value FROM settings WHERE key = ?').get(LEGACY_DEFAULTS_MARKER) as { value: string }).value).toBe('fresh')
   })
 
-  it('resolves to neutral defaults: local dev CORS only, no preview host, no harness repo, Assistant off, "the owner"', () => {
+  it('resolves to neutral defaults: local dev CORS only, no preview host, no harness repo, "the owner"', () => {
     expect(resolveCorsOrigins()).toEqual(['http://localhost:5173', 'http://localhost:3002'])
     expect(resolvePreviewDomain()).toBeNull()
     expect(resolveHarnessRepo()).toBe('')
-    expect(assistantNudgeEnabled()).toBe(false)
     expect(resolveOwnerName()).toBe('the owner')
   })
 

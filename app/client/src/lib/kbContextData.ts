@@ -2,13 +2,14 @@
 
    The page tree, the "is file import on" flag and each workspace's graph are
    KbResourceSpecs: rendered from the per-user cache first, revalidated in the
-   background (lib/kbResource.ts). `prefetchContext()` warms all of it — plus
-   the page's code — when the pointer reaches the Context nav link, so even a
-   first visit starts with its data in flight. */
+   background (lib/kbResource.ts). `prefetchContextData()` warms all of it when
+   the pointer reaches the Context nav link (components/contextPrefetch.ts adds
+   the page's code), so even a first visit starts with its data in flight. */
 import { api } from './api'
 import { readKbCache, writeKbCache } from './kbCache'
 import { prefetchKb, type KbResourceSpec } from './kbResource'
 import type { WorkspaceGraphResponse } from './kbWiki'
+import type { MemoryAccessResponse } from '../../../shared/memory-access'
 import { wikiApi, wsQuery } from '../components/kb-wiki/wikiApi'
 
 export interface KbTreeNode {
@@ -45,8 +46,41 @@ export const KB_IMPORT_ENABLED: KbResourceSpec<boolean> = {
       .then((b: { pack_enabled?: unknown }) => b.pack_enabled === true),
 }
 
-export function kbGraphSpec(workspace: string): KbResourceSpec<WorkspaceGraphResponse> {
-  return { key: `graph:${workspace}`, load: () => wikiApi<WorkspaceGraphResponse>(`/graph?${wsQuery(workspace)}`) }
+/**
+ * One workspace's graph. `limit` (obj 902314) asks for only the N best-connected
+ * pages, so Memory never loads a whole big knowledge base at once; without it
+ * the server's own cap applies (the old key, so existing caches still hit).
+ */
+export function kbGraphSpec(workspace: string, limit?: number): KbResourceSpec<WorkspaceGraphResponse> {
+  const lim = limit && limit > 0 ? Math.floor(limit) : 0
+  return {
+    key: lim ? `graph:${workspace}:${lim}` : `graph:${workspace}`,
+    load: () => wikiApi<WorkspaceGraphResponse>(`/graph?${wsQuery(workspace)}${lim ? `&limit=${lim}` : ''}`),
+  }
+}
+
+/** Pages Memory's graph draws first, and how many more each "Show more" adds (obj 902314). */
+export const MEMORY_GRAPH_STEP = 400
+
+/** Who can see what in one workspace's knowledge folder (GET /api/kb-wiki/graph/access, obj 902314). */
+export function kbAccessSpec(workspace: string): KbResourceSpec<MemoryAccessResponse> {
+  return { key: `access:${workspace}`, load: () => wikiApi<MemoryAccessResponse>(`/graph/access?${wsQuery(workspace)}`) }
+}
+
+/** One page of a workspace's notes, newest first (GET /api/kb-wiki/notes, obj 902314). */
+export interface MemoryNotesPage {
+  root?: string
+  notes: Array<{ rel: string; title: string; kind: string; summary: string; updated: string | null }>
+  total: number
+  offset: number
+  limit: number
+}
+export function loadMemoryNotes(workspace: string, opts: { q?: string; offset?: number; limit?: number } = {}): Promise<MemoryNotesPage> {
+  const qs = new URLSearchParams({ workspace })
+  if (opts.q?.trim()) qs.set('q', opts.q.trim())
+  if (opts.offset) qs.set('offset', String(opts.offset))
+  qs.set('limit', String(opts.limit ?? 50))
+  return wikiApi<MemoryNotesPage>(`/notes?${qs.toString()}`)
 }
 
 // ── The graph's last workspace and layout ────────────────────────────────────
@@ -82,23 +116,16 @@ export function saveLayout(ws: string, layout: SavedLayout): void {
 
 // ── Prefetch ─────────────────────────────────────────────────────────────────
 
-let pageChunk: Promise<unknown> | null = null
-
-/** Start loading the Context page's code (idempotent). */
-export function preloadContextPage(): Promise<unknown> {
-  if (!pageChunk) pageChunk = import('../components/DocsPage').catch(() => { pageChunk = null })
-  return pageChunk
-}
-
 /**
- * Hover / focus / touch on the Context link: fetch the page's code, its tree,
- * the import flag and the last-shown workspace's graph in parallel. Anything
- * fetched in the last 15 s is not asked for again.
+ * Hover / focus / touch on the Context link: fetch the page's tree, the import
+ * flag and the last-shown workspace's graph in parallel. Anything fetched in the
+ * last 15 s is not asked for again. The page's CODE is warmed by
+ * components/contextPrefetch.ts: this lib module must not import the page it
+ * feeds (that lazy import made a 9-file import cycle; obj 902489, audit F25).
  */
-export function prefetchContext(): void {
-  void preloadContextPage()
+export function prefetchContextData(): void {
   void prefetchKb(KB_TREE)
   void prefetchKb(KB_IMPORT_ENABLED)
   const ws = lastGraphWorkspace()
-  if (ws) void prefetchKb(kbGraphSpec(ws))
+  if (ws) void prefetchKb(kbGraphSpec(ws, MEMORY_GRAPH_STEP))
 }

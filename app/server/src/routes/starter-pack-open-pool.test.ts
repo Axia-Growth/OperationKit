@@ -28,7 +28,7 @@ process.env.STARTER_PACKS_DIR = PACKS
 const { initDb, getDb } = await import('../db/index.js')
 const { createWorkspace, getWorkspace } = await import('../services/workspaces.js')
 const { enablePack } = await import('../services/starter-packs.js')
-const { checkAgentInWorkspacePool } = await import('./objectives-helpers.js')
+const { checkAgentInWorkspacePool } = await import('../services/objectives-helpers.js')
 const { default: objectivesRouter } = await import('./objectives.js')
 
 const AGENTS_DIR = path.join(TMP, 'agents')

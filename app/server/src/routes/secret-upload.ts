@@ -13,13 +13,15 @@
  * Gated by settings.session_secret_access like the rest of the request flow.
  */
 import express, { Router } from 'express'
-import { SESSION_SECRET_ACCESS_FLAG, readSettingFlag } from '../lib/session-trust.js'
+import { SESSION_SECRET_ACCESS_FLAG } from '../lib/session-trust.js'
+import { getDb } from '../db/index.js'
+import { readFlag } from '../lib/settings.js'
 import { SECRET_VALUE_MAX, redeemUploadToken } from '../services/secret-requests.js'
 
 const router = Router()
 
 router.post('/', express.text({ type: 'text/plain', limit: SECRET_VALUE_MAX }), (req, res) => {
-  if (!readSettingFlag(SESSION_SECRET_ACCESS_FLAG)) {
+  if (!readFlag(getDb, SESSION_SECRET_ACCESS_FLAG)) {
     res.status(404).json({ error: 'Not found' })
     return
   }

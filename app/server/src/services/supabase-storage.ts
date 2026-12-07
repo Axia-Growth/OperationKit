@@ -25,6 +25,7 @@ let cached: { url: string; key: string } | null = null
 export function isSafeObjectPath(objectPath: unknown): objectPath is string {
   if (typeof objectPath !== 'string' || !objectPath || objectPath.length > 1024) return false
   return objectPath.split('/').every(seg =>
+    // eslint-disable-next-line no-control-regex -- intentional: control chars are refused in object paths
     seg !== '' && seg !== '.' && seg !== '..' && !/[\\\u0000-\u001f\u007f]/.test(seg))
 }
 

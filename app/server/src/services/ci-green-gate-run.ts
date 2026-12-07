@@ -17,7 +17,6 @@ import {
   loadConfig,
 } from './ci-green-gate-decide.js'
 import {
-  defaultExec,
   fetchPrCheckState,
   fetchRequiredChecks,
 } from './ci-green-gate-github.js'
@@ -146,7 +145,9 @@ const ALLOW_NOOP = (reason: string): GateResult => ({
  * Evaluate the CI-green gate for one objective about to complete, and persist the
  * outcome. Call this from EVERY path that moves an objective to `done`.
  *
- * Never throws. Any failure resolves to `allow` (fail-open) — see the module header.
+ * Never throws. A failure to read the PR is a HOLD (fail-closed, obj 902308): the
+ * result is `blocked` with action `escalate`, so the card parks in `review`. In
+ * `record-only` mode it is recorded as `completed-unverified` and does not block.
  */
 export async function runCompletionGate(
   db: Database,
@@ -154,7 +155,6 @@ export async function runCompletionGate(
   opts: RunGateOptions,
 ): Promise<GateResult> {
   const mode = opts.mode ?? 'enforce'
-  const exec = opts.exec ?? defaultExec
   const nowFn = opts.now ?? (() => new Date())
   const config = loadConfig(db, opts.env ?? process.env)
 
@@ -174,6 +174,11 @@ export async function runCompletionGate(
     ).run(obj.id, repo, prNumber, now.toISOString())
     const row = getGateRow(db, obj.id)!
 
+    // No injected runner: use the server's own gh login, else the card owner's GitHub
+    // connection, the same one the session broker uses (obj 902308). Lazy import keeps
+    // this module free of the broker's dependency graph.
+    const exec: ExecFn = opts.exec
+      ?? (await import('./card-github-exec.js')).cardGithubExec(db, obj.id, repo).exec
     const pr = await fetchPrCheckState(repo, prNumber, exec)
     const required = await fetchRequiredChecks(repo, pr.baseRef, exec, () => now.getTime())
 
@@ -252,19 +257,61 @@ export async function runCompletionGate(
       prUrl: pr.url,
     }
   } catch (err) {
-    // FAIL-OPEN. A gate that can wedge the board on its own bug is worse than no gate.
+    // FAIL-CLOSED (obj 902308). If the gate cannot read the PR (no usable GitHub
+    // credential, a refused or failed `gh` call, or a bug in the gate itself) it has NOT
+    // confirmed the merge, so the card must not close on it: #902226 closed on PR 1022
+    // after `gh` died on "gh auth login". It is parked in `review` for a person
+    // (`escalate` = never a worker respawn), with the plain reason. `record-only`
+    // callers complete regardless, so there the gate only records what happened.
     const msg = (err as Error).message
-    console.error(`[ci-green-gate] obj ${obj.id} evaluation failed (fail-open):`, msg)
+    const reason = `CI-green gate could not read PR #${prNumber} on ${repo}: ${msg}`
+    if (mode === 'record-only') {
+      console.error(`[ci-green-gate] obj ${obj.id} evaluation failed (record-only, completed unverified):`, msg)
+      try {
+        ensureGateTable(db)
+        db.prepare(
+          `UPDATE objective_completion_gate
+             SET last_action = 'error', last_reason = ?, resolution = 'completed-unverified',
+                 resolution_reason = ?, resolved_at = datetime('now'), pathway = ?
+           WHERE objective_id = ?`,
+        ).run(`gate error: ${msg}`, `${reason}; completed unverified.`, opts.pathway, obj.id)
+      } catch { /* recording is best-effort */ }
+      return ALLOW_NOOP(`CI-green gate errored (${msg}) — record-only, not blocking.`)
+    }
+    console.error(`[ci-green-gate] obj ${obj.id} evaluation failed (held for a person):`, msg)
     try {
       ensureGateTable(db)
       db.prepare(
         `UPDATE objective_completion_gate
-           SET last_action = 'error', last_reason = ?, resolution = 'completed-unverified',
-               resolution_reason = ?, resolved_at = datetime('now'), pathway = ?
+           SET last_action = 'error', last_reason = ?, last_evaluated_at = datetime('now'),
+               resolution = NULL, resolution_reason = NULL, resolved_at = NULL, pathway = ?
          WHERE objective_id = ?`,
-      ).run(`gate error: ${msg}`, `CI-green gate could not evaluate this PR (${msg}); completed unverified.`, opts.pathway, obj.id)
-    } catch { /* recording is best-effort */ }
-    return ALLOW_NOOP(`CI-green gate errored (${msg}) — failing open.`)
+      ).run(`gate error: ${msg}`, opts.pathway, obj.id)
+    } catch { /* recording is best-effort; the hold below still stands */ }
+    if (opts.alert) {
+      try {
+        opts.alert({
+          severity: 'high',
+          source: 'ci-green-gate',
+          title: `Objective ${obj.id}: CI-green gate could not read its PR — completion held`,
+          message: `${obj.title ?? '(untitled)'}\n\n${obj.pr_url ?? ''}\n\n${reason}\n\nThe card stays in review until the gate can read GitHub.`,
+          dedup_key: `ci-green-gate-unreadable:${repo}#${prNumber}`,
+          url: obj.pr_url ?? undefined,
+        })
+      } catch { /* an alert failure must never change the hold */ }
+    }
+    const decision: CiGateDecision = {
+      action: 'escalate', reason, failingRequired: [], missingRequired: [], advisoryRed: [],
+      requiredChecks: [], requiredSource: 'none', holdCount: 0, waitedMinutes: 0,
+    }
+    return {
+      decision,
+      blocked: true,
+      handback: `${reason}\n\nCompletion is held: the gate did not confirm this PR's checks, so the card stays in review for a person.`,
+      repo,
+      prNumber,
+      prUrl: obj.pr_url ?? null,
+    }
   }
 }
 

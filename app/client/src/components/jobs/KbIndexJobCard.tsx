@@ -6,6 +6,7 @@
 import { useState } from 'react'
 import { RefreshCw, Square } from 'lucide-react'
 import { ApiError } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { cancelKbJob, formatJobTime, startKbBackfill, type KbIndexJob, type KbJobStatus } from '../../lib/kbSearch'
 import { Alert, Badge, Button, ProgressBar } from '../ui'
 
@@ -19,12 +20,12 @@ const STATUS_META: Record<KbJobStatus, { label: string; tone: 'info' | 'verify' 
 
 const KIND_LABEL: Record<KbIndexJob['kind'], string> = { backfill: 'Backfill', reembed: 'Re-embed' }
 
-function errText(err: unknown, fallback: string): string {
+function kbIndexError(err: unknown, fallback: string): string {
   if (err instanceof ApiError) {
     const reason = (err.body as { reason?: string } | null)?.reason
-    return reason ? `Not started: ${reason}` : err.message || fallback
+    if (reason) return `Not started: ${reason}`
   }
-  return err instanceof Error ? err.message || fallback : fallback
+  return errText(err, fallback)
 }
 
 export function KbIndexJobCard({
@@ -52,7 +53,7 @@ export function KbIndexJobCard({
       }
       await onChanged()
     } catch (err) {
-      setError(errText(err, which === 'reindex' ? 'Could not start re-indexing.' : 'Could not stop the job.'))
+      setError(kbIndexError(err, which === 'reindex' ? 'Could not start re-indexing.' : 'Could not stop the job.'))
     } finally {
       setBusy(null)
     }

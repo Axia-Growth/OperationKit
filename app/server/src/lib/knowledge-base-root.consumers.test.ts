@@ -2,7 +2,7 @@
  * obj 900964 — one way to find the knowledge base root.
  *
  * Six modules used to resolve the root on their own: the chat engine read
- * KNOWLEDGE_BASE_DIR, loops / content owners / contacts / the internal vault
+ * KNOWLEDGE_BASE_DIR, the old loops tracker / content owners / contacts / the internal vault
  * routes read VAULT_PATH, the mentor context hard-coded the operator's path,
  * and the Knowledge page read SECOND_BRAIN_DIR. So chat bots could read one
  * folder while the Knowledge page wrote another. Every consumer must now
@@ -32,7 +32,6 @@ let consumers: Consumers
 
 beforeAll(async () => {
   const engine = await import('../services/agent-chat/engine.js')
-  const loops = await import('../services/loops.js')
   const owners = await import('../services/content-owners.js')
   const mentor = await import('../services/mentor-context.js')
   const fileAccess = await import('../services/file-access.js')
@@ -40,7 +39,6 @@ beforeAll(async () => {
   const internalVault = await import('../routes/internal-vault.js')
   consumers = {
     'agent-chat engine.knowledgeRoot': () => engine.knowledgeRoot(),
-    'loops': () => loops.loopsVaultBase(),
     'content-owners': () => owners.vaultBase(),
     'content-owners ownerPaths': () =>
       path.dirname(path.dirname(owners.ownerPaths({ vault_workspace: 'acme', founder_slug: 'f' } as never).wsRoot)),

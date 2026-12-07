@@ -24,7 +24,6 @@ vi.mock('../hooks/useWorkspaces', () => ({
 }))
 vi.mock('./CommandPalette', () => ({ CommandPalette: () => null }))
 vi.mock('./AlertBell', () => ({ AlertBell: () => null }))
-vi.mock('../lib/optional-pages', () => ({ HAS_CHAT_PAGE: true }))
 
 /** Tailwind classes that make an element a vertical scroller or clip it. */
 const SCROLL_OR_CLIP_Y = /(^|\s)(overflow-(y-)?(auto|scroll|hidden)|h-full|h-screen)(\s|$)/

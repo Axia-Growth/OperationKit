@@ -9,6 +9,9 @@ const files = process.argv.slice(2).length ? process.argv.slice(2) : [
   'README.md', 'INSTALL.md', 'CHANGELOG.md', 'docs/RECOMMENDED-STACK.md',
   'docs/migration/ovh-rise4.md', 'docs/product/06-operating.md',
   'docs/CLOUDFLARE-API-ACCESS.md',
+  // obj 902485 (audit F21): public docs that linked into stripped paths.
+  'SECURITY.md', 'docs/architecture/MODULES.md', 'docs/architecture/SYSTEM.md',
+  'docs/architecture/GOD-FILES.md', '.github/pull_request_template.md',
 ]
 const slug = (h) => h.trim().toLowerCase().replace(/[^\p{L}\p{N}\- _]/gu, '').replace(/ /g, '-')
 const anchorsCache = new Map()

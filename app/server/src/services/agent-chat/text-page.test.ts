@@ -74,9 +74,9 @@ describe('pageNote', () => {
   it('names the exact next call, and says when the last page is reached', () => {
     const text = lines(1000)
     const first = pageText(text, 0, 20_000)
-    const note = pageNote(first, 'workspaces/ok/open-loops.md')!
+    const note = pageNote(first, 'workspaces/ok/bots/dev/journal.md')!
     expect(note).toContain(`offset ${first.next_offset}`)
-    expect(note).toContain('path "workspaces/ok/open-loops.md"')
+    expect(note).toContain('path "workspaces/ok/bots/dev/journal.md"')
     expect(note).toContain('NOT the whole file')
     expect(note).toContain('Do not write this file back until you have read every page')
     let p = first

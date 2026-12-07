@@ -12,6 +12,8 @@
 import { createRequire } from 'node:module'
 import type Database from 'better-sqlite3'
 import { initKbEmbeddingsSchema } from '../../db/schema/kb-embeddings.js'
+import { readSetting } from '../../lib/settings.js'
+import { tableExists } from '../../lib/sqlite-util.js'
 
 const VEC_DIM_KEY = 'kb_embed_vec_dim'
 const loaded = new WeakMap<Database.Database, { ok: boolean; error?: string }>()
@@ -40,18 +42,8 @@ export function loadVecExtension(db: Database.Database): { ok: boolean; error?: 
   return r
 }
 
-function readSetting(db: Database.Database, key: string): string | null {
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value ?? null
-  } catch { return null }
-}
 function writeSetting(db: Database.Database, key: string, value: string): void {
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
-}
-
-function tableExists(db: Database.Database, name: string): boolean {
-  return !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(name)
 }
 
 /**

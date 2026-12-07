@@ -95,6 +95,24 @@ export interface OwnershipInput {
   bot_owner_detail?: string | null
   assigned_usernames?: string[] | null
   created_by_username?: string | null
+  /** obj 902430: with `blocked_reason`, tells a reviewer-unverifiable handoff (bot's) from a person's review. */
+  ai_review_verdict?: string | null
+  blocked_reason?: string | null
+}
+
+/** objectives.blocked_reason for a pass the AI reviewer could not check (obj 901973). */
+export const REVIEWER_UNVERIFIABLE = 'reviewer-unverifiable'
+
+/**
+ * obj 902430 — the AI reviewer could not run its checks (its sandbox, not the
+ * work) and its one automatic retry could not either, so the card was handed
+ * back to its owner bot for an independent review. It sits in `review`, but it
+ * is the BOT's turn, never a person's: no Needs You, no human owner.
+ */
+export function isUnverifiableReviewHandoff(
+  o: Pick<OwnershipInput, 'status' | 'ai_review_verdict' | 'blocked_reason'>,
+): boolean {
+  return o.status === 'review' && o.ai_review_verdict === 'blocked' && o.blocked_reason === REVIEWER_UNVERIFIABLE
 }
 
 /** Same rule as the Needs You column: review with no agent session running. */
@@ -113,8 +131,11 @@ export function cardBot(o: Pick<OwnershipInput, 'owner_bot' | 'bot_owner'>): str
  *
  *  1. Needs a human → the assigned humans; else the person who filed it; else
  *     Unassigned. The bot that was working it is kept as `handed_off_from_bot`.
+ *     A reviewer-unverifiable handoff ({@link isUnverifiableReviewHandoff})
+ *     never needs a human: it falls through to rule 2.
  *  2. A bot is on it → that bot.
- *  3. Assigned humans → them.
+ *  3. Assigned humans → them (never for a reviewer-unverifiable handoff: a card
+ *     with no owner bot stays Unassigned for the bots to route, not a person's).
  *  4. Nobody → Unassigned.
  *
  * Terminal cards (done / cancelled) follow rules 2-4: the record of who did it.
@@ -123,7 +144,8 @@ export function cardOwner(o: OwnershipInput): CardOwner {
   const bot = cardBot(o)
   const botLabel = (o.bot_owner_name ?? '').trim() || bot
   const assigned = (o.assigned_usernames ?? []).filter(Boolean)
-  const needsHuman = cardNeedsHuman(o)
+  const botHandoff = isUnverifiableReviewHandoff(o)
+  const needsHuman = cardNeedsHuman(o) && !botHandoff
 
   if (needsHuman) {
     const humans = assigned.length > 0 ? assigned : o.created_by_username ? [o.created_by_username] : []
@@ -145,7 +167,7 @@ export function cardOwner(o: OwnershipInput): CardOwner {
       external_detail: external ? (o.bot_owner_detail ?? `Filed by an outside assistant — ${botLabel ?? bot} is not a bot on this install.`) : null,
     }
   }
-  if (assigned.length > 0) {
+  if (assigned.length > 0 && !botHandoff) {
     return { kind: 'human', label: assigned.join(', '), tokens: [...assigned], bot: null, humans: assigned, needs_human: false, handed_off_from_bot: null, external_detail: null }
   }
   return { kind: 'unassigned', label: 'Unassigned', tokens: [OWNER_UNASSIGNED_TOKEN], bot: null, humans: [], needs_human: false, handed_off_from_bot: null, external_detail: null }

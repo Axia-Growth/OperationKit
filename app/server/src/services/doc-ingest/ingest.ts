@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { extractDocument, kindForFile, type Extracted } from './extract.js'
+import { parseModelJsonObject, parseModelJsonObjects } from '../../lib/model-json.js'
 import { KB_FOLDERS, slugify, writeOrganized, loadEntityIndex, type OrganizedDocument, type SourceInfo } from './notes.js'
 import type { LlmCall } from './llm.js'
 
@@ -46,7 +47,19 @@ const MANIFEST = 'sources/_manifest.json'
 export const MAX_PROMPT_CHARS = 180_000
 
 export function ensureKbFolders(kbRoot: string): void {
-  for (const f of KB_FOLDERS) fs.mkdirSync(path.join(kbRoot, f), { recursive: true })
+  for (const f of KB_FOLDERS) fs.mkdirSync(kbSubdir(kbRoot, f), { recursive: true })
+}
+
+/**
+ * `rel` resolved under `kbRoot`, refusing anything that lands outside it. The
+ * knowledge base folder comes from a request's workspace (CodeQL js/path-injection,
+ * obj 902541), so every folder made under it is checked to stay inside it.
+ */
+export function kbSubdir(kbRoot: string, rel: string): string {
+  const root = path.resolve(kbRoot)
+  const dir = path.resolve(root, rel)
+  if (!dir.startsWith(root + path.sep)) throw new Error(`doc-ingest: folder escapes the knowledge base: ${JSON.stringify(rel)}`)
+  return dir
 }
 
 export function readManifest(kbRoot: string): ManifestEntry[] {
@@ -79,6 +92,7 @@ function updateEntry(kbRoot: string, id: string, patch: Partial<ManifestEntry>):
 export function safeFileName(name: string): string {
   // Keep letters in any language and ordinary punctuation (–, &, accents);
   // drop only what is unsafe in a file name.
+  // eslint-disable-next-line no-control-regex -- intentional: control chars are unsafe in file names
   const base = path.basename(name.replace(/\\/g, '/')).replace(/[/:*?"<>|\x00-\x1f]+/g, '_').replace(/\s+/g, ' ').trim()
   return base.replace(/^\.+/, '') || 'file'
 }
@@ -179,10 +193,8 @@ export async function reconcileNames(doc: OrganizedDocument, existing: string[],
       'NAMES FROM THIS FILE:', ...listed.map(n => `- ${n}`), '',
       existing.length ? `ALREADY IN THE KNOWLEDGE BASE:\n${existing.slice(0, 400).map(n => `- ${n}`).join('\n')}` : '',
     ].join('\n'))
-    const start = reply.indexOf('{')
-    const end = reply.lastIndexOf('}')
-    const parsed = JSON.parse(reply.slice(start, end + 1)) as { same?: unknown }
-    if (Array.isArray(parsed.same)) groups = parsed.same.filter((g): g is { type: string; names: string[] } => !!g && typeof g.type === 'string' && Array.isArray(g.names))
+    const parsed = parseModelJsonObject(reply) as { same?: unknown } | null
+    if (parsed && Array.isArray(parsed.same)) groups = parsed.same.filter((g): g is { type: string; names: string[] } => !!g && typeof g.type === 'string' && Array.isArray(g.names))
   } catch {
     return doc
   }
@@ -241,31 +253,11 @@ export function buildOrganizePrompt(fileName: string, ex: Extracted, existingNam
 
 /** Find the JSON object in a model reply that carries an "entities" list (tolerates ``` fences, chatter, stray braces). */
 export function parseOrganizeReply(text: string): OrganizedDocument {
-  let sawJson = false
-  for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
-    const end = balancedEnd(text, start)
-    if (end < 0) continue
-    let doc: OrganizedDocument
-    try { doc = JSON.parse(text.slice(start, end + 1)) as OrganizedDocument } catch { continue }
-    sawJson = true
-    if (doc && Array.isArray(doc.entities)) return doc
+  const objs = parseModelJsonObjects(text)
+  for (const obj of objs) {
+    if (Array.isArray(obj.entities)) return obj as unknown as OrganizedDocument
   }
-  throw new Error(sawJson ? 'the AI reply had no "entities" list' : 'the AI reply contained no JSON')
-}
-
-function balancedEnd(text: string, start: number): number {
-  let depth = 0
-  let inStr = false
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i]
-    if (inStr) {
-      if (ch === '\\') i++
-      else if (ch === '"') inStr = false
-    } else if (ch === '"') inStr = true
-    else if (ch === '{') depth++
-    else if (ch === '}' && --depth === 0) return i
-  }
-  return -1
+  throw new Error(objs.length ? 'the AI reply had no "entities" list' : 'the AI reply contained no JSON')
 }
 
 /** One organize call, retried once with a reminder when the reply is not the JSON we asked for. */

@@ -311,6 +311,7 @@ function docxParagraph(p: string): string {
   const text = decodeXmlEntities(
     p.replace(/<w:tab\/>/g, '\t').replace(/<w:br\/>/g, '\n')
       .replace(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g, '\u0000$1\u0001')
+      // eslint-disable-next-line no-control-regex -- intentional: \u0000/\u0001 delimit text runs
       .replace(/[^\u0000\u0001]*?(?:\u0000([\s\S]*?)\u0001|$)/g, (_, t) => t ?? '')
   ).replace(/[\t ]+/g, ' ').trim()
   if (!text) return ''

@@ -71,38 +71,62 @@ export function useObjectives(scope: Workspace | Workspace[] = 'all') {
   const [cancelledLoaded, setCancelledLoaded] = useState(false)
   const [cancelledHasMore, setCancelledHasMore] = useState(true)
 
+  // obj 902477 (F13): bumped whenever the board's scope (workspace set or a
+  // reload) resets the lists. A Done / Retired page that was requested for an
+  // older scope is dropped when it lands, so it can never fill the new view.
+  const scopeGen = useRef(0)
+  // One page request at a time per lazy column. The board's auto-load effect
+  // runs twice under StrictMode; without this both runs fetch the same page.
+  const doneInFlight = useRef(false)
+  const cancelledInFlight = useRef(false)
+  // The live list as last committed, for changeStatus (read outside updaters).
+  const objectivesRef = useRef<Objective[]>([])
+  useEffect(() => { objectivesRef.current = objectives }, [objectives])
+
   const handleWsMessage = useCallback((msg: ServerMessage) => {
     switch (msg.type) {
-      case 'objective_updated':
+      case 'objective_updated': {
+        // obj 902477 (F13): updaters stay pure. Every list is updated by its
+        // own setState call; none is set from inside another list's updater
+        // (StrictMode runs updaters twice, and a setState in an updater is a
+        // render-phase update).
+        const o = msg.payload
+        const dropFrom = (list: Objective[]) => (list.some(x => x.id === o.id) ? list.filter(x => x.id !== o.id) : list)
+        // Scope to the active workspace set. In a filtered view, ignore (and
+        // evict) objectives that don't belong to it — this is the client
+        // guard for the live view-leak bug (obj 1001). Empty/all sees everything.
+        const selected = wsKey ? wsKey.split(',') : []
+        const matches = selected.length === 0 || selected.includes(o.workspace)
+        if (!matches) {
+          // A card that moved out of this view leaves every list, Done and
+          // Retired included (no workspace bleed).
+          setObjectives(dropFrom)
+          setDoneObjectives(dropFrom)
+          setCancelledObjectives(dropFrom)
+          break
+        }
+        if (o.status === 'done') {
+          setDoneObjectives(d => upsertFront(d, o))
+          setCancelledObjectives(dropFrom)
+          setObjectives(dropFrom)
+          break
+        }
+        if (o.status === 'cancelled') {
+          setCancelledObjectives(d => upsertFront(d, o))
+          setDoneObjectives(dropFrom)
+          setObjectives(dropFrom)
+          break
+        }
+        // This tab already marked it done/cancelled. A dying session's
+        // working/review broadcast must not put it back on the live board.
+        if (locallyDoneIds.current.has(o.id)) {
+          setObjectives(dropFrom)
+          break
+        }
+        setDoneObjectives(dropFrom)
+        setCancelledObjectives(dropFrom)
         setObjectives(prev => {
-          const o = msg.payload
           const idx = prev.findIndex(x => x.id === o.id)
-          // Scope to the active workspace set. In a filtered view, ignore (and
-          // evict) objectives that don't belong to it — this is the client
-          // guard for the live view-leak bug (obj 1001). Empty/all sees everything.
-          const selected = wsKey ? wsKey.split(',') : []
-          const matches = selected.length === 0 || selected.includes(o.workspace)
-          if (!matches) {
-            return idx >= 0 ? prev.filter(x => x.id !== o.id) : prev
-          }
-          const lockedHere = locallyDoneIds.current.has(o.id)
-          if (o.status === 'done') {
-            setDoneObjectives(d => upsertFront(d, o))
-            setCancelledObjectives(d => d.filter(x => x.id !== o.id))
-            return idx >= 0 ? prev.filter(x => x.id !== o.id) : prev
-          }
-          if (o.status === 'cancelled') {
-            setCancelledObjectives(d => upsertFront(d, o))
-            setDoneObjectives(d => d.filter(x => x.id !== o.id))
-            return idx >= 0 ? prev.filter(x => x.id !== o.id) : prev
-          }
-          // This tab already marked it done/cancelled. A dying session's
-          // working/review broadcast must not put it back on the live board.
-          if (lockedHere) {
-            return idx >= 0 ? prev.filter(x => x.id !== o.id) : prev
-          }
-          setDoneObjectives(d => d.filter(x => x.id !== o.id))
-          setCancelledObjectives(d => d.filter(x => x.id !== o.id))
           if (idx >= 0) {
             const next = [...prev]
             next[idx] = mergeObjectiveUpdate(prev[idx], o)
@@ -111,6 +135,7 @@ export function useObjectives(scope: Workspace | Workspace[] = 'all') {
           return [o, ...prev]
         })
         break
+      }
       case 'objective_deleted':
         setObjectives(prev => prev.filter(o => o.id !== msg.payload.id))
         setDoneObjectives(prev => prev.filter(o => o.id !== msg.payload.id))
@@ -140,6 +165,9 @@ export function useObjectives(scope: Workspace | Workspace[] = 'all') {
 
   useEffect(() => {
     let cancelled = false
+    scopeGen.current += 1
+    doneInFlight.current = false
+    cancelledInFlight.current = false
     setLoading(true)
     setLoadError(null)
     setError(null)
@@ -148,10 +176,12 @@ export function useObjectives(scope: Workspace | Workspace[] = 'all') {
     setDoneObjectives([])
     setDoneLoaded(false)
     setDoneHasMore(true)
+    setDoneLoading(false)
     // Same reset for the lazy Retired column — its rows belong to the old scope.
     setCancelledObjectives([])
     setCancelledLoaded(false)
     setCancelledHasMore(true)
+    setCancelledLoading(false)
     const q = workspaceQuery(wsKey ? (wsKey.split(',') as Workspace[]) : [])
     const params = q ? `?${q}` : ''
     // Default list — active pipeline only (server excludes status=done).
@@ -171,6 +201,9 @@ export function useObjectives(scope: Workspace | Workspace[] = 'all') {
   // Fetch the next page of done objectives on demand (obj 700512). Newest-first,
   // workspace-scoped, DONE_PAGE_SIZE at a time. Offset is the count already held.
   const loadMoreDone = useCallback(async () => {
+    if (doneInFlight.current) return
+    doneInFlight.current = true
+    const gen = scopeGen.current
     setDoneLoading(true)
     try {
       const q = workspaceQuery(wsKey ? (wsKey.split(',') as Workspace[]) : [])
@@ -179,6 +212,9 @@ export function useObjectives(scope: Workspace | Workspace[] = 'all') {
       const page = await api.get<Objective[]>(
         `/objectives?status=done&limit=${DONE_PAGE_SIZE}&offset=${offset}${wsParam}`
       )
+      // The workspace changed (or the board reloaded) while this page was in
+      // flight: it belongs to the old scope, drop it.
+      if (gen !== scopeGen.current) return
       setDoneObjectives(prev => {
         // Dedupe by id in case a live-completed card already arrived via WS.
         const seen = new Set(prev.map(o => o.id))
@@ -187,15 +223,22 @@ export function useObjectives(scope: Workspace | Workspace[] = 'all') {
       setDoneHasMore(page.length === DONE_PAGE_SIZE)
       setDoneLoaded(true)
     } catch (err) {
+      if (gen !== scopeGen.current) return
       setError(`Could not load done cards. ${friendlyError(err).message}`)
     } finally {
-      setDoneLoading(false)
+      if (gen === scopeGen.current) {
+        doneInFlight.current = false
+        setDoneLoading(false)
+      }
     }
   }, [wsKey, doneObjectives.length])
 
   // Fetch the next page of cancelled/retired objectives on demand (obj 700872).
   // Byte-for-byte parallel to loadMoreDone but on the ?status=cancelled path.
   const loadMoreCancelled = useCallback(async () => {
+    if (cancelledInFlight.current) return
+    cancelledInFlight.current = true
+    const gen = scopeGen.current
     setCancelledLoading(true)
     try {
       const q = workspaceQuery(wsKey ? (wsKey.split(',') as Workspace[]) : [])
@@ -204,6 +247,9 @@ export function useObjectives(scope: Workspace | Workspace[] = 'all') {
       const page = await api.get<Objective[]>(
         `/objectives?status=cancelled&limit=${CANCELLED_PAGE_SIZE}&offset=${offset}${wsParam}`
       )
+      // The workspace changed (or the board reloaded) while this page was in
+      // flight: it belongs to the old scope, drop it.
+      if (gen !== scopeGen.current) return
       setCancelledObjectives(prev => {
         const seen = new Set(prev.map(o => o.id))
         return [...prev, ...page.filter(o => !seen.has(o.id))]
@@ -211,9 +257,13 @@ export function useObjectives(scope: Workspace | Workspace[] = 'all') {
       setCancelledHasMore(page.length === CANCELLED_PAGE_SIZE)
       setCancelledLoaded(true)
     } catch (err) {
+      if (gen !== scopeGen.current) return
       setError(`Could not load retired cards. ${friendlyError(err).message}`)
     } finally {
-      setCancelledLoading(false)
+      if (gen === scopeGen.current) {
+        cancelledInFlight.current = false
+        setCancelledLoading(false)
+      }
     }
   }, [wsKey, cancelledObjectives.length])
 
@@ -231,26 +281,28 @@ export function useObjectives(scope: Workspace | Workspace[] = 'all') {
     // in the lazy Done/Retired lists so the column merge still shows them.
     if (status === 'done' || status === 'cancelled') locallyDoneIds.current.add(id)
     else locallyDoneIds.current.delete(id)
-    setObjectives(prev => {
-      const found = prev.find(o => o.id === id)
-      if (status === 'done' || status === 'cancelled') {
-        if (found) {
-          const parked = { ...found, status }
-          if (status === 'done') setDoneObjectives(d => upsertFront(d, parked))
-          else setCancelledObjectives(d => upsertFront(d, parked))
-        }
-        return prev.filter(o => o.id !== id)
+    // obj 902477 (F13): each list gets its own pure update; the card to park
+    // is read from the last committed list, not from inside an updater.
+    const found = objectivesRef.current.find(o => o.id === id)
+    const dropId = (list: Objective[]) => (list.some(o => o.id === id) ? list.filter(o => o.id !== id) : list)
+    if (status === 'done' || status === 'cancelled') {
+      if (found) {
+        const parked = { ...found, status }
+        if (status === 'done') setDoneObjectives(d => upsertFront(d, parked))
+        else setCancelledObjectives(d => upsertFront(d, parked))
       }
-      setDoneObjectives(d => d.filter(o => o.id !== id))
-      setCancelledObjectives(d => d.filter(o => o.id !== id))
-      if (!found) return prev
-      return prev.map(o => o.id === id ? { ...o, status } : o)
-    })
+      setObjectives(dropId)
+    } else {
+      setDoneObjectives(dropId)
+      setCancelledObjectives(dropId)
+      setObjectives(prev => (prev.some(o => o.id === id) ? prev.map(o => o.id === id ? { ...o, status } : o) : prev))
+    }
 
     try {
       return await api.patch<Objective>(`/objectives/${id}/status`, { status })
     } catch (err) {
       locallyDoneIds.current.delete(id)
+      const gen = scopeGen.current
       // Revert on error — refetch objectives (no single-objective GET route exists).
       // MUST carry the active workspace scope: an unscoped GET /objectives returns
       // every workspace for admins, which would bleed other orgs' cards into a
@@ -259,9 +311,12 @@ export function useObjectives(scope: Workspace | Workspace[] = 'all') {
         const q = workspaceQuery(wsKey ? (wsKey.split(',') as Workspace[]) : [])
         const params = q ? `?${q}` : ''
         const objectives = await api.get<Objective[]>(`/objectives${params}`)
-        setObjectives(objectives)
-        setDoneObjectives(d => d.filter(o => o.id !== id))
-        setCancelledObjectives(d => d.filter(o => o.id !== id))
+        // The view moved to another workspace meanwhile: its own load wins.
+        if (gen === scopeGen.current) {
+          setObjectives(objectives)
+          setDoneObjectives(d => d.filter(o => o.id !== id))
+          setCancelledObjectives(d => d.filter(o => o.id !== id))
+        }
       } catch {}
       throw err
     }

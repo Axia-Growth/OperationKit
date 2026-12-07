@@ -1,6 +1,7 @@
 import { Router, type Response } from 'express'
 import { requireAuth, requireAdmin, type AuthRequest } from '../middleware/auth.js'
 import { getN8nHealth, refreshN8nHealth, manualRestart } from '../services/n8n-watchdog.js'
+import { asyncHandler } from '../lib/async-handler.js'
 
 const router: Router = Router()
 
@@ -12,17 +13,17 @@ router.get('/health', requireAuth, (_req: AuthRequest, res: Response) => {
 })
 
 // POST /api/n8n/refresh — force an immediate re-check (admin).
-router.post('/refresh', requireAuth, requireAdmin, async (_req: AuthRequest, res: Response) => {
+router.post('/refresh', requireAuth, requireAdmin, asyncHandler(async (_req: AuthRequest, res: Response) => {
   const health = await refreshN8nHealth()
   res.json({ health })
-})
+}))
 
 // POST /api/n8n/restart — manual remediation: `docker start n8n-db && n8n`
 // (bypasses the watchdog cooldown). Admin-only.
-router.post('/restart', requireAuth, requireAdmin, async (_req: AuthRequest, res: Response) => {
+router.post('/restart', requireAuth, requireAdmin, asyncHandler(async (_req: AuthRequest, res: Response) => {
   const result = manualRestart()
   const health = await refreshN8nHealth()
   res.json({ ...result, health })
-})
+}))
 
 export default router

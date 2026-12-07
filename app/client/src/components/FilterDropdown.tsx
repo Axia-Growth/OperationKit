@@ -33,12 +33,16 @@ export interface FilterDropdownProps {
   /** Extra trigger classes (e.g. a top-bar size). */
   triggerClassName?: string
   title?: string
+  /** Which side of the trigger the panel opens on (the sidebar opens to the right). */
+  side?: 'bottom' | 'right'
+  /** Icon only (the collapsed sidebar): the label and value stay in the accessible name. */
+  iconOnly?: boolean
   children: (close: () => void) => ReactNode
 }
 
 export function FilterDropdown({
   label, value, icon, ariaLabel, panelClassName = "w-64", align = "left", active = false,
-  testId, triggerClassName = "", title, children,
+  testId, triggerClassName = "", title, side = "bottom", iconOnly = false, children,
 }: FilterDropdownProps) {
   const [open, setOpen] = useState(false)
   const sdkAlign = align === "right" ? "end" : align === "center" ? "center" : "start"
@@ -58,13 +62,17 @@ export function FilterDropdown({
           )}
         >
           {icon}
-          <span className="shrink-0 text-fg-3">{label}</span>
-          <span className="truncate font-medium text-fg-0">{value}</span>
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-3" aria-hidden="true" />
+          {!iconOnly && (
+            <>
+              <span className="shrink-0 text-fg-3">{label}</span>
+              <span className="truncate font-medium text-fg-0">{value}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-3" aria-hidden="true" />
+            </>
+          )}
         </PopoverTrigger>
         <PopoverContent
           aria-label={ariaLabel ?? label}
-          side="bottom"
+          side={side}
           align={sdkAlign}
           sideOffset={6}
           collisionPadding={8}

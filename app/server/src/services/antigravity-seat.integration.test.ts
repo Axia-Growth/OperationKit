@@ -218,7 +218,8 @@ describe('isolation: one seat login dir per jail, never shared, never a path out
     expect(router.pickSeatOfKind('antigravity')).toBeNull() // both busy → queue, never shared
 
     const mount = creds.seatJailMount(first)!
-    expect(mount).toEqual({ source: path.join(first.homeDir, '.gemini'), target: '/home/jailuser/.gemini' })
+    // obj 902436: the session binds a jail-owned copy of this dir (jail-seat-login.ts), never the live one.
+    expect(mount).toEqual({ source: path.join(first.homeDir, '.gemini'), target: '/home/jailuser/.gemini', copyForJailUser: true })
     const argv = buildJailRunArgv({ objectiveId: 7, sessionId: 'neon-one', worktreePath: '/tmp/wt-7', homePath: '/tmp/home-7', image: 'img', seatMount: mount })
     const mounts = argv.filter((_, i, all) => all[i - 1] === '--mount')
     expect(mounts).toHaveLength(3)

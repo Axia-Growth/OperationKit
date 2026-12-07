@@ -71,7 +71,7 @@
 import type { NextFunction, Request, Response } from 'express'
 import { isLocalhost, isSandboxPeer } from '../lib/is-localhost.js'
 import { hasValidInternalSecret } from './internal-secret.js'
-import { hasValidObjectivesToken } from './objectives-token.js'
+import { hasObjectivesCreateToken } from './objectives-token.js'
 import { authorizeCardSessionRequest } from '../lib/card-session-scope.js'
 
 /** The refusal a sandbox peer gets (unchanged wording since obj 901027). */
@@ -83,9 +83,15 @@ export function internalApiRequiresSecret(): boolean {
   return process.env.INTERNAL_API_REQUIRE_SECRET === '1'
 }
 
-/** True when the request carries a credential valid for the internal surface. */
+/**
+ * True when the request carries a credential valid for THIS internal request.
+ * `X-Internal-Secret` is valid everywhere. The objectives token is create-only
+ * (middleware/objectives-token.ts) and counts ONLY on `POST /api/internal/objectives`
+ * (obj 902467, audit F3) — anywhere else it is no credential at all, so it can
+ * never become a board-wide `server` principal.
+ */
 export function hasInternalApiCredential(req: Request): boolean {
-  return hasValidInternalSecret(req) || hasValidObjectivesToken(req)
+  return hasValidInternalSecret(req) || hasObjectivesCreateToken(req)
 }
 
 /**

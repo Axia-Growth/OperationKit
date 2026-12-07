@@ -52,6 +52,7 @@ import {
 import {
   AGENT_WEBHOOK_EVENTS,
   DEFAULT_AGENT_WEBHOOK_EVENTS,
+  isUnverifiableReviewHandoff,
   type AgentWebhookConfig,
   type AgentWebhookDelivery,
   type AgentWebhookEvent,
@@ -59,6 +60,7 @@ import {
   type AgentNeed,
   type AgentNeedKind,
 } from '@operationkit/shared'
+import { INDEPENDENT_REVIEW_ASK } from './reviewer-unverifiable-retry.js'
 import { isBlockedAddress, pinnedHttpsPost, resolveWebhookDestination, type PinnedPostInit } from './webhook-egress.js'
 import { resolveBot } from './bots/bot-registry.js'
 import { publicCardUrl } from '../lib/public-url.js'
@@ -497,10 +499,15 @@ export function classifyNeed(c: NeedCardState): AgentNeed | null {
   if (c.status === 'review' && c.ai_review_verdict === 'fail') {
     return { kind: 'failed_review', category: 'waiting_on_agent', why: 'AI review failed: reopen it with the fixes, or take it to Operator' }
   }
+  // obj 902430: the reviewer could not run its checks twice (its sandbox, not the
+  // work). This is the owner bot's job now — an independent review — never Operator's.
+  if (isUnverifiableReviewHandoff({ status: c.status ?? '', ai_review_verdict: c.ai_review_verdict, blocked_reason: c.blocked_reason })) {
+    return { kind: 'blocked', category: 'waiting_on_agent', why: INDEPENDENT_REVIEW_ASK }
+  }
   const reviewerBlocked = c.status === 'review' && c.ai_review_verdict === 'blocked'
   if (reviewerBlocked || ((c.status === 'working' || c.status === 'review') && Number(c.has_blockers) > 0)) {
     const why = reviewerBlocked
-      ? `Reviewer could not verify it${c.blocked_reason ? ` (${c.blocked_reason})` : ''}: route it or get a Operator decision`
+      ? `Reviewer could not verify it${c.blocked_reason ? ` (${c.blocked_reason})` : ''}: a tooling hiccup, not a Operator decision — re-run the review or route it back to the worker`
       : 'Worker raised a blocker: route it or get a Operator decision'
     return { kind: 'blocked', category: 'blocked', why }
   }

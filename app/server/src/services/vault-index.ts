@@ -1,8 +1,10 @@
 import Database from 'better-sqlite3'
+import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
 import { filterToWorkspaceScope } from '../lib/kb-workspace-scope.js'
+import { isIndexableKbFile, KB_EXCLUDE_DIRS } from './kb-indexable.js'
 
 /**
  * Semantic vault index for spawn-context KB injection (ST6).
@@ -90,7 +92,6 @@ export interface VaultHit {
 const SNIPPET_CHARS = 400
 const MAX_DOCS = 5000
 const MAX_HITS = 5
-const EXCLUDE_DIRS = new Set(['.obsidian', '_import', '_system', 'node_modules', '.git'])
 
 function extractTerms(query: string, max = 8): string[] {
   const seen = new Set<string>()
@@ -116,6 +117,7 @@ function expandTerms(terms: string[]): string[] {
 
 interface VaultDoc {
   path: string
+  size: number
   mtimeMs: number
 }
 
@@ -132,13 +134,14 @@ function collectDocs(root: string): VaultDoc[] {
       continue
     }
     for (const ent of entries) {
+      const full = join(dir, ent.name)
       if (ent.isDirectory()) {
-        if (EXCLUDE_DIRS.has(ent.name)) continue
-        stack.push(join(dir, ent.name))
-      } else if (ent.isFile() && ent.name.endsWith('.md') && ent.name !== 'index.md') {
-        const full = join(dir, ent.name)
+        if (KB_EXCLUDE_DIRS.has(ent.name) || ent.name.startsWith('.')) continue
+        stack.push(full)
+      } else if (ent.isFile() && isIndexableKbFile(root, full)) {
         try {
-          docs.push({ path: full, mtimeMs: statSync(full).mtimeMs })
+          const st = statSync(full)
+          docs.push({ path: full, size: st.size, mtimeMs: st.mtimeMs })
         } catch {
           // unreadable — skip
         }
@@ -148,11 +151,12 @@ function collectDocs(root: string): VaultDoc[] {
   return docs
 }
 
-/** Cheap content signature so the index rebuilds only when the vault changes. */
-function signatureOf(docs: VaultDoc[]): string {
-  let maxMtime = 0
-  for (const d of docs) if (d.mtimeMs > maxMtime) maxMtime = d.mtimeMs
-  return `${docs.length}:${Math.round(maxMtime)}`
+/** Path-hashed content fingerprint: catches adds, deletes, edits, and renames even when count & max mtime stay equal. */
+export function signatureOf(docs: readonly VaultDoc[]): string {
+  const sorted = [...docs].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  const h = createHash('sha1')
+  for (const d of sorted) h.update(`${d.path}\0${d.size}\0${d.mtimeMs}\n`)
+  return h.digest('hex')
 }
 
 function stripFrontmatter(text: string): { title: string; tags: string; body: string } {
@@ -175,10 +179,14 @@ function stripFrontmatter(text: string): { title: string; tags: string; body: st
 
 interface CachedIndex {
   db: Database.Database
+  root: string
   signature: string
+  dirty: boolean
 }
 
 let cache: CachedIndex | null = null
+let scanCount = 0
+let buildCount = 0
 
 function buildIndex(root: string, docs: VaultDoc[]): Database.Database {
   const db = new Database(':memory:')
@@ -202,14 +210,11 @@ function buildIndex(root: string, docs: VaultDoc[]): Database.Database {
     }
   })
   tx(docs)
+  buildCount++
   return db
 }
 
-function getIndex(root: string): Database.Database | null {
-  const docs = collectDocs(root)
-  if (docs.length === 0) return null
-  const sig = signatureOf(docs)
-  if (cache && cache.signature === sig) return cache.db
+function closeCachedDb(): void {
   if (cache) {
     try {
       cache.db.close()
@@ -218,8 +223,24 @@ function getIndex(root: string): Database.Database | null {
     }
     cache = null
   }
+}
+
+function getIndex(root: string): Database.Database | null {
+  if (cache && cache.root === root && !cache.dirty) return cache.db
+  scanCount++
+  const docs = collectDocs(root)
+  if (docs.length === 0) {
+    closeCachedDb()
+    return null
+  }
+  const sig = signatureOf(docs)
+  if (cache && cache.root === root && cache.signature === sig) {
+    cache.dirty = false
+    return cache.db
+  }
+  closeCachedDb()
   const db = buildIndex(root, docs)
-  cache = { db, signature: sig }
+  cache = { db, root, signature: sig, dirty: false }
   return db
 }
 
@@ -397,14 +418,23 @@ export function searchVaultIndex(query: string, workspace?: string | null): Vaul
   }
 }
 
-/** Test/maintenance hook: drop the cached in-memory index. */
+/**
+ * Mark the cached in-memory keyword index stale without closing it. Called by
+ * `noteKbChanged` on every KB write/move/delete and by the 15-minute reconcile
+ * tick so ordinary searches never walk/stat the vault.
+ */
+export function invalidateVaultIndex(): void {
+  if (cache) cache.dirty = true
+}
+
+/** Diagnostics / tests: how many filesystem scans and FTS5 rebuilds have run since the last reset. */
+export function vaultIndexStats(): { scans: number; builds: number; cached: boolean; dirty: boolean } {
+  return { scans: scanCount, builds: buildCount, cached: cache !== null, dirty: cache?.dirty ?? false }
+}
+
+/** Test/maintenance hook: drop the cached in-memory index and reset counters. */
 export function resetVaultIndexCache(): void {
-  if (cache) {
-    try {
-      cache.db.close()
-    } catch {
-      // ignore
-    }
-    cache = null
-  }
+  closeCachedDb()
+  scanCount = 0
+  buildCount = 0
 }

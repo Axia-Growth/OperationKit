@@ -16,10 +16,10 @@
  * `can_manage` is false otherwise and the controls are disabled).
  */
 import { useCallback, useEffect, useState } from 'react'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
 import { Alert, Badge, Button, Card, Skeleton } from '../ui'
 import { Switch } from '../ui/Switch'
-import { formatDateTime } from '../../lib/format'
+import { errText, formatDateTime } from '../../lib/format'
 
 export interface FullAutoMergeGrant {
   id: number
@@ -55,12 +55,6 @@ export interface FullAutoState {
   can_manage: boolean
   hard_stops: { key: string; label: string }[]
   copy: { not_full_access: string; ships_off: string }
-}
-
-function errText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return err.message || fallback
-  if (err instanceof Error) return err.message || fallback
-  return fallback
 }
 
 export function SettingsFullAuto() {

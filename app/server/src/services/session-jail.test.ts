@@ -238,6 +238,12 @@ describe('renderEnvFile — connector credentials never enter a jail (obj 901743
     for (const k of shared.CONNECTOR_CREDENTIAL_ENV) expect(JAIL_FORBIDDEN_ENV).toContain(k)
     expect(JAIL_FORBIDDEN_ENV_PREFIXES).toContain(shared.MCP_TOKEN_ENV_PREFIX)
   })
+  it('the Access service token the control plane holds never reaches a jail env file (obj 902561)', async () => {
+    const trust = await import('../lib/session-trust.js')
+    for (const k of trust.SERVER_ONLY_SESSION_ENV) expect(isJailForbiddenEnv(k)).toBe(true)
+    const file = renderEnvFile({ A: '1', CARD_BROWSER_CF_ACCESS_CLIENT_ID: 'id.access', CARD_BROWSER_CF_ACCESS_CLIENT_SECRET: 'shh' })
+    expect(file).toBe('A=1\n')
+  })
 })
 
 describe('SESSION_ISOLATION flag resolution', () => {

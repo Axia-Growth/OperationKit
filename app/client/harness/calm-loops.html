@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en" class="h-full">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Calm loops screens harness (obj 902313)</title>
+    <script>
+      // Apply ?theme= before first paint (same data-theme attribute main.tsx uses).
+      var t = new URLSearchParams(location.search).get('theme');
+      document.documentElement.setAttribute('data-theme', t === 'dark' || t === 'light' ? t : 'light');
+    </script>
+    <script>
+      // ?full=1: let the page grow so a full-page screenshot gets all of it (the app page is its own scroller).
+      if (new URLSearchParams(location.search).get("full") === "1") document.write("<style>[data-testid=page-scroller]{height:auto!important;overflow:visible!important}[data-testid=loop-review-actions]{position:static!important}</style>");
+    </script>
+  </head>
+  <body class="h-full" style="background:var(--bg-canvas);color:var(--text-primary)"><div id="root" class="h-full"></div><script type="module" src="./calm-loops.tsx"></script></body>
+</html>

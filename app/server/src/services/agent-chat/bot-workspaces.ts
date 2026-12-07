@@ -46,32 +46,17 @@
 import { getDb } from '../../db/index.js'
 import { agentExists } from '../agent-registry.js'
 import { isDefaultRosterSlug } from '../../db/schema/agents.js'
+import { HIGH_AGENCY_PREFIX } from '../../../../shared/high-agency.js'
+
+export { HIGH_AGENCY_PREFIX }
 
 export const WORKSPACE_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i
 
 /** settings key of the one-time "existing bots keep today's access" migration. */
 export const SEED_MARKER = 'bot_workspace_access_seeded_at'
 
-export type BotAccessMode = 'restricted' | 'unrestricted'
-
-export interface BotWorkspaceGrant {
-  workspace: string
-  granted_by: string | null
-  granted_at: string
-}
-
-export interface BotWorkspaceAccess {
-  slug: string
-  /** 'unrestricted' only for a bot that predates access lists and was never restricted. */
-  mode: BotAccessMode
-  /** False = no row: a bot added after the migration, fail-closed. */
-  configured: boolean
-  /** Granted workspaces that still exist, in slug order. */
-  workspaces: string[]
-  grants: BotWorkspaceGrant[]
-  updated_by: string | null
-  updated_at: string | null
-}
+export type { BotAccessMode, BotWorkspaceAccess, BotWorkspaceGrant } from '@operationkit/shared'
+import type { BotAccessMode, BotWorkspaceAccess, BotWorkspaceGrant } from '@operationkit/shared'
 
 export class BotWorkspaceError extends Error {
   readonly status: number
@@ -231,6 +216,75 @@ export function narrowToBot(slug: string, workspaces: string[]): string[] {
   return allow === null ? workspaces : workspaces.filter(w => allow.includes(w))
 }
 
+// ── Person ∩ bot: the ONE rule (obj 902483) ──
+//
+// A bot acts for a person, so where it may work WITH that person is
+// (the person's workspaces) ∩ (the bot's list). Before this there were five
+// copies of that rule (chat tools, bot messaging, High Agency wake options, the
+// bot Work view, the chat workspace pick) and they disagreed about admins: one
+// gave an admin every workspace, another only their memberships, so a bot could
+// be reachable in chat for a workspace its wakes could not be pointed at.
+//
+// The rule, stated once:
+//   - an admin's workspaces are EVERY workspace on the install that is not
+//     deleted (archived ones included: an admin still reads their cards);
+//   - a member's are their memberships, minus deleted workspaces;
+//   - narrowed to the bot's list (an unrestricted bot that predates access
+//     lists has no list, so the person's own workspaces are the wall);
+//   - slug order; `ownFirst` puts the person's own memberships first (in slug
+//     order) for callers that pick a DEFAULT from the list.
+
+/** A person as the rule needs them. A bare id reads the role from `users`. */
+export type WorkspacePerson = number | { id: number; role: string | null | undefined }
+
+function deletedWorkspaces(): Set<string> {
+  try {
+    return new Set((getDb().prepare('SELECT slug FROM workspaces WHERE deleted_at IS NOT NULL').all() as { slug: string }[]).map(r => r.slug))
+  } catch {
+    // An older schema without soft delete: nothing is deleted.
+    return new Set()
+  }
+}
+
+function memberships(userId: number): string[] {
+  return (getDb().prepare('SELECT workspace FROM user_workspaces WHERE user_id = ? ORDER BY workspace').all(userId) as { workspace: string }[])
+    .map(r => r.workspace)
+}
+
+/**
+ * The person's own workspaces: an admin's = every live workspace on the install,
+ * a member's = their memberships. [] = no such user. Slug order.
+ */
+export function personWorkspaces(person: WorkspacePerson): string[] {
+  let id: number
+  let role: string | null | undefined
+  if (typeof person === 'number') {
+    id = person
+    const row = getDb().prepare('SELECT role FROM users WHERE id = ?').get(id) as { role?: string } | undefined
+    if (!row) return []
+    role = row.role
+  } else {
+    id = person.id
+    role = person.role
+  }
+  const deleted = deletedWorkspaces()
+  const all = role === 'admin'
+    ? (getDb().prepare('SELECT slug FROM workspaces ORDER BY slug').all() as { slug: string }[]).map(r => r.slug)
+    : memberships(id)
+  return [...new Set(all)].filter(w => !deleted.has(w))
+}
+
+/**
+ * Where this bot may work WITH this person: (the person's workspaces) ∩ (the
+ * bot's list). The one rule every "which workspaces?" caller uses (see above).
+ */
+export function botWorkspacesFor(person: WorkspacePerson, slug: string, opts: { ownFirst?: boolean } = {}): string[] {
+  const shared = narrowToBot(slug, personWorkspaces(person))
+  if (!opts.ownFirst) return shared
+  const own = new Set(memberships(typeof person === 'number' ? person : person.id))
+  return [...shared.filter(w => own.has(w)), ...shared.filter(w => !own.has(w))]
+}
+
 function upsertMode(slug: string, mode: BotAccessMode, actor: string | null): void {
   getDb()
     .prepare(
@@ -341,7 +395,6 @@ export function forgetBotWorkspaceAccess(slug: string): void {
 
 // ── High Agency wakes (fire-time guard) ──
 
-const HIGH_AGENCY_PREFIX = 'high-agency:'
 
 /** The bot slug of a `high-agency:<slug>` routine, else null. */
 export function highAgencyRoutineSlug(name: string | null | undefined): string | null {

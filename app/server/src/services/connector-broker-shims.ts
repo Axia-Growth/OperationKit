@@ -60,6 +60,56 @@ exit 0
 `
 
 /**
+ * Refusal printed by the gh shim when an agent tries to merge past branch
+ * protection (obj 901971). Kept in one place so tests and docs quote it exactly.
+ */
+export const GH_ADMIN_MERGE_REFUSAL = 'refused by Command Center: an agent session may not bypass branch protection'
+
+/**
+ * The admin-merge guard at the top of the gh shim (obj 901971).
+ *
+ * Agents act with the card owner's PAT, and the owner is a repo admin whose role
+ * may bypass the `main` ruleset. So `gh pr merge --admin` merged PRs that were
+ * behind or red (#901140, #714688; GitHub printed "Bypassed rule violations").
+ * This refuses, before anything reaches the broker or a local gh, whatever CC_GH_BROKER says:
+ *
+ *   gh pr merge … --admin            (also --admin=<anything but false/0>)
+ *   gh api … <…/pulls/N/merge>       a REST merge by an admin bypasses silently
+ *   gh api … mergePullRequest        the GraphQL merge, same reason
+ *   gh alias set|import … (either)   so an alias cannot smuggle it back in
+ *
+ * Ordinary `gh pr merge` (no --admin) still works: gh itself refuses when the
+ * PR is behind or its checks are red, which is the protection we want kept.
+ * Args after a bare `--` are positional and are not flags. This is a shell
+ * layer, not a GitHub permission: the real fix is a ruleset with no admin bypass
+ * (see docs/wiki/Agent-Admin-Merge-Guard.md).
+ */
+export const GH_ADMIN_MERGE_GUARD = `cc_admin_refuse() {
+  echo "gh: ${GH_ADMIN_MERGE_REFUSAL} ($1)." >&2
+  echo "gh: merge with plain 'gh pr merge' once the PR is up to date and its checks are green, or ask the owner to merge it." >&2
+  exit 1
+}
+cc_dd=0; cc_admin=0; cc_apimerge=0
+for cc_a in "$@"; do
+  if [ "$cc_dd" = 0 ]; then
+    case "$cc_a" in
+      --) cc_dd=1; continue ;;
+      --admin|--admin=*)
+        case "$cc_a" in --admin=false|--admin=False|--admin=FALSE|--admin=0) ;; *) cc_admin=1 ;; esac ;;
+    esac
+  fi
+  case "$cc_a" in
+    *[Mm]erge[Pp]ull[Rr]equest*|pulls/*/merge|pulls/*/merge[/?]*|*/pulls/*/merge|*/pulls/*/merge[/?]*) cc_apimerge=1 ;;
+  esac
+done
+if [ "$1" = "pr" ] && [ "$2" = "merge" ] && [ "$cc_admin" = 1 ]; then cc_admin_refuse "gh pr merge --admin"; fi
+if [ "$1" = "api" ] && [ "$cc_apimerge" = 1 ]; then cc_admin_refuse "merging a pull request through gh api"; fi
+if [ "$1" = "alias" ] && { [ "$2" = "set" ] || [ "$2" = "import" ]; } && { [ "$cc_admin" = 1 ] || [ "$cc_apimerge" = 1 ] || printf '%s\\n' "$*" | grep -q -- '--admin'; }; then
+  cc_admin_refuse "an alias that merges past branch protection"
+fi
+`
+
+/**
  * gh wrapper. Sends argv to the broker, which runs gh on the host. Exit code
  * and stderr/stdout come back framed (headers X-CC-Gh-Exit and
  * X-CC-Gh-Stderr-Bytes; body = stderr bytes then stdout). A refusal prints the
@@ -69,7 +119,7 @@ exit 0
 export const GH_SHIM_SCRIPT = `#!/bin/sh
 # Command Center gh wrapper (obj 901743, 901943). Contains no secret and never
 # receives a GitHub credential: gh runs on the host broker for this card.
-self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+${GH_ADMIN_MERGE_GUARD}self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 run_local() {
   real=""
   old_ifs=$IFS; IFS=:
@@ -210,4 +260,18 @@ export function connectorBrokerSessionEnv(
     out[`GIT_CONFIG_VALUE_${n + i}`] = v
   })
   return out
+}
+
+/**
+ * Env that puts the gh shim on PATH for a session whose GitHub is NOT brokered
+ * (obj 901971), so its admin-merge guard also covers an install's own bot login
+ * (`/etc/gh/hosts.yml`). Adds no broker URL and no git config: with no broker
+ * the shim just runs the real gh. {} when the session IS brokered (then
+ * `connectorBrokerSessionEnv` already wires PATH) or PATH already has the dir.
+ */
+export function ghGuardSessionEnv(env: Record<string, string>, binDirGuest: string): Record<string, string> {
+  if (env[GITHUB_BROKER_ENV] === '1') return {}
+  const current = env.PATH || '/usr/local/bin:/usr/bin:/bin'
+  if (current.split(':').includes(binDirGuest)) return {}
+  return { PATH: `${binDirGuest}:${current}` }
 }

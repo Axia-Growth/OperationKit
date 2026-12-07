@@ -1,5 +1,5 @@
 /**
- * Shared Config page form tokens — extracted from ConfigPage.tsx (behavior frozen).
+ * Shared Config page form tokens — extracted from the old Config page (behavior frozen).
  */
 import type { ReactNode } from 'react'
 import { cn, INPUT_CLS } from '../ui'

@@ -6,6 +6,8 @@
  * HTML points at the new hashes — guarded by sessionStorage so a genuinely
  * broken chunk (not just a stale one) can't reload forever.
  */
+import { reloadApp } from './homeScreenApp'
+
 const CHUNK_ERROR_PATTERNS = [
   /failed to fetch dynamically imported module/i,
   /loading chunk [\w-]+ failed/i,
@@ -36,7 +38,8 @@ export function reloadOnceForChunkError(): boolean {
     // rather than risking an unguarded reload loop.
     return false
   }
-  window.location.reload()
+  // obj 902333: a Home Screen app reloads through the same-origin start route.
+  reloadApp()
   return true
 }
 

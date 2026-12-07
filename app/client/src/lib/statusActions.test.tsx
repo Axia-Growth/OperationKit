@@ -3,13 +3,15 @@
  * One action map for the board card and the card viewer (polish F4, obj 900805).
  * Before: the card said "Approve" / "Re-open" where the viewer of the SAME card
  * said "Done" / "Re-Open" / "Force Done". Both now render from STATUS_ACTIONS.
+ * obj 902553: the board card shows only its LANE's moves (boardCardActionsFor),
+ * a subset with the same labels; the viewer keeps every move.
  */
 import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { OBJECTIVE_STATUSES, type Objective, type ObjectiveStatus } from '@operationkit/shared'
 import { PreviewCard } from '../preview/PreviewCard'
 import { ViewerHeader } from '../components/session-viewer/ViewerHeader'
-import { STATUS_ACTIONS, actionStatusOf } from './statusActions'
+import { STATUS_ACTIONS, actionStatusOf, boardCardActionsFor } from './statusActions'
 
 function obj(status: ObjectiveStatus, session_id: string | null = null): Objective {
   return {
@@ -50,22 +52,39 @@ describe('one status-action map', () => {
     for (const l of labels) expect(l.slice(1)).toBe(l.slice(1).toLowerCase())
     expect(labels).not.toContain('Re-Open')
     expect(labels).not.toContain('Force Done')
-    expect(STATUS_ACTIONS.review.map(a => a.label)).toEqual(['Approve', 'Rework'])
+    expect(STATUS_ACTIONS.review.map(a => a.label)).toEqual(['Mark done', 'Send back'])
   })
 
   for (const status of OBJECTIVE_STATUSES) {
-    it(`card and viewer offer the same moves for a ${status} card`, () => {
+    it(`a ${status} card offers only its lane's moves, with the viewer's labels`, () => {
       const o = obj(status)
-      const expected = STATUS_ACTIONS[status].map(a => a.label)
-      expect(cardLabels(o)).toEqual(expected)
-      expect(viewerLabels(o)).toEqual(expected)
+      const viewer = STATUS_ACTIONS[status].map(a => a.label)
+      expect(viewerLabels(o)).toEqual(viewer)
+      const card = cardLabels(o)
+      const expected: Record<ObjectiveStatus, string[]> = {
+        planning: [], queue: [], working: [], ai_review: [],
+        review: ['Send back', 'Mark done'], done: ['Reopen'], cancelled: ['Reopen'],
+      }
+      expect(card).toEqual(expected[status])
+      // Never a word the viewer does not use for the same move.
+      for (const l of card) expect(viewer).toContain(l)
     })
   }
+
+  it('lane decides the board moves', () => {
+    expect(boardCardActionsFor('needs', 'review').map(a => [a.label, a.target])).toEqual([['Send back', 'working'], ['Mark done', 'done']])
+    expect(boardCardActionsFor('ready', 'review').map(a => a.label)).toEqual(['Send back', 'Mark done'])
+    expect(boardCardActionsFor('done', 'done').map(a => [a.label, a.target])).toEqual([['Reopen', 'working']])
+    expect(boardCardActionsFor(null, 'cancelled').map(a => [a.label, a.target])).toEqual([['Reopen', 'queue']])
+    expect(boardCardActionsFor('planning', 'queue')).toEqual([])
+    expect(boardCardActionsFor('working', 'review')).toEqual([])
+  })
 
   it('a review card with an agent still on it offers Working moves in both (obj 900669)', () => {
     const o = obj('review', 'sess-1')
     expect(actionStatusOf(o)).toBe('working')
-    expect(cardLabels(o)).toEqual(['Done'])
-    expect(viewerLabels(o)).toEqual(['Done'])
+    // It sits in Working, so the board card shows no moves; the viewer offers Working's.
+    expect(cardLabels(o)).toEqual([])
+    expect(viewerLabels(o)).toEqual(['Mark done'])
   })
 })

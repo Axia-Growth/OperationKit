@@ -1,14 +1,12 @@
-import { useCallback, useEffect, useState, type MouseEvent } from 'react'
+import type { MouseEvent } from 'react'
 import { Gauge } from 'lucide-react'
-import { api } from '../lib/api'
+import { useSharedTodayUsage } from '../hooks/useTodayUsage'
 import { formatCost } from '../lib/format'
 import { SYSTEM_ROUTE } from '../lib/routes'
 import {
   SPEND_DISCLAIMER,
-  todayUsageTotals,
   formatTokens,
   formatCostShort,
-  type AccountsUsageSlice,
   type UsageTotals,
 } from '../lib/usage-totals'
 import { cn } from './ui'
@@ -17,33 +15,8 @@ import { cn } from './ui'
    and tokens, the same numbers as the System page headline (one shared
    computation, `todayUsageTotals`, over the same GET /api/admin/accounts).
    Clicking goes to System for the breakdown. Admins only: that endpoint is
-   admin-only and install-wide, so a member never sees, or fetches, it. */
-
-export const USAGE_CHIP_POLL_MS = 60_000
-
-export function useTodayUsage(enabled: boolean, pollMs = USAGE_CHIP_POLL_MS): UsageTotals | null {
-  const [totals, setTotals] = useState<UsageTotals | null>(null)
-  const refresh = useCallback(async () => {
-    try {
-      const r = await api.get<AccountsUsageSlice>('/admin/accounts')
-      if (r && Array.isArray(r.accounts)) setTotals(todayUsageTotals(r))
-    } catch {
-      /* keep the last numbers; the next tick retries */
-    }
-  }, [])
-  useEffect(() => {
-    if (!enabled) { setTotals(null); return }
-    void refresh()
-    const t = setInterval(() => void refresh(), pollMs)
-    const onFocus = () => void refresh()
-    window.addEventListener('focus', onFocus)
-    return () => {
-      clearInterval(t)
-      window.removeEventListener('focus', onFocus)
-    }
-  }, [enabled, refresh, pollMs])
-  return totals
-}
+   admin-only and install-wide, so a member never sees, or fetches, it.
+   The poll itself lives in hooks/useTodayUsage.tsx. */
 
 /** Screen-reader / tooltip text: the numbers, then the disclaimer word for word. */
 export function usageChipLabel(t: UsageTotals): string {
@@ -57,6 +30,7 @@ export function usageChipLabel(t: UsageTotals): string {
 export function UsageChip({
   enabled,
   compact = false,
+  iconOnly = false,
   active = false,
   pollMs,
   onClick,
@@ -64,12 +38,15 @@ export function UsageChip({
 }: {
   enabled: boolean
   compact?: boolean
+  /** The gauge alone (the collapsed sidebar, obj 902359); the numbers stay in the name and tooltip. */
+  iconOnly?: boolean
   active?: boolean
   pollMs?: number
   onClick?: (e: MouseEvent<HTMLAnchorElement>) => void
   className?: string
 }) {
-  const totals = useTodayUsage(enabled, pollMs)
+  // obj 902477 (F13): Layout's one poll when there is one, else its own.
+  const totals = useSharedTodayUsage(enabled, pollMs)
   if (!enabled || !totals) return null
   const label = usageChipLabel(totals)
   return (
@@ -84,14 +61,16 @@ export function UsageChip({
       data-tokens={totals.tokens}
       className={cn(
         'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-line py-1 text-xs tabular-nums outline-none transition-colors duration-fast ease-out focus-visible:ring-2 focus-visible:ring-accent/60',
-        compact ? 'px-1.5' : 'px-2',
+        iconOnly ? 'h-8 w-8 justify-center px-0' : compact ? 'px-1.5' : 'px-2',
         active ? 'bg-surface-selected text-fg-0' : 'bg-surface-1 text-fg-2 hover:border-line-strong hover:bg-surface-3 hover:text-fg-0',
+        // The collapsed sidebar: a plain icon like its neighbours, no box.
+        iconOnly && !active && 'border-transparent bg-transparent hover:border-transparent',
         className,
       )}
     >
       {/* The phone bar has no room for the icon next to the workspace switcher. */}
-      {!compact && <Gauge className="h-3.5 w-3.5 shrink-0 text-fg-3" aria-hidden="true" />}
-      {compact ? (
+      {!compact && <Gauge className={iconOnly ? 'h-4 w-4 shrink-0 text-fg-2' : 'h-3.5 w-3.5 shrink-0 text-fg-3'} aria-hidden="true" />}
+      {iconOnly ? null : compact ? (
         <span aria-hidden="true" data-testid="usage-chip-cost" className="font-medium text-fg-1">{formatCostShort(totals.cost)}</span>
       ) : (
         <span aria-hidden="true" className="flex items-baseline gap-1">

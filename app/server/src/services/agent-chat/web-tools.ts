@@ -29,6 +29,7 @@
 // AGENT_CHAT_WEB_SEARCH_PROVIDER pins the order: one name, or a comma list
 // ("brave,firecrawl"). Without it every configured backend is tried in the
 // order above.
+import { clip } from '@operationkit/shared'
 import { createSafeFetch, type SafeFetch } from '../../mcp-servers/safe-fetch.js'
 
 export type SearchBackendId = 'tavily' | 'brave' | 'firecrawl' | 'exa' | 'serper' | 'searxng'
@@ -116,9 +117,8 @@ export function webSearchStatus(env: NodeJS.ProcessEnv = process.env): { availab
   return { available: backends.length > 0, backends }
 }
 
-function clip(s: unknown, n = SNIPPET_CHARS): string {
-  const t = typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : ''
-  return t.length > n ? `${t.slice(0, n)}…` : t
+function clipSnippet(s: unknown, n = SNIPPET_CHARS): string {
+  return typeof s === 'string' ? clip(s, n, { collapseWhitespace: true, fitWithinMax: false }) : ''
 }
 
 function timeoutSignal(ms: number, outer?: AbortSignal): AbortSignal {
@@ -159,30 +159,30 @@ async function searchWith(id: SearchBackendId, q: string, n: number, f: FetchFn,
   switch (id) {
     case 'tavily': {
       const j = (await postJson(f, 'https://api.tavily.com/search', { Authorization: `Bearer ${env1(env, 'TAVILY_API_KEY')}` }, { query: q, max_results: n }, signal)) as Loose
-      return toResults(arr(j.results), r => ({ title: clip(r.title, 200), url: String(r.url ?? ''), snippet: clip(r.content) }))
+      return toResults(arr(j.results), r => ({ title: clipSnippet(r.title, 200), url: String(r.url ?? ''), snippet: clipSnippet(r.content) }))
     }
     case 'brave': {
       const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(q)}&count=${n}`
       const j = (await getJson(f, url, { 'X-Subscription-Token': env1(env, 'BRAVE_SEARCH_API_KEY', 'BRAVE_API_KEY') }, signal)) as Loose
       const web = (j.web && typeof j.web === 'object' ? j.web : {}) as Loose
-      return toResults(arr(web.results), r => ({ title: clip(r.title, 200), url: String(r.url ?? ''), snippet: clip(r.description) }))
+      return toResults(arr(web.results), r => ({ title: clipSnippet(r.title, 200), url: String(r.url ?? ''), snippet: clipSnippet(r.description) }))
     }
     case 'firecrawl': {
       const j = (await postJson(f, 'https://api.firecrawl.dev/v1/search', { Authorization: `Bearer ${env1(env, 'FIRECRAWL_API_KEY')}` }, { query: q, limit: n }, signal)) as Loose
-      return toResults(arr(j.data), r => ({ title: clip(r.title, 200), url: String(r.url ?? ''), snippet: clip(r.description) }))
+      return toResults(arr(j.data), r => ({ title: clipSnippet(r.title, 200), url: String(r.url ?? ''), snippet: clipSnippet(r.description) }))
     }
     case 'exa': {
       const j = (await postJson(f, 'https://api.exa.ai/search', { 'x-api-key': env1(env, 'EXA_API_KEY') }, { query: q, numResults: n, contents: { text: { maxCharacters: SNIPPET_CHARS } } }, signal)) as Loose
-      return toResults(arr(j.results), r => ({ title: clip(r.title, 200), url: String(r.url ?? ''), snippet: clip(r.text ?? r.summary) }))
+      return toResults(arr(j.results), r => ({ title: clipSnippet(r.title, 200), url: String(r.url ?? ''), snippet: clipSnippet(r.text ?? r.summary) }))
     }
     case 'serper': {
       const j = (await postJson(f, 'https://google.serper.dev/search', { 'X-API-KEY': env1(env, 'SERPER_API_KEY') }, { q, num: n }, signal)) as Loose
-      return toResults(arr(j.organic), r => ({ title: clip(r.title, 200), url: String(r.link ?? ''), snippet: clip(r.snippet) }))
+      return toResults(arr(j.organic), r => ({ title: clipSnippet(r.title, 200), url: String(r.link ?? ''), snippet: clipSnippet(r.snippet) }))
     }
     case 'searxng': {
       const base = env1(env, 'SEARXNG_URL').replace(/\/+$/, '')
       const j = (await getJson(f, `${base}/search?q=${encodeURIComponent(q)}&format=json`, {}, signal)) as Loose
-      return toResults(arr(j.results), r => ({ title: clip(r.title, 200), url: String(r.url ?? ''), snippet: clip(r.content) }))
+      return toResults(arr(j.results), r => ({ title: clipSnippet(r.title, 200), url: String(r.url ?? ''), snippet: clipSnippet(r.content) }))
     }
   }
 }

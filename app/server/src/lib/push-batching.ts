@@ -13,8 +13,13 @@
  *
  * Card workers push because their prompt tells them to; there is no server-side
  * push. So the rule lives here as prompt text (one source for the worker prompt
- * and every "fix CI and push" nudge), plus a warn-only transcript counter that
- * flags a session that pushed more than once.
+ * and every "fix CI and push" nudge), plus a transcript counter that leaves an
+ * informational note for a session that pushed more than once.
+ *
+ * The note is for the WORKER, never for a person (obj 902431): it is a `note`
+ * line in the transcript (a neutral card, never the red Error card), and it is
+ * never a blocker, a `needs_human` trigger, an assignment or a Needs you item.
+ * A second push is a cost hint, not something anyone has to act on.
  *
  * What it must NOT do: weaken required checks. The final push still happens, so
  * the PR head that will merge is the one `gate` ran on.
@@ -23,6 +28,8 @@
 /** Worker-prompt block: commit often, push once. Rendered by buildPrompt. */
 export const PUSH_BATCHING_RULES: readonly string[] = [
   '### Push once per session (CI cost — obj 901348)',
+  '',
+  '**Commit locally as often as you need; push once, at the end of the session.**',
   '',
   'Every push to a branch that has an open PR starts the full `gate` CI suite (about 16 jobs, ~40 billed minutes). Commits are free; pushes are not.',
   '- **Commit locally as often as you like** (the "keep a gradeable commit" rule still applies — a local commit survives a killed session, it is in your worktree).',
@@ -80,10 +87,17 @@ export function countPushesInTranscript(content: string): number {
   return total
 }
 
-/** Warn-only: a session that pushed more than this many times gets a transcript warning. */
+/** A session that pushed more than this many times gets an informational note. */
 export const PUSH_BATCH_WARN_AFTER = 1
 
-export function pushBatchWarning(pushes: number): string | null {
+/** `kind` of the transcript `note` line the push counter writes. */
+export const PUSH_BATCH_NOTE_KIND = 'push-batch'
+
+/**
+ * Informational note for the worker (obj 902431), or null for 0-1 pushes.
+ * Worded as a hint to the worker: nothing in it asks a person to act.
+ */
+export function pushBatchNote(pushes: number): string | null {
   if (pushes <= PUSH_BATCH_WARN_AFTER) return null
-  return `⚠️ CI cost: this session ran \`git push\` ${pushes} times. Each push to a branch with an open PR starts the full gate suite (~40 billed minutes). Commit locally and push once at the end of the session.`
+  return `Note for the worker (CI cost, no action needed from a person): this session ran \`git push\` ${pushes} times. Each push to a branch with an open PR starts the full gate suite (~40 billed minutes). Next time, commit locally as often as you need and push once at the end of the session.`
 }

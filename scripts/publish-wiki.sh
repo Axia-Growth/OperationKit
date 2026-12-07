@@ -70,10 +70,9 @@ echo "  $(find "$TREE_DIR" -type f | wc -l) page(s) assembled"
 echo
 echo "=== publish-wiki: genericizing (W3 string-replacement table, text-only) ==="
 # NOTE: this does NOT call scripts/oss-genericize.sh. That script's first step
-# (oss-blank-slate.py) asserts specific product-tree files exist
-# (app/client/src/components/MeetingQueueDrawer.tsx etc.) and fails closed when
-# they don't — correct for the full product-tree OSS cut, wrong for a
-# docs/wiki/-only tree, which never contains those files. Wiki pages are prose,
+# (oss-blank-slate.py) is a structural pass over product-tree files — meant for
+# the full product-tree OSS cut, not for a docs/wiki/-only tree, which never
+# contains those files. Wiki pages are prose,
 # not product code, so there is nothing to structurally de-seed here (no
 # hardcoded workspace-slug literals, no agent roster, no Supabase dev seed).
 # scripts/oss-sync-gate.sh — the actual safety net (denylist + gitleaks +

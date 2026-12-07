@@ -19,6 +19,8 @@ export const mermaidBlockSpec = createReactBlockSpec(
     content: 'none',
   },
   {
+    // BlockNote mounts render() as a React component, so hooks are legal here.
+    /* eslint-disable react-hooks/rules-of-hooks */
     render: ({ block, editor }) => {
       const source = (block.props as { source: string }).source
       const containerRef = useRef<HTMLDivElement>(null)
@@ -76,6 +78,7 @@ export const mermaidBlockSpec = createReactBlockSpec(
         </div>
       )
     },
+    /* eslint-enable react-hooks/rules-of-hooks */
     // Round-trip serialization: emit ```mermaid so blocksToMarkdownLossy
     // produces a fence the markdown parser will reconvert on next load.
     toExternalHTML: ({ block }) => {

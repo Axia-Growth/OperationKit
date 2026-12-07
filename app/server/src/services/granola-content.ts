@@ -48,6 +48,29 @@ function stripQuotes(v: string): string {
   return t
 }
 
+const FRONTMATTER_KEY = /^[A-Za-z0-9_-]+$/
+const LINE_TERMINATOR = /[\n\r\u2028\u2029]/
+const WHITESPACE = /\s/
+
+/**
+ * Linear-time equivalent of `/^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)`, returning
+ * `[key, value]` or null. The regex form backtracks polynomially when a long run
+ * of whitespace after the colon ends in a lone `\r` (CodeQL js/polynomial-redos).
+ */
+export function parseFrontmatterLine(line: string): [string, string] | null {
+  const colon = line.indexOf(':')
+  if (colon <= 0) return null
+  const key = line.slice(0, colon)
+  if (!FRONTMATTER_KEY.test(key)) return null
+  let start = colon + 1
+  while (start < line.length && WHITESPACE.test(line[start])) start++
+  const value = line.slice(start)
+  // `.*` cannot cross a line terminator, and giving back leading whitespace to it
+  // never removes one from the rest of the line.
+  if (LINE_TERMINATOR.test(value)) return null
+  return [key, value]
+}
+
 export function parseFrontmatter(raw: string): ParsedDoc {
   const data: Record<string, string> = {}
   // Frontmatter must be the very first thing in the file.
@@ -55,9 +78,9 @@ export function parseFrontmatter(raw: string): ParsedDoc {
   if (!m) return { data, body: raw }
   const [, fm, body] = m
   for (const line of fm.split(/\r?\n/)) {
-    const kv = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)
+    const kv = parseFrontmatterLine(line)
     if (!kv) continue
-    data[kv[1]] = stripQuotes(kv[2])
+    data[kv[0]] = stripQuotes(kv[1])
   }
   return { data, body: body.replace(/^\s+/, '') }
 }

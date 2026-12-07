@@ -27,7 +27,8 @@ import {
 import { autoPauseThreshold, resumeRoutine } from '../services/routine-auto-pause.js'
 import { getRoutineExecution, listRoutineExecutions, routineInfo } from '../services/routine-runs.js'
 import type { JobExecutionsResponse } from '../../../shared/job-executions.js'
-import { ASSISTANT_DIR, AI_WORKSPACE_DIR, SECOND_BRAIN_DIR, SKILLS_DIR } from '../config.js'
+import { ASSISTANT_DIR, AI_WORKSPACE_DIR, SKILLS_DIR } from '../config.js'
+import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
 import { resolveAssistantPersona } from '../services/assistant-persona.js'
 import { getSkillGraph } from '../services/skill-graph.js'
 import { defaultModelIdIn } from '../services/model-registry.js'
@@ -52,7 +53,7 @@ router.get('/assistant', (_req: AuthRequest, res) => {
       }
     }
     res.json(files)
-  } catch (err) {
+  } catch {
     res.status(500).json({ error: 'Failed to read assistant files' })
   }
 })
@@ -86,7 +87,7 @@ router.post('/assistant/ingest', async (req: AuthRequest, res) => {
     "",
     "The operator is pasting content for ingestion from the app UI.",
     "Process this content:",
-    `1. Extract any knowledge, insights, or reference material and add it to the vault at ${SECOND_BRAIN_DIR}/ following the vault schema`,
+    `1. Extract any knowledge, insights, or reference material and add it to the vault at ${knowledgeBaseRoot()}/ following the vault schema`,
     `2. Identify any action items, ideas, decisions, or follow-ups and create loops in ${loopsPath}`,
     "3. Do NOT create loops for items that already exist as open loops",
     "4. Do NOT create loops for board objectives (cards)",
@@ -137,7 +138,7 @@ router.post('/assistant/ingest', async (req: AuthRequest, res) => {
       try { fs.unlinkSync(tmpFile) } catch {}
       res.json({ response: responseText || 'Processing complete but no summary generated.' })
     })
-  } catch (err) {
+  } catch {
     try { fs.unlinkSync(tmpFile) } catch {}
     res.status(500).json({ error: 'Failed to start ingestion session' })
   }
@@ -188,6 +189,29 @@ router.get('/knowledge-health', (_req: AuthRequest, res) => {
 // scheduled, on what cadence, in which workspace".
 
 /** Safely pull a string field out of a routine's parsed objective_template. */
+/**
+ * The routine-name slug for a strategy job title: lowercase, runs of anything but
+ * `a-z0-9` become one `-`, no `-` at either end, at most 48 characters. Same output
+ * as `.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+ * .slice(0, 48)`, built in one pass because the `-+$` alternative backtracks
+ * polynomially (CodeQL js/polynomial-redos).
+ */
+export function jobTitleSlug(title: string): string {
+  const lower = title.trim().toLowerCase()
+  let out = ''
+  let gap = false
+  for (const ch of lower) {
+    if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+      if (gap && out) out += '-'
+      out += ch
+      gap = false
+    } else {
+      gap = true
+    }
+  }
+  return out.slice(0, 48)
+}
+
 function tplStr(tpl: Record<string, unknown>, key: string, fallback = ''): string {
   const v = tpl[key]
   return typeof v === 'string' && v.length > 0 ? v : fallback
@@ -487,7 +511,7 @@ router.post('/strategy-jobs', (req: AuthRequest, res) => {
         type: 'task',
       }
       // Routine name must be unique; namespace it under the strategy.
-      const baseName = `strategy-${strategyId}-${b.job_title!.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'job'}`
+      const baseName = `strategy-${strategyId}-${jobTitleSlug(b.job_title!) || 'job'}`
       let name = baseName
       let suffix = 1
       while (db.prepare('SELECT 1 FROM routines WHERE name = ?').get(name)) {

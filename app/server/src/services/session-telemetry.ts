@@ -11,7 +11,7 @@ import {
   checkWorktreeViolation,
 } from './session-worktree.js'
 import { resolveWriteWorkspace } from './workspaces.js'
-import { countPushesInTranscript, pushBatchWarning } from '../lib/push-batching.js'
+import { countPushesInTranscript, pushBatchNote, PUSH_BATCH_NOTE_KIND } from '../lib/push-batching.js'
 
 // ── Refusal / fallback-model telemetry ──
 // Scanned from the JSONL at session end (sessions are single-turn --print
@@ -98,18 +98,22 @@ export function scanStreamTelemetry(sessionId: string, jsonlPath: string, logPat
     try { recordSessionEnvUsageFromTranscript(objectiveId, sessionId, content) } catch {}
   }
 
-  // obj 901348 — warn-only CI-cost telemetry: a session that pushed more than
-  // once started (up to) one full gate run per push once its PR was open.
+  // obj 901348 — CI-cost telemetry: a session that pushed more than once
+  // started (up to) one full gate run per push once its PR was open.
+  // obj 902431 — this is an informational NOTE for the worker, never a red
+  // error: it is written as a `note` line (not `warning`, which the viewer
+  // renders as an Error card), logged at INFO, and touches no card state — no
+  // blocker, no needs_human, no assignment, no decision / Needs you item.
   try {
     const pushes = countPushesInTranscript(content)
-    const text = pushBatchWarning(pushes)
+    const text = pushBatchNote(pushes)
     const flag = `${sessionId}:push-batch`
     if (text && !telemetryFlagged.has(flag)) {
       telemetryFlagged.add(flag)
       const summary = `[telemetry] push-batch session=${sessionId} pushes=${pushes}`
-      console.warn(summary)
-      try { fs.appendFileSync(logPath, `[WARNING] ${summary}\n`) } catch {}
-      fs.appendFileSync(jsonlPath, JSON.stringify({ type: 'warning', text, timestamp: new Date().toISOString() }) + '\n')
+      console.log(summary)
+      try { fs.appendFileSync(logPath, `[INFO] ${summary}\n`) } catch {}
+      fs.appendFileSync(jsonlPath, JSON.stringify({ type: 'note', level: 'info', kind: PUSH_BATCH_NOTE_KIND, text, timestamp: new Date().toISOString() }) + '\n')
     }
   } catch {}
 

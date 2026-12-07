@@ -15,6 +15,7 @@
 // as changing a bot's model or tools).
 import { forgetBotSecretGrants } from './bot-secret-access.js'
 import fs from 'fs'
+import type Database from 'better-sqlite3'
 import path from 'path'
 import { getDb } from '../../db/index.js'
 import { agentsDir, type ChatAgent } from './agent-defs.js'
@@ -34,6 +35,73 @@ export interface BotDeleteResult {
   moved_to: string
   /** High Agency wakes switched off for the deleted bot. */
   high_agency_disabled: boolean
+  /** obj 902472: what else was cleared so a future bot with the same slug starts clean. */
+  cleared: BotRowsCleared
+}
+
+export interface BotRowsCleared {
+  grants_revoked: number
+  bot_messages_failed: number
+  card_wakes_skipped: number
+  followups_dropped: number
+  settings_rows_deleted: number
+}
+
+/** Reason stamped on every row the delete settles, so the history says why. */
+export const BOT_DELETED_REASON = 'bot_deleted'
+
+/**
+ * obj 902472 (F8): clear the rows a deleted bot leaves behind. Without this a
+ * later bot created with the same slug inherited the old bot's merge/deploy
+ * grants, Full Auto, Dev-ops switch, model/tool override and card-wake switch,
+ * and queued messages, card wakes and follow-ups for it would still fire.
+ *
+ * History is kept: grants are REVOKED (plus a `grant_revoked` audit row), queued
+ * work is settled as failed / skipped / dropped with reason `bot_deleted`. Only
+ * the per-bot SETTINGS rows are deleted. Each table is guarded on its own so a
+ * missing table (an older DB) never stops the rest.
+ */
+export function clearDeletedBotRows(db: Database.Database, slug: string, actor = 'system:bot-delete'): BotRowsCleared {
+  const out: BotRowsCleared = { grants_revoked: 0, bot_messages_failed: 0, card_wakes_skipped: 0, followups_dropped: 0, settings_rows_deleted: 0 }
+  const step = (what: string, fn: () => void) => {
+    try { fn() } catch (err) {
+      console.warn(`[agent-chat] bot delete: could not clear ${what} for ${slug}:`, err instanceof Error ? err.message : err)
+    }
+  }
+  step('delegation grants', () => {
+    const live = db
+      .prepare("SELECT id, workspace, bot_name FROM delegation_grants WHERE LOWER(TRIM(COALESCE(agent_slug, ''))) = LOWER(TRIM(?)) AND revoked_at IS NULL")
+      .all(slug) as { id: number; workspace: string; bot_name: string }[]
+    const revoke = db.prepare("UPDATE delegation_grants SET revoked_at = datetime('now'), revoked_by = ? WHERE id = ? AND revoked_at IS NULL")
+    const audit = db.prepare("INSERT INTO delegation_audit (event, grant_id, workspace, bot_name, actor, reason) VALUES ('grant_revoked', ?, ?, ?, ?, ?)")
+    db.transaction(() => {
+      for (const g of live) {
+        out.grants_revoked += revoke.run(actor, g.id).changes
+        audit.run(g.id, g.workspace, g.bot_name, actor, BOT_DELETED_REASON)
+      }
+    })()
+  })
+  step('queued bot messages', () => {
+    out.bot_messages_failed = db
+      .prepare("UPDATE bot_messages SET status = 'failed', last_error = ?, lease_until = NULL, next_attempt_at = NULL WHERE to_slug = ? COLLATE NOCASE AND status IN ('pending', 'delivering')")
+      .run(BOT_DELETED_REASON, slug).changes
+  })
+  step('card wakes', () => {
+    out.card_wakes_skipped = db
+      .prepare("UPDATE bot_card_wakes SET status = 'skipped', skip_reason = ?, lease_until = NULL, finished_at = datetime('now') WHERE slug = ? COLLATE NOCASE AND status IN ('pending', 'running')")
+      .run(BOT_DELETED_REASON, slug).changes
+  })
+  step('follow-ups', () => {
+    out.followups_dropped = db
+      .prepare("UPDATE bot_followups SET status = 'dropped', end_reason = ?, lease_until = NULL, finished_at = datetime('now') WHERE agent_slug = ? COLLATE NOCASE AND status IN ('pending', 'running')")
+      .run(BOT_DELETED_REASON, slug).changes
+  })
+  for (const table of ['bot_full_auto', 'agent_chat_dev_ops', 'agent_chat_bot_config', 'agent_chat_card_wakes']) {
+    step(table, () => {
+      out.settings_rows_deleted += db.prepare(`DELETE FROM ${table} WHERE slug = ? COLLATE NOCASE`).run(slug).changes
+    })
+  }
+  return out
 }
 
 function stamp(now: Date): string {
@@ -93,5 +161,7 @@ export function deleteBotFolder(agent: ChatAgent, opts: { env?: NodeJS.ProcessEn
   forgetFullAccess(agent.slug)
   // …and its per-bot secret grants (obj 901484). The secrets audit log is kept.
   forgetBotSecretGrants(agent.slug)
-  return { slug: agent.slug, moved_to: path.relative(root, target), high_agency_disabled: haDisabled }
+  // …and its grants, switches and queued work (obj 902472).
+  const cleared = clearDeletedBotRows(db, agent.slug)
+  return { slug: agent.slug, moved_to: path.relative(root, target), high_agency_disabled: haDisabled, cleared }
 }

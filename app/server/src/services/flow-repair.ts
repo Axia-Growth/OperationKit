@@ -72,6 +72,7 @@ import { initFlowSchema, type FlowRepairStatus } from '../db/schema/flow.js'
 import { initJobAccountingSchema } from '../db/schema/job-accounting.js'
 import { getSpend, setObjectiveCeiling } from './job-accounting.js'
 import { depthForParent } from '../lib/objective-depth.js'
+import { linkInheritedLoop } from './loops/cards.js'
 import { onMachineTerminal } from '../lib/status-lock.js'
 import { redactLive } from './live-redaction.js'
 import {
@@ -1061,6 +1062,7 @@ export function createRepairCard(db: Database.Database, req: RepairCardRequest):
   ).run(defaultModelIdIn(db), req.title, req.description, req.completionGoal, req.workspace, req.status, parentId, depthForParent(db, parentId), createdBy,
     req.status === 'review' ? 'needs_review' : null, req.reviewNote)
   const id = Number(r.lastInsertRowid)
+  linkInheritedLoop(db, id) // obj 902217: a child of a loop card joins its loop
   if (req.ceilingUsd !== null && req.ceilingUsd > 0) {
     setObjectiveCeiling(db, id, { costUsd: req.ceilingUsd, source: `flow_repair:${req.repairId}` })
   }
@@ -1071,7 +1073,7 @@ export function createRepairCard(db: Database.Database, req: RepairCardRequest):
 export async function hostFlowRepairHost(): Promise<FlowRepairHost> {
   const [{ startFlowAgentCard }, { logActivity }, { broadcast }, { getDb }, { syncFlowRoutine }] = await Promise.all([
     import('./flow-agent.js'),
-    import('../routes/feed.js'),
+    import('./activity-log.js'),
     import('../ws/index.js'),
     import('../db/index.js'),
     import('./flow-routines.js'),

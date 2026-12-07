@@ -9,7 +9,6 @@ import path from 'path'
 import http from 'http'
 import express from 'express'
 import cookieParser from 'cookie-parser'
-import bcrypt from 'bcrypt'
 import { resetLoginRateLimit } from '../middleware/login-rate-limit.js'
 
 const TMP_DB = path.join(os.tmpdir(), `cc-auth-forced-pw-test-${process.pid}-${Date.now()}.db`)

@@ -39,10 +39,12 @@ const KB_WRITE_MODULES: Record<string, number> = {
   'routes/docs.ts': 1, // PUT /api/docs/file (editor, MCP write_doc, card sessions)
   'routes/internal-vault.ts': 4, // append-note, append-touchpoint, update-field, create-contact
   'services/contacts.ts': 2, // createContact, patchContact
-  'services/loops.ts': 6, // migrate, create, body, status, meta, archive (a move)
+  'services/content-owners.ts': 1, // ensureVaultDirs: initial inbox/ideas.md
   'services/granola-content.ts': 3, // draft status, draft body, hook videos
-  'services/agent-chat/tools.ts': 1, // chat write_doc
-  'services/kb-wiki/wiki.ts': 1,
+  'services/agent-chat/engine.ts': 1, // seedDemoKnowledge
+  'services/agent-chat/kb-tools.ts': 1, // chat write_doc
+  'services/kb-wiki/rebuild.ts': 1, // rebuildWiki: move compiled pages into trash
+  'services/kb-wiki/wiki.ts': 3, // writeIfUnchanged, compileWiki index.md, appendLog log.md
   'services/kb-wiki/answers.ts': 1,
   'services/kb-wiki/lint.ts': 1,
   'services/kb-wiki/answer-check.ts': 1, // a saved answer's check result / a person's review (obj 901746)
@@ -52,6 +54,9 @@ const KB_WRITE_MODULES: Record<string, number> = {
   'services/doc-ingest/notes.ts': 2,
   'routes/decisions.ts': 1, // decisions/decision-log.md, through the injected noteWrite
   'services/agent-chat/bot-memory.ts': 2, // journal roll-over: archive month files, kept journal
+  'services/memory-log/backfill/cite-backfill.ts': 1, // §13 step 4: cites appended to a bot memory file (obj 902189)
+  'services/vault-index-pages.ts': 1, // server-generated index.md and active.md (obj 902491, audit F28)
+  'services/workspace-vault-move.ts': 3, // moveVaultTree copy + collision copy, retireSourceTree rename
 }
 
 /**
@@ -64,9 +69,14 @@ const STRICT_MODULES = [
   'routes/docs.ts',
   'routes/internal-vault.ts',
   'routes/kb-wiki.ts',
+  'services/agent-chat/engine.ts',
   'services/contacts.ts',
-  'services/loops.ts',
+  'services/content-owners.ts',
   'services/granola-content.ts',
+  'services/kb-wiki/rebuild.ts',
+  'services/kb-wiki/wiki.ts',
+  'services/vault-index-pages.ts',
+  'services/workspace-vault-move.ts',
 ]
 
 /** `fs` mutations in STRICT_MODULES that are not knowledge-base files. Match = file + the call as written. */
@@ -78,9 +88,58 @@ const NOT_A_KB_WRITE: Array<{ file: string; call: string; why: string }> = [
   },
 ]
 
-const FS_MUTATION = /\bfs(?:\.promises)?\.(?:writeFile|writeFileSync|appendFile|appendFileSync|rename|renameSync|unlink|unlinkSync|rm|rmSync|copyFile|copyFileSync)\s*\(/
+/**
+ * Modules (outside standalone `scripts/`) that touch KB path helpers AND mutate
+ * files with `fs`, but do NOT write indexable KB markdown pages directly (or
+ * delegate the hook through an injected callback). Any NEW server module that
+ * resolves a KB root and writes files MUST either call `noteKbChanged` and join
+ * `KB_WRITE_MODULES`, or be explicitly justified here.
+ */
+const NON_KB_WRITER_ALLOWLIST: Record<string, string> = {
+  'routes/admin-jobs.ts': 'writes and unlinks temporary prompt files in /tmp',
+  'routes/kb-ingest.ts': 'stages raw uploaded source files into protected sources/inbox/ (notes.ts hooks generated markdown)',
+  'routes/kb-wiki.ts': 'unlinks multer temp uploads in the OS temp dir',
+  'services/decisions.ts': 'calls injected deps.noteWrite (wired to noteKbChanged in routes/decisions.ts)',
+  'services/doc-ingest/ingest.ts': 'writes protected sources/_manifest.json and moves raw uploads into sources/files/',
+  'services/doc-ingest/llm.ts': 'removes scratch HOME dir in the OS temp dir',
+  'services/doc-ingest/service.ts': 'copies sample raw documents into protected sources/inbox/',
+  'services/dream-cycle.ts': 'writes the skills registry JSON outside the knowledge base (only reads KB files)',
+  'services/kb-wiki/answer-check-eval.ts': 'offline eval harness creating and deleting temp dirs in the OS temp dir',
+  'services/kb-wiki/hooks.ts': 'writes protected .kb-wiki/hooks-log.json state',
+  'services/kb-wiki/paths.ts': 'updates .gitignore, never a markdown page',
+  'services/session-tmux.ts': 'writes session prompt/script/mcp/transcript files in jail/tmp (only symlinks the vault)',
+}
+
+const FS_MUTATION = /\b(?:fs(?:\.promises)?\.)?(?:writeFile|writeFileSync|appendFile|appendFileSync|rename|renameSync|unlink|unlinkSync|rm|rmSync|copyFile|copyFileSync)\s*\(/
+const KB_PATH_SIGNAL = /\b(?:knowledgeBaseRoot|workspaceKbRoot|workspaceVaultRoot|kbRoot|vaultRoot|vaultBase|vault_path|internalVaultBase|knowledgeRoot|SECOND_BRAIN_DIR|VAULT_ROOT|vault-layout|VaultMovePlan|moveVaultTree|kb-wiki|doc-ingest|kb-setup)\b/
 /** How many lines after the mutation the hook may sit (same statement block). */
 const HOOK_WITHIN_LINES = 3
+
+/**
+ * Scan server source files for any module that touches KB paths and performs an
+ * `fs` mutation without calling `noteKbChanged` (and is not explicitly listed).
+ */
+function findUnlistedKbWriters(
+  files: Array<{ rel: string; src: string }>,
+  opts: {
+    knownWriters?: Record<string, number>
+    allowlist?: Record<string, string>
+  } = {},
+): string[] {
+  const knownWriters = opts.knownWriters ?? KB_WRITE_MODULES
+  const allowlist = opts.allowlist ?? NON_KB_WRITER_ALLOWLIST
+  const hits: string[] = []
+  for (const { rel: r, src } of files) {
+    if (r.startsWith('scripts/')) continue
+    if (HALF_HOOK_HOMES.includes(r)) continue
+    const clean = stripComments(src)
+    const touchesKb = KB_PATH_SIGNAL.test(clean) || /vault|kb-/.test(r)
+    if (!touchesKb || !FS_MUTATION.test(clean)) continue
+    if (r in knownWriters || r in allowlist) continue
+    hits.push(r)
+  }
+  return hits.sort()
+}
 
 /** Strip // and block comments so prose about the hooks doesn't count. Line numbers are kept. */
 function stripComments(src: string): string {
@@ -103,18 +162,26 @@ const read = (r: string) => stripComments(fs.readFileSync(path.join(SRC, r), 'ut
 
 describe('knowledge-base writes go through the one re-index hook (noteKbChanged)', () => {
   it('every listed file exists (a rename must update this list, not silently drop it)', () => {
-    const listed = [...HALF_HOOK_HOMES, ...Object.keys(KB_WRITE_MODULES), ...STRICT_MODULES, ...NOT_A_KB_WRITE.map(a => a.file)]
+    const listed = [
+      ...HALF_HOOK_HOMES,
+      ...Object.keys(KB_WRITE_MODULES),
+      ...STRICT_MODULES,
+      ...NOT_A_KB_WRITE.map(a => a.file),
+      ...Object.keys(NON_KB_WRITER_ALLOWLIST),
+    ]
     const missing = [...new Set(listed)].filter(r => !fs.existsSync(path.join(SRC, r)))
     expect(missing).toEqual([])
   })
 
-  it('noteKbChanged calls both halves', () => {
+  it('noteKbChanged calls both halves and invalidates cached keyword and graph state', () => {
     const src = read('services/kb-semantic/service.ts')
     const start = src.indexOf('export function noteKbChanged(')
     expect(start).toBeGreaterThan(-1)
     const body = src.slice(start, src.indexOf('\n}\n', start))
     expect(body).toMatch(/\bnoteKbWrite\(/)
     expect(body).toMatch(/\bnoteKbFileWritten\(/)
+    expect(body).toMatch(/\binvalidateVaultIndex\(/)
+    expect(body).toMatch(/\binvalidateGraphSyncForPaths\(/)
   })
 
   it('no file outside the hook homes calls a half-hook directly', () => {
@@ -159,11 +226,45 @@ describe('knowledge-base writes go through the one re-index hook (noteKbChanged)
     expect(stale).toEqual([])
   })
 
-  it('the guard itself catches a write that skips the hook', () => {
+  it('every server module that touches KB paths and mutates files is tracked', () => {
+    const files = walk(SRC).map(abs => ({ rel: rel(abs), src: fs.readFileSync(abs, 'utf8') }))
+    const unlisted = findUnlistedKbWriters(files)
+    expect(
+      unlisted,
+      'every server module that resolves KB paths and mutates files must call noteKbChanged(...) and be added to KB_WRITE_MODULES (or explicitly justified in NON_KB_WRITER_ALLOWLIST)',
+    ).toEqual([])
+  })
+
+  it('every NON_KB_WRITER_ALLOWLIST entry still needs the allowlist (no stale entries)', () => {
+    const stale = Object.keys(NON_KB_WRITER_ALLOWLIST).filter(r => {
+      const clean = read(r)
+      const touchesKb = KB_PATH_SIGNAL.test(clean) || /vault|kb-/.test(r)
+      return !touchesKb || !FS_MUTATION.test(clean) || r in KB_WRITE_MODULES
+    })
+    expect(stale).toEqual([])
+  })
+
+  it('the guard itself catches a write that skips the hook, including a brand-new KB writer module', () => {
     const bad = ['fs.writeFileSync(abs, text)', 'return { ok: true }']
     const good = ['fs.writeFileSync(abs, text)', 'noteKbChanged(abs)']
     const skips = (ls: string[]) => ls.some((l, i) => FS_MUTATION.test(l) && !/\bnoteKbChanged\(/.test(ls.slice(i, i + 1 + HOOK_WITHIN_LINES).join('\n')))
     expect(skips(bad)).toBe(true)
     expect(skips(good)).toBe(false)
+
+    // A brand-new module that resolves knowledgeBaseRoot() and writes a file without calling noteKbChanged fails the repo-wide scan.
+    const newWriter = {
+      rel: 'services/unlisted-kb-writer.ts',
+      src: `
+        import fs from 'fs'
+        import path from 'path'
+        import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
+        export function saveNote(name: string, body: string) {
+          fs.writeFileSync(path.join(knowledgeBaseRoot(), name), body)
+        }
+      `,
+    }
+    expect(findUnlistedKbWriters([newWriter])).toEqual(['services/unlisted-kb-writer.ts'])
+    // Once registered in KB_WRITE_MODULES, the repo-wide scan accepts it (and the call-count test requires noteKbChanged).
+    expect(findUnlistedKbWriters([newWriter], { knownWriters: { 'services/unlisted-kb-writer.ts': 1 } })).toEqual([])
   })
 })

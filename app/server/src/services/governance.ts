@@ -21,6 +21,7 @@
 
 import { execFileSync } from 'child_process'
 import fs from 'fs'
+import { runSessionGitSync } from './session-git.js'
 import type { Database } from 'better-sqlite3'
 
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on'])
@@ -106,6 +107,7 @@ export function gateRejectionDecision(input: GateRejectionInput): GateRejectionD
 }
 
 type GitExec = (args: string[]) => string
+type SessionGitExec = (worktreePath: string, projectDir: string, args: string[]) => string
 
 const defaultGitExec: GitExec = (args) => execFileSync('git', args, { timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).toString()
 
@@ -123,13 +125,16 @@ const defaultGitExec: GitExec = (args) => execFileSync('git', args, { timeout: 5
 export function getObjectiveTreeSha(
   opts: { objectiveId: number; branchName: string | null; projectDir: string | null; worktreePath?: string | null },
   gitExec: GitExec = defaultGitExec,
+  sessionGit: SessionGitExec = runSessionGitSync,
 ): string | null {
   const { objectiveId, branchName, projectDir } = opts
   const worktreePath = opts.worktreePath ?? `/tmp/cc-worktree-${objectiveId}`
   // 1) The objective's own worktree (its HEAD is the branch tip the worker built).
+  //    The session wrote that tree, so git runs hardened (obj 902465): pointer
+  //    validated against the trusted projectDir, no hooks / fsmonitor, not root.
   try {
-    if (worktreePath && fs.existsSync(worktreePath)) {
-      const out = gitExec(['-C', worktreePath, 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'])
+    if (worktreePath && projectDir && fs.existsSync(worktreePath)) {
+      const out = sessionGit(worktreePath, projectDir, ['rev-parse', '--verify', '--quiet', 'HEAD^{tree}'])
       const sha = out.trim()
       if (sha) return sha
     }

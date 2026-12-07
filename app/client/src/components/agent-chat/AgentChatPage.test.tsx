@@ -113,8 +113,8 @@ describe('AgentChatPage', () => {
   it('on the bot list alone (mobile entry) the conversation pane waits for a pick', async () => {
     await mount('/chat')
     await settle()
-    expect(host.textContent).toContain('Pick a bot')
-    expect(host.querySelector('nav[aria-label="Bots"] button')?.textContent).toContain('Personal assistant (demo)')
+    expect(host.textContent).toContain('Pick an agent')
+    expect(host.querySelector('nav[aria-label="Agents"] button')?.textContent).toContain('Personal assistant (demo)')
   })
 
   // ── screenshots (obj 900157) ──
@@ -200,6 +200,54 @@ describe('AgentChatPage', () => {
     remove.click()
     await settle()
     expect(host.querySelector('ul[aria-label="Attached images"]')).toBeNull()
+  })
+
+  // obj 902315 (Operator's comment 7, Figma 65:3184 / 65:2929): drag a file over the
+  // composer box and it turns into a drop zone; drop it and it shows as an
+  // attached-file chip, through the same path as paste and the attach button.
+  function drag(el: Element, type: 'dragenter' | 'dragover' | 'dragleave' | 'drop', files: File[] = []) {
+    const ev = new Event(type, { bubbles: true, cancelable: true })
+    Object.defineProperty(ev, 'dataTransfer', { value: { files, types: ['Files'], dropEffect: 'none' } })
+    el.dispatchEvent(ev)
+  }
+
+  it('dragging a file over the composer shows the drop zone; dropping attaches it as a file chip', async () => {
+    await mount('/chat/demo-assistant')
+    await settle()
+    const box = host.querySelector('[data-testid="chat-composer"]') as HTMLElement
+    expect(box.getAttribute('data-state')).toBe('idle')
+    expect(host.querySelector('[data-testid="chat-drop-zone"]')).toBeNull()
+
+    drag(box, 'dragenter')
+    await settle()
+    expect(box.getAttribute('data-state')).toBe('drop')
+    expect(host.querySelector('[data-testid="chat-drop-zone"]')!.textContent).toContain('Drop files here to attach them to this message')
+    expect(box.className).toContain('border-dashed')
+
+    drag(box, 'drop', [pngFile('pricing.png')])
+    await settle()
+    expect(host.querySelector('[data-testid="chat-drop-zone"]')).toBeNull()
+    expect(box.getAttribute('data-state')).toBe('attached')
+    const chip = host.querySelector('[data-testid="attached-file"]') as HTMLElement
+    expect(chip.textContent).toContain('pricing.png')
+    expect(chip.querySelector('button[aria-label="Remove pricing.png"]')).toBeTruthy()
+    expect(([...host.querySelectorAll('button')].find(b => b.textContent === 'Send' && b.getAttribute('type') === 'submit') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('a drag that leaves the box clears the drop zone, and a dropped non-image is refused with a reason', async () => {
+    await mount('/chat/demo-assistant')
+    await settle()
+    const box = host.querySelector('[data-testid="chat-composer"]') as HTMLElement
+    drag(box, 'dragenter')
+    await settle()
+    drag(box, 'dragleave')
+    await settle()
+    expect(box.getAttribute('data-state')).toBe('idle')
+    drag(box, 'dragenter')
+    drag(box, 'drop', [new File(['%PDF'], 'pricing-v2.pdf', { type: 'application/pdf' })])
+    await settle()
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('pricing-v2.pdf is not an image')
+    expect(host.querySelector('[data-testid="attached-file"]')).toBeNull()
   })
 
   it('renders the image on a sent message as a thumbnail that opens full size at its own owner-checked route', async () => {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { deriveAccent } from '@operationkit/shared'
+import { brandCssVars } from '@operationkit/shared'
 
 export interface BrandTokens {
   accent: string
@@ -18,6 +18,11 @@ export interface Branding {
   wordmark_url: string | null
   wordmark_dark_url: string | null
   icon_url: string | null
+  /** Calm logo kit (obj 902309): the mark on a dark background, and the
+   * stacked lockup (light / dark). Null = not set; the client falls back. */
+  icon_dark_url?: string | null
+  stacked_url?: string | null
+  stacked_dark_url?: string | null
   favicon_url: string | null
   tokens: BrandTokens
   env_locked_fields: string[]
@@ -48,10 +53,13 @@ export const DEFAULT_BRANDING: Branding = {
   wordmark_url: null,
   wordmark_dark_url: null,
   icon_url: null,
+  icon_dark_url: null,
+  stacked_url: null,
+  stacked_dark_url: null,
   favicon_url: null,
   tokens: {
-    accent: '#2B2BE8', accentHover: '#2727C9', accentPress: '#2323A9', accentFg: '#FFFFFF',
-    verify: '#1A7F37', verifyOnDark: '#3FB950', caution: '#D1242F', cautionOnDark: '#F85149',
+    accent: '#1084FE', accentHover: '#0572E0', accentPress: '#0460C2', accentFg: '#FFFFFF',
+    verify: '#1F8A4C', verifyOnDark: '#4FBF7F', caution: '#D12B2B', cautionOnDark: '#F26B6B',
   },
   env_locked_fields: [],
   is_customized: false,
@@ -146,23 +154,13 @@ export function invalidateBranding(next?: Partial<Branding>): Promise<Branding> 
   return loadBranding()
 }
 
-/** CSS custom properties for a token set — the accent plus the accent TEXT
- * colours derived from it so links/icons/rings clear 4.5:1 on the neutral
- * grounds in both themes, whatever accent the install picked (obj 900750). */
+/** CSS custom properties for a token set — the Calm accent set
+ * (accent-solid, -hover, -press, -on-solid) plus the accent TEXT and FOCUS
+ * colours derived from it so links/icons/rings stay readable on the neutral
+ * grounds in both themes, whatever accent the install picked (obj 902309).
+ * Same function the server uses for the first paint. */
 export function brandTokenVars(tokens: BrandTokens): Record<string, string> {
-  const d = deriveAccent(tokens.accent)
-  return {
-    '--accent': tokens.accent,
-    '--accent-hover': tokens.accentHover,
-    '--accent-press': tokens.accentPress,
-    '--accent-fg': tokens.accentFg,
-    '--brand-accent-text': d.textLight,
-    '--brand-accent-text-dark': d.textDark,
-    '--brand-verify': tokens.verify,
-    '--brand-verify-on-dark': tokens.verifyOnDark,
-    '--brand-caution': tokens.caution,
-    '--brand-caution-on-dark': tokens.cautionOnDark,
-  }
+  return brandCssVars(tokens)
 }
 
 /** Applies accent/status tokens as CSS custom-property overrides on <html>,

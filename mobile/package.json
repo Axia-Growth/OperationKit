@@ -1,0 +1,24 @@
+{
+  "name": "operationkit-ios-shell",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Operation Kit iPhone app: a Capacitor shell around the live web app (obj 902334). See docs/mobile/ios-app.md.",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "prepare:web": "node scripts/write-web.mjs",
+    "sync": "node scripts/write-web.mjs && cap sync ios",
+    "test": "node --test scripts/*.test.mjs",
+    "render:assets": "node scripts/render-assets.mjs"
+  },
+  "dependencies": {
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/cli": "^9.1.0",
+    "@capacitor/core": "^9.1.0",
+    "@capacitor/ios": "^9.1.0",
+    "@capacitor/push-notifications": "^9.0.2",
+    "@capacitor/splash-screen": "^9.0.2"
+  }
+}

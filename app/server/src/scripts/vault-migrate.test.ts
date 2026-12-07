@@ -237,6 +237,14 @@ type Helpers = {
   mapOutsideCode: (content: string, fn: (text: string, atStart: boolean) => string) => string
   findClosingTickRun: (line: string, from: number, n: number) => number
   atxHeadingText: (line: string) => string | null
+  redirectCell: (s: string) => string
+  buildPlan: (opts: { workspace: string; rows: Array<{ line: number; cells: string[] }>; today?: string }) => unknown
+  changedPathsForPlan: (plan: unknown) => string[]
+  main: (
+    argv: string[],
+    io?: { out: (s: string) => void; err: (s: string) => void },
+    opts?: { noteKbChanged?: (...paths: string[]) => void; serviceModule?: string },
+  ) => Promise<number>
 }
 const helpers = async () => (await import(pathToFileURL(SCRIPT).href)) as Helpers
 
@@ -344,7 +352,69 @@ describe('vault-migrate title from the first # heading (linear)', () => {
     const { atxHeadingText } = await helpers()
     const t = Date.now()
     expect(atxHeadingText('# a' + ' #'.repeat(50000) + ' x')).toBe('a' + ' #'.repeat(50000) + ' x')
-    expect(atxHeadingText('# ' + ' '.repeat(100000) + ' ')).toBe('')
+    expect(atxHeadingText('# ' + ' '.repeat(100000) + '\u2028')).toBe('')
     expect(Date.now() - t).toBeLessThan(1000)
+  })
+})
+
+describe('vault-migrate noteKbChanged hook (F28)', () => {
+  it('calls noteKbChanged with old, new, rewritten, and redirect paths on --apply', async () => {
+    const { main } = await helpers()
+    const notified: string[] = []
+    let out = ''
+    const code = await main(
+      ['--workspace', ws, '--map', path.join(FIXTURE, 'mapping.csv'), '--date', '2026-11-16', '--apply', '--json'],
+      { out: s => { out += s }, err: () => {} },
+      { noteKbChanged: (...paths: string[]) => { notified.push(...paths) } },
+    )
+    expect(code).toBe(0)
+    const report = JSON.parse(out)
+    expect(report.reindex).toEqual({ notified: true, count: notified.length })
+    const wsReal = fs.realpathSync(ws)
+    expect(notified).toContain(path.join(wsReal, 'decisions/2026-01-05-pricing-model.md'))
+    expect(notified).toContain(path.join(wsReal, 'products/pricing/2026-01-05-pricing-model.md'))
+    expect(notified).toContain(path.join(wsReal, 'index.md'))
+    expect(notified).toContain(path.join(wsReal, 'archive/moved.md'))
+  })
+
+  it('does not call noteKbChanged on dry run or with --no-reindex', async () => {
+    const { main } = await helpers()
+    const notified: string[] = []
+    const hook = (...paths: string[]) => { notified.push(...paths) }
+
+    expect(await main(
+      ['--workspace', ws, '--map', path.join(FIXTURE, 'mapping.csv'), '--date', '2026-11-16'],
+      { out: () => {}, err: () => {} },
+      { noteKbChanged: hook },
+    )).toBe(0)
+    expect(notified).toEqual([])
+
+    expect(await main(
+      ['--workspace', ws, '--map', path.join(FIXTURE, 'mapping.csv'), '--date', '2026-11-16', '--apply', '--no-reindex'],
+      { out: () => {}, err: () => {} },
+      { noteKbChanged: hook },
+    )).toBe(0)
+    expect(notified).toEqual([])
+  })
+})
+
+describe('vault-migrate redirect table cell (CodeQL js/incomplete-sanitization, obj 902541)', () => {
+  it('is byte-identical to the old pipe-only escape for paths with no backslash', async () => {
+    const { redirectCell } = await helpers()
+    for (const p of ['notes/a.md', 'clients/acme|beta/plan.md', 'x || y.md', 'Zoë – notes.md']) {
+      expect(redirectCell(p)).toBe('`' + p.replace(/\|/g, '\\|') + '`')
+    }
+    expect(redirectCell('a|b.md')).toBe('`a\\|b.md`')
+  })
+
+  it('escapes a backslash before the pipe so it cannot cancel the pipe escape', async () => {
+    const { redirectCell } = await helpers()
+    expect(redirectCell('a\\|b')).toBe('`a\\\\\\|b`')
+    expect(redirectCell('trailing\\')).toBe('`trailing\\\\`')
+    // every pipe in the cell is preceded by an odd number of backslashes: never a cell break
+    for (const p of ['a\\|b', 'a\\\\|b', '\\|\\|']) {
+      const cell = redirectCell(p)
+      for (const m of cell.matchAll(/(\\*)\|/g)) expect(m[1].length % 2).toBe(1)
+    }
   })
 })

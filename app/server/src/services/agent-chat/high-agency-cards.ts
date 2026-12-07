@@ -2,6 +2,7 @@
 // so low-level pollers such as bot-thread-delivery.ts can ask without pulling
 // in the board helpers.
 import type { Database } from 'better-sqlite3'
+import { HIGH_AGENCY_PREFIX } from '../../../../shared/high-agency.js'
 
 /** Is this card High Agency activity: a wake, or a card a wake filed / parents? */
 export function isHighAgencyActivityCard(db: Database, objectiveId: number): boolean {
@@ -16,7 +17,7 @@ export function isHighAgencyActivityCard(db: Database, objectiveId: number): boo
       )
       .get(objectiveId) as { own: string | null; via_source: string | null; via_parent: string | null } | undefined
     if (!row) return false
-    return [row.own, row.via_source, row.via_parent].some(n => typeof n === 'string' && n.startsWith('high-agency:'))
+    return [row.own, row.via_source, row.via_parent].some(n => typeof n === 'string' && n.startsWith(HIGH_AGENCY_PREFIX))
   } catch {
     return false
   }

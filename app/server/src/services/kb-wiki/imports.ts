@@ -3,6 +3,7 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 import { ENTITY_TYPES, FOLDER_FOR, cleanRelationLabel, loadEntityIndex, notePathFor, relLink, slugify, upsertEntityNote, type Entity, type EntityType, type SourceRef } from '../doc-ingest/notes.js'
 import { safeFileName } from '../doc-ingest/ingest.js'
+import { parseModelJsonObjects } from '../../lib/model-json.js'
 import type { LlmCall } from '../doc-ingest/llm.js'
 import {
   conversationChars, detectImportKind, parseChatGptExport, parseClaudeExport, parseTranscript, renderConversationMarkdown,
@@ -524,33 +525,13 @@ function cleanExtracted(raw: unknown): ExtractedConversation | null {
   }
 }
 
-function balancedEnd(text: string, start: number): number {
-  let depth = 0
-  let inStr = false
-  for (let i = start; i < text.length; i++) {
-    const ch = text[i]
-    if (inStr) {
-      if (ch === '\\') i++
-      else if (ch === '"') inStr = false
-    } else if (ch === '"') inStr = true
-    else if (ch === '{') depth++
-    else if (ch === '}' && --depth === 0) return i
-  }
-  return -1
-}
-
 /** Find the JSON object with a "conversations" list in a model reply (tolerates fences and chatter). */
 export function parseExtractReply(text: string): ExtractedConversation[] {
-  let sawJson = false
-  for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
-    const end = balancedEnd(text, start)
-    if (end < 0) continue
-    let v: { conversations?: unknown }
-    try { v = JSON.parse(text.slice(start, end + 1)) as { conversations?: unknown } } catch { continue }
-    sawJson = true
-    if (v && Array.isArray(v.conversations)) return v.conversations.map(cleanExtracted).filter((x): x is ExtractedConversation => !!x)
+  const objs = parseModelJsonObjects(text)
+  for (const v of objs) {
+    if (Array.isArray(v.conversations)) return v.conversations.map(cleanExtracted).filter((x): x is ExtractedConversation => !!x)
   }
-  throw new Error(sawJson ? 'the AI reply had no "conversations" list' : 'the AI reply contained no JSON')
+  throw new Error(objs.length ? 'the AI reply had no "conversations" list' : 'the AI reply contained no JSON')
 }
 
 async function callExtract(llm: LlmCall, prompt: string): Promise<ExtractedConversation[]> {

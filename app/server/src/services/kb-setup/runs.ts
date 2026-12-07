@@ -19,6 +19,7 @@ import {
   cleanQuestions, closeQuestionItem, detectAmbiguousNames, ensureAnchorCard, fileQuestions, mergeQuestions, questionId,
   type OpenQuestion,
 } from './questions.js'
+import { readSetting } from '../../lib/settings.js'
 
 /**
  * Knowledge Base Setup runs (obj 900556).
@@ -285,11 +286,6 @@ function ensureSetupGitignore(kb: string): void {
 }
 
 // ── Ceiling (inherited, never invented) ──────────────────────────────────────
-
-function readSetting(db: Database.Database | undefined, key: string): string | null {
-  if (!db) return null
-  try { return (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null } catch { return null }
-}
 
 function finite(v: string | null): number | null {
   const n = v === null ? NaN : Number(v)

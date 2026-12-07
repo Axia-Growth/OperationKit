@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 
-// Reusable, prop-driven markdown editor. Standalone so other surfaces (e.g. the
-// upcoming "Loops" detail view) can reuse it: pass the current `value`, an
+// Reusable, prop-driven markdown editor. Standalone so other surfaces can reuse
+// it: pass the current `value`, an
 // `onSave(next)` that persists it, and an optional `onCancel`. When `readOnly`
 // is set it renders the text without edit affordances.
 //

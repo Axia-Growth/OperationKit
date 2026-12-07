@@ -21,7 +21,7 @@ function makeObjective(overrides: Partial<Objective> = {}): Objective {
     completion_goal: 'the thing is done',
     approved_plan: 'Plan: implement the thing.',
     ai_review_iteration: 2,
-    acceptance_criteria: '[{"id":"x","criterion":"x","type":"functional","method":"api"}]',
+    acceptance_criteria: '[{"id":"x","criterion":"The thing the objective asks for is implemented on the branch","type":"functional","method":"api"}]',
     ...overrides,
   } as unknown as Objective
 }
@@ -100,5 +100,32 @@ describe('buildReviewerPrompt — no locked rubric on iteration 2+ (obj 901460)'
 
   it('a real lock on iteration 2 still loads it', () => {
     expect(locked).toContain('Load the locked acceptance criteria (iteration 2)')
+  })
+})
+
+// obj 901972 — a stored PLACEHOLDER rubric ("test1: simple test") is not a lock: the reviewer
+// is told to write a real one (the POST replaces the placeholder, using the one re-lock).
+describe('buildReviewerPrompt — placeholder lock on iteration 2+ (obj 901972)', () => {
+  const placeholderIter2 = buildReviewerPrompt(
+    makeObjective({
+      ai_review_iteration: 2,
+      acceptance_criteria: '[{"id":"test1","criterion":"simple test","type":"functional","method":"doc"}]',
+    } as unknown as Partial<Objective>),
+    ['app/server/src/foo.ts'],
+    null,
+  )
+
+  it('sends the reviewer to GENERATE a real rubric, not to load the placeholder', () => {
+    expect(placeholderIter2).toContain('Generate and lock the acceptance criteria')
+    expect(placeholderIter2).not.toContain('Load the locked acceptance criteria')
+    expect(placeholderIter2).toContain('placeholder or near-empty rubric refused')
+    expect(placeholderIter2).toMatch(/ONE re-lock/)
+  })
+
+  it('a real lock is loaded, and the prompt names the single audited re-lock and its limits', () => {
+    expect(locked).toContain('Load the locked acceptance criteria')
+    expect(locked).toContain('"rubric_source": "relocked"')
+    expect(locked).toContain('"relock":true')
+    expect(locked).toMatch(/Never re-lock to make a failing item go away/)
   })
 })

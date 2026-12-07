@@ -73,6 +73,19 @@ A Neon card **never moves to Claude** (or Codex / Grok), whatever the workspace 
   before; nothing here enables auto-merge or auto-deploy.
 - In jail mode the only extra bind is that seat's own `~/.gemini` (mounted at `/home/jailuser/.gemini`). Another
   seat's login, the host keyring and any other path are never mounted; the jail refuses any other target.
+- **The jail binds a per-card COPY of that `~/.gemini`, not the live dir (obj 902436).** The live dir belongs to
+  the app user (uid 1001) at 0700/0600 and the jail runs as uid 1000, so a bind of the live dir left `agy` unable
+  to read its own token: it fell into an interactive Google sign-in and the card died ("authentication failed or
+  timed out", card #902434). At session start, after the card's old jail is gone and before `docker run`,
+  `stageSeatLoginForJail` (`jail-seat-login.ts`) copies the seat dir to `/tmp/cc-jail-seat-logins/<card>-<seat
+  hash>/.gemini` and hands every entry to the jail uid through `applyJailOwnership` (dirs 0700, files 0600). The
+  live seat dir is only read (no chown, no chmod, nothing written back). Per file the newer copy wins, so a fresh
+  sign-in reaches the card and a token `agy` refreshed inside the jail is kept; jail-only files (conversations)
+  stay, so `--conversation` resume works on a follow-up. Symlinks are never followed on either side. A seat with
+  no login dir fails before `docker run`. A stage unused for 24 h with no live session is swept
+  (`CC_JAIL_SEAT_LOGIN_MAX_AGE_MIN`). `sandbox_run` refuses `~/.gemini` like `~/.codex` and `~/.grok`. This
+  relies on Google not rotating the refresh token on use (its standard behaviour); a rotation inside one card's
+  copy would not reach the seat. Codex / Grok seat mounts are unchanged.
 - Two sandboxed sessions never share one Google seat at the same time (the login's refresh token rotates); the
   second takes another seat or queues.
 - `agy` is told to keep its token in a file inside the seat home (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE`), self-update
@@ -88,7 +101,7 @@ A Neon card **never moves to Claude** (or Codex / Grok), whatever the workspace 
 | Picker gate (Neon hidden until a seat is connected) | `listEnabledModels` in `model-registry.ts`, check registered by `account-router.ts` via `engine-connected.ts` |
 | No failover in or out | `resolveEngineFailover` / `normalizeOrder` in `seat-pool.ts` |
 | Sign-in routes | `POST /api/admin/seats/:id/login/start` (returns `flow: 'code'` and the Google URL), `POST /api/admin/seats/:id/login/code {code}`, `POST /api/admin/seats/:id/login/status` — `routes/admin-seats.ts` (admin only) |
-| Jail mount | `seatJailMount` (`seat-credentials.ts`), target allow-list in `session-jail.ts` |
+| Jail mount | `seatJailMount` (`seat-credentials.ts`, sets `copyForJailUser`), staged copy `stageSeatLoginForJail` + sweep (`jail-seat-login.ts`), target allow-list in `session-jail.ts` |
 | Spawn | `buildClaudeCommand` → `buildAntigravityCommand`; wrapper line `antigravityRunLine` (a brief over 96 KB is handed over as a file, since one argv string is capped at 128 KiB) |
 | Resume | `agy --conversation <id>`; the id comes from agy's final `{"event":"result"}` line (`extractClaudeSessionId`) |
 | Card thread | `handleAntigravityEvent` in `stream-parser.ts` |

@@ -10,7 +10,7 @@
 // live. Each outcome is posted once (`chat_deploys.reported_at`).
 import type { Database } from 'better-sqlite3'
 import { getDb } from '../../db/index.js'
-import { logActivity } from '../../routes/feed.js'
+import { logActivity } from '../activity-log.js'
 import { markReported, outcomeLine, settleChatDeploys, unreportedChatDeploys, type ChatDeployRow } from '../chat-deploy.js'
 import { addMessage } from './engine.js'
 import { notifyBotMessage } from './sidebar-live.js'

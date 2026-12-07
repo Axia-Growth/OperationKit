@@ -148,6 +148,13 @@ describe('workspace graph helpers (obj 900674)', () => {
     expect(v.nodes.find(n => n.rel === 'people/tom.md')!.degree).toBe(1)
   })
 
+  it('visibleGraph leaves out single pages and every link to them (obj 902314)', () => {
+    const gone = g.nodes[0].rel
+    const v = visibleGraph(g, { hiddenRels: new Set([gone]) })
+    expect(v.nodes.map(n => n.rel)).not.toContain(gone)
+    expect(v.links.some(l => l.a === gone || l.b === gone)).toBe(false)
+  })
+
   it('visibleGraph can drop unconnected pages', () => {
     expect(visibleGraph(g, { showIsolated: false }).nodes.map(n => n.rel)).not.toContain('organizations/riverbend.md')
     expect(visibleGraph(g).nodes).toHaveLength(4)

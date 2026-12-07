@@ -27,24 +27,26 @@
  *
  * | scope    | routes | rule |
  * |----------|--------|------|
- * | own      | GET `/objectives/:id` (its own row), GET/PUT `/objectives/:id/memory/file`, GET/POST `/objectives/:id/progress`, GET `/objectives/:id/artifacts[/file]`, POST `/objectives/:id/job-disposition`, POST `/objectives/:id/fanout`, GET/POST `/reviews/:id/criteria` (the AI reviewer's rubric lock) | `:id` = the token's card |
+ * | own      | GET `/objectives/:id` (its own row), GET/PUT `/objectives/:id/memory/file`, GET `/objectives/:id/memory-log/*` + POST `…/memory-log/sql` (read-only event-log search, obj 902183; `…/memory-log/rules`, obj 902190; `…/memory-log/entities/:kind/:key` + `…/digests/:scope/:key`, obj 902186), GET/POST `/objectives/:id/progress`, GET `/objectives/:id/artifacts[/file]`, POST `/objectives/:id/job-disposition`, POST `/objectives/:id/fanout`, GET/POST `/reviews/:id/criteria` (the AI reviewer's rubric lock), GET `/full-access` (obj 902416: reports whether THIS card carries Full access — the handler derives everything from the token, there is no `:id` to check) | `:id` = the token's card |
  * | create   | POST `/objectives` | every item's `parent_id` / `source_job_id` (when given) = the token's card, `workspace` (when given) = its workspace; the handler fills both in |
  * | pr       | POST `/pr-created` | body `objective_id` = the token's card |
+ * | full_access_take_over | POST `/full-access/cards/:id/take-over` | the gate only lets the request REACH the handler; `:id` is some OTHER card by design (that is the point of a take-over), so the gate does not check it — `routes/internal-full-access.ts` re-derives the caller from the token and refuses unless `cardSessionFullAccess(caller, target.workspace)` says the caller's bot genuinely holds Full access in the target's workspace (obj 902416) |
  *
  * Anything else stays 403 for a sandbox peer: deploy, restart, secrets, pr-health,
  * routines, strategies, `/briefing`, board-wide reads (`GET /objectives`,
- * `/siblings`, `/supervisor/flags`), Full access (`/full-access*`), ANOTHER
- * card's row or review criteria, and every cross-card write or read
- * (`PATCH /objectives/:id/status`, `POST /objectives/:id/message`,
- * `GET /objectives/:id/output`) — on its own card id as well as any other.
+ * `/siblings`, `/supervisor/flags`), ANOTHER card's row or review criteria, and
+ * every cross-card write or read (`PATCH /objectives/:id/status`,
+ * `POST /objectives/:id/message`, `GET /objectives/:id/output`) — on its own
+ * card id as well as any other.
  *
  * ## The one cross-card exception: High Agency wakes (obj 901280)
  *
  * When — and only when — the own-card list above refuses, a caller card that
  * is a genuine High Agency wake (`lib/high-agency-wake-scope.ts`) may list,
  * read, start, hold, close and message the cards ITS bot owns, in its own
- * workspace, and read its bot's supervisor flags. A normal card session never
- * gets past `resolveHighAgencyWake`, so its behaviour is unchanged.
+ * workspace, and read its bot's supervisor flags — and, since obj 902224, list,
+ * start, read and work the LOOPS its bot owns there (`/loops*`). A normal card
+ * session never gets past `resolveHighAgencyWake`, so its behaviour is unchanged.
  */
 import type { Request, Response } from 'express'
 import type Database from 'better-sqlite3'
@@ -52,16 +54,16 @@ import { getDb } from '../db/index.js'
 import { isSandboxPeer } from './is-localhost.js'
 import { sessionTokenFromHeaders, verifySessionToken } from './session-trust.js'
 import { hasValidInternalSecret } from '../middleware/internal-secret.js'
-import { hasValidObjectivesToken } from '../middleware/objectives-token.js'
+import { hasObjectivesCreateToken } from '../middleware/objectives-token.js'
 import { authorizeHighAgencyWakeRequest, type HighAgencyWake, type WakeScope } from './high-agency-wake-scope.js'
 
-export type CardSessionScope = 'own' | 'create' | 'pr' | WakeScope
+export type CardSessionScope = 'own' | 'create' | 'pr' | 'full_access_take_over' | WakeScope
 
 interface RouteRule {
   methods: readonly string[]
   /** Anchored, lower-case, against the path below `/api/internal`. Group 1 = `:id` when present. */
   pattern: RegExp
-  scope: 'own' | 'create' | 'pr'
+  scope: 'own' | 'create' | 'pr' | 'full_access_take_over'
 }
 
 const ID = '(\\d{1,12})'
@@ -79,11 +81,28 @@ export const CARD_SESSION_ROUTES: readonly RouteRule[] = [
   { methods: ['GET', 'POST'], pattern: new RegExp(`^/reviews/${ID}/criteria$`), scope: 'own' },
   { methods: ['POST'], pattern: /^\/objectives$/, scope: 'create' },
   { methods: ['POST'], pattern: /^\/pr-created$/, scope: 'pr' },
+  // Full access check (obj 902416): no `:id`, the handler derives the caller
+  // from the token alone, so the route carries no capture group — `own` with a
+  // null id (see ownCardDecision) is exactly "this card, about itself".
+  { methods: ['GET'], pattern: /^\/full-access$/, scope: 'own' },
+  // Full access take-over (obj 902416): `:id` is deliberately some OTHER card —
+  // the gate only lets the request through; `routes/internal-full-access.ts`
+  // re-derives the caller from the token and refuses unless the caller's bot
+  // provably holds Full access in the TARGET card's workspace.
+  { methods: ['POST'], pattern: new RegExp(`^/full-access/cards/${ID}/take-over$`), scope: 'full_access_take_over' },
   // Its OWN card row only (a worker re-reading its brief). Board-wide reads,
-  // siblings, supervisor flags, Full access and every cross-card write
-  // (status / message / output) are deliberately NOT here: a jailed session
-  // never reads or steers another card through /api/internal.
+  // siblings, supervisor flags and every cross-card write (status / message /
+  // output) are deliberately NOT here: a jailed session never reads or steers
+  // another card through /api/internal — Full access above is the one
+  // exception, and only because the handler re-derives and re-checks it.
   { methods: ['GET'], pattern: new RegExp(`^/objectives/${ID}$`), scope: 'own' },
+  // Read-only event-log search for the worker's OWN card route (obj 902183). The
+  // handler (routes/memory.ts) scopes it to the card's workspace and, by default,
+  // to the card's own events; it never takes a workspace parameter.
+  { methods: ['GET'], pattern: new RegExp(`^/objectives/${ID}/memory-log/(?:search|schema|rules|events/r?\\d{1,15}|calls/r?\\d{1,15}|cards/\\d{1,12}/timeline|entities/(?:person|company|decision|rule|card|pr)/[^/]{1,300}|digests/(?:card|session|call)/[^/]{1,120})$`), scope: 'own' },
+  { methods: ['POST'], pattern: new RegExp(`^/objectives/${ID}/memory-log/sql$`), scope: 'own' },
+  // The loop the worker's OWN card belongs to, read-only (obj 902221, docs/design/LOOPS.md §5.2).
+  { methods: ['GET'], pattern: new RegExp(`^/objectives/${ID}/loop$`), scope: 'own' },
 ]
 
 const INTERNAL_PREFIX = '/api/internal'
@@ -222,13 +241,20 @@ function ownCardDecision(req: Request, caller: CardSessionCaller, route: Matched
   if (!route) return { ok: false, reason: 'not_allow_listed' }
   switch (route.scope) {
     case 'own':
-      return route.id === caller.id ? { ok: true, caller, route } : { ok: false, reason: 'not_own_card' }
+      // `route.id === null` = no `:id` in the path (e.g. the full-access check):
+      // the call is inherently about the token's own card, so there is nothing to compare.
+      return route.id === null || route.id === caller.id ? { ok: true, caller, route } : { ok: false, reason: 'not_own_card' }
     case 'pr': {
       const id = Number((req.body as { objective_id?: unknown } | undefined)?.objective_id)
       return id === caller.id ? { ok: true, caller, route } : { ok: false, reason: 'not_own_card' }
     }
     case 'create':
       return createBodyScopeError(caller, req.body) ? { ok: false, reason: 'out_of_scope_body' } : { ok: true, caller, route }
+    case 'full_access_take_over':
+      // Deliberately no id check here: `:id` names some OTHER card by design, and
+      // `routes/internal-full-access.ts` re-derives the caller from the token and
+      // refuses unless its bot provably holds Full access in that card's workspace.
+      return { ok: true, caller, route }
     default:
       return { ok: false, reason: 'not_allow_listed' }
   }
@@ -246,9 +272,9 @@ export async function sandboxCardGuard(
   res: Response,
 ): Promise<{ sandboxed: false } | { sandboxed: true; caller: CardSessionCaller; wake: HighAgencyWake | null } | false> {
   if (!isSandboxPeer(req)) return { sandboxed: false }
-  // A credentialled caller (X-Internal-Secret / objectives token) passed the gate
-  // on that credential, exactly as before obj 901195.
-  if (hasValidInternalSecret(req) || hasValidObjectivesToken(req)) return { sandboxed: false }
+  // A credentialled caller (X-Internal-Secret, or the objectives token on the one
+  // create route it is for — obj 902467) passed the gate on that credential.
+  if (hasValidInternalSecret(req) || hasObjectivesCreateToken(req)) return { sandboxed: false }
   const decision = await authorizeCardSessionRequest(req)
   if (!decision.ok) {
     res.status(403).json({

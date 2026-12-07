@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Operation Kit</title>
+  <style>
+    /* Calm tokens (bg-canvas, text-primary, text-secondary, accent-solid). */
+    :root { --bg: #ffffff; --text: #2c2c2b; --muted: #6b6b67; --accent: #1084fe; --on-accent: #ffffff; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #191919; --text: #ebebea; --muted: #a8a8a4; } }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font: 16px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+    main { min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; align-items: center;
+      justify-content: center; gap: 16px; text-align: center;
+      padding: calc(24px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right))
+               calc(24px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left)); }
+    h1 { font-size: 20px; font-weight: 600; margin: 0; }
+    p { margin: 0; color: var(--muted); max-width: 22rem; }
+    button { appearance: none; border: 0; border-radius: 8px; padding: 10px 20px; font: inherit; font-weight: 600;
+      background: var(--accent); color: var(--on-accent); min-height: 44px; }
+    .dark { display: none; }
+    @media (prefers-color-scheme: dark) { .light { display: none; } .dark { display: inline; } }
+  </style>
+</head>
+<body>
+  <main>
+    <img class="light" src="mark.svg" width="72" height="72" alt="" />
+    <img class="dark" src="mark-dark.svg" width="72" height="72" alt="" />
+    <h1>Can't reach Operation Kit</h1>
+    <p>Check your connection, then try again. Nothing you did was lost.</p>
+    <button type="button" id="retry">Try again</button>
+  </main>
+  <script src="start-url.js"></script>
+  <script>
+    document.getElementById('retry').addEventListener('click', function () {
+      if (window.OK_START_URL) window.location.replace(window.OK_START_URL)
+      else window.location.reload()
+    })
+  </script>
+</body>
+</html>

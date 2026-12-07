@@ -252,3 +252,25 @@ describe("jailGitWritablePaths", () => {
     for (const forbidden of ["/p/.git", "/p/.git/config", "/p/.git/hooks"]) expect(paths).not.toContain(forbidden)
   })
 })
+
+describe('git and chown run without a shell (obj 902541)', () => {
+  it('isGitRepo / chownTree treat a path with shell syntax as a path', async () => {
+    const { isGitRepo, chownTree } = await import('./session-worktree.js')
+    const fsm = await import('fs')
+    const osm = await import('os')
+    const pathm = await import('path')
+    const root = fsm.mkdtempSync(pathm.join(osm.tmpdir(), 'cc-wt-shell-'))
+    try {
+      const marker = pathm.join(root, 'pwned')
+      const dir = pathm.join(root, `d$(touch ${marker})x`)
+      fsm.mkdirSync(dir, { recursive: true })
+      expect(isGitRepo(dir)).toBe(false)
+      const me = `${osm.userInfo().uid}:${osm.userInfo().gid}`
+      expect(chownTree(me, dir)).toBe(true)
+      expect(chownTree('no-such-user-902541:no-such-group', dir)).toBe(false)
+      expect(fsm.existsSync(marker)).toBe(false)
+    } finally {
+      fsm.rmSync(root, { recursive: true, force: true })
+    }
+  })
+})

@@ -106,7 +106,7 @@ function endCard(id: number, status: 'done' | 'cancelled' = 'done') {
 
 const viewer = { id: 1, role: 'admin' }
 const queueIds = () => listDecisionQueue(getDb(), viewer).map(i => i.decision.id)
-const openFor = (id: number) => getDb().prepare("SELECT id FROM decisions WHERE objective_id = ? ORDER BY id DESC").get(id) as { id: number }
+const _openFor = (id: number) => getDb().prepare("SELECT id FROM decisions WHERE objective_id = ? ORDER BY id DESC").get(id) as { id: number }
 const routineOf = (id: number) => (getDb().prepare('SELECT routine_id FROM objectives WHERE id = ?').get(id) as { routine_id: number | null }).routine_id
 const settle = () => new Promise(r => setTimeout(r, 30))
 const fyis: string[] = []

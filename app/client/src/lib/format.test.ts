@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
-  formatAbsoluteTime, formatRelativeTime, formatDateTime, formatDate,
-  formatCost, formatDuration, formatBytes, humanize, describeCron, friendlyError, actionErrorMessage, NETWORK_ERROR_MESSAGE, serverReason,
+  formatAbsoluteTime, formatRelativeTime, formatDateTime, formatDate, formatShortAgo,
+  formatCost, formatDuration, formatBytes, humanize, describeCron, friendlyError, actionErrorMessage, errText, NETWORK_ERROR_MESSAGE, serverReason,
 } from './format'
 
 const NOW = Date.parse('2026-11-15T12:00:00Z')
@@ -156,5 +156,27 @@ describe('actionErrorMessage', () => {
     expect(actionErrorMessage(Object.assign(new Error('Message is too long'), { status: 400 }), 'Message not sent')).toBe('Message is too long')
     expect(actionErrorMessage(new Error('Request timed out — message not sent'), 'x')).toBe('Request timed out — message not sent')
     expect(actionErrorMessage(undefined, 'Message not sent')).toBe('Message not sent')
+  })
+})
+
+describe('errText (obj 902484)', () => {
+  it('prefers body.error, then Error.message, then fallback', () => {
+    expect(errText(Object.assign(new Error('HTTP 400'), { body: { error: 'Workspace required' } }), 'Failed')).toBe('Workspace required')
+    expect(errText({ body: { error: 'Direct body error' } }, 'Failed')).toBe('Direct body error')
+    expect(errText(new Error('Network down'), 'Failed')).toBe('Network down')
+    expect(errText(new Error(''), 'Failed')).toBe('Failed')
+    expect(errText(null, 'Failed')).toBe('Failed')
+    expect(errText(undefined)).toBe('Something went wrong')
+  })
+})
+
+describe('formatShortAgo (board card footer, obj 902553)', () => {
+  it('is the shortest relative time', () => {
+    expect(formatShortAgo('2026-11-15T11:59:50Z', NOW)).toBe('now')
+    expect(formatShortAgo('2026-11-15T11:48:00Z', NOW)).toBe('12m')
+    expect(formatShortAgo('2026-11-15T09:00:00Z', NOW)).toBe('3h')
+    expect(formatShortAgo('2026-11-13T12:00:00Z', NOW)).toBe('2d')
+    expect(formatShortAgo('2026-11-02T12:00:00Z', NOW)).toMatch(/Nov\s+2|2\s+Nov/)
+    expect(formatShortAgo(null, NOW)).toBe('')
   })
 })

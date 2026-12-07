@@ -40,7 +40,7 @@ function view(over: Partial<OutcomeProposalView> = {}): OutcomeProposalView {
         stop_conditions: [],
       },
       children: [],
-      suggested_rules: [{ text: 'Before-and-after screenshots in the PR', applies_to: 'pr', save: true }],
+      suggested_rules: [{ text: 'Before-and-after screenshots in the PR', applies_to: 'pr', why: 'Reviewers judge UI changes from screenshots.', revisit: '', save: true }],
       skip_rule_ids: [],
     },
     card_id: null,
@@ -124,6 +124,22 @@ describe('OutcomeProposal panel', () => {
     expect(filed.textContent).toContain('#40')
     expect(filed.textContent).toContain('Card #40 started.')
     expect(button(r.container, 'Approve and start')).toBeNull()
+  })
+
+  it('a standing rule to save needs its why: an empty why blocks Approve; the why and revisit are sent (obj 902361)', async () => {
+    const r = await mount()
+    expect(r.container.textContent).toContain('No reason recorded') // the saved rule from before rules carried one
+    const why = r.container.querySelector('[aria-label="Why rule 1"]') as HTMLInputElement
+    expect(why.value).toBe('Reviewers judge UI changes from screenshots.')
+    await typeInto(why, '')
+    expect((button(r.container, 'Approve and start') as HTMLButtonElement).disabled).toBe(true)
+    expect(r.container.querySelector('[aria-label="Needs fixing before approval"]')!.textContent).toMatch(/needs a why/)
+    await typeInto(r.container.querySelector('[aria-label="Why rule 1"]'), 'Clients sign off from screenshots.')
+    await typeInto(r.container.querySelector('[aria-label="Revisit rule 1"]'), '2027-01-31')
+    apiMock.post.mockResolvedValue(view({ status: 'approved', card_id: 40, cards: [{ id: 40, title: 'Contact form emails sales', status: 'working' }], can_edit: false }))
+    await click(button(r.container, 'Approve and start'))
+    const [, body] = apiMock.post.mock.calls[0]
+    expect(body.proposal.suggested_rules[0]).toMatchObject({ why: 'Clients sign off from screenshots.', revisit: '2027-01-31', save: true })
   })
 
   it('a missing definition of done blocks Approve and names the gap', async () => {

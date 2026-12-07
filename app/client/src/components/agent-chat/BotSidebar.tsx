@@ -35,25 +35,28 @@ import { DEV_BOT_SLUG, devBotLink } from '../agents/CreateAgentGuide'
 import { agentsTabRoute } from '../../lib/routes'
 import type { BotSidebarApi } from './useBotSidebar'
 import type { AgentsResponse, ChatAgentInfo, SidebarBot, SidebarSection } from './types'
-import type { BotStatusEntry, BotStatusResponse } from '@operationkit/shared'
-import { BotLiveLine } from './BotLiveStatus'
-import { RunningWorkSection } from '../sessions/RunningWorkSection'
+import { botLiveLine, botLiveState, needsYouNow, type BotStatusEntry, type BotStatusResponse } from '@operationkit/shared'
+import { BotLiveLine, BotStatusDot } from './BotLiveStatus'
+import { botLoopLabel, type BotLoopCounts } from '../loops/loops-api'
+import { useNavigate } from 'react-router-dom'
+import { useNeedsYouCounts } from '../decisions/needsYouStore'
+import { NEEDS_YOU_ROUTE } from '../../lib/routes'
 
 /* The Bots sidebar (obj 900798).
 
    Layout, top to bottom:
-     header       "Bots" + New section + New bot (admins; obj 900866)
+     header       "Agents" + New section + New agent (admins; obj 900866, 902547)
      filter       search box + chips (All · Unread · Pinned · <sections> · Hidden)
      pinned rail  large avatars for the bots you pinned, one click away
-     sections     your named groups, in your order, then "Other bots"
+     sections     your named groups, in your order, then "Other agents"
      rows         avatar · name · time · last-message preview · pending badge
 
    PENDING BADGE (obj 900866). A bot "needs you" when it has a reply you have
    not opened or answered (the server's unread rule, sidebar.ts), or you marked
    it unread. The badge is a filled accent pill holding the number of waiting
    replies (no number for a plain "Mark as unread"); it sits on the row, on
-   the pinned tile and on a collapsed section, and the header says how many
-   replies are waiting in total. It arrives live (a WebSocket ping, see
+   the pinned tile and on a collapsed section (obj 902547: the header no longer
+   totals them; decisions are what need the person, see the Needs you chip). It arrives live (a WebSocket ping, see
    useBotSidebar) and clears the moment the bot is opened.
 
    Every arrangement here (pins, sections, hidden, read state) is the
@@ -141,10 +144,60 @@ function previewFor(a: ChatAgentInfo, b: SidebarBot): string {
   return `${where}${m.role === 'user' ? 'You: ' : ''}${m.preview || '…'}`
 }
 
+/**
+ * obj 902547: the row's orange "N needs you" is this agent's share of the ONE
+ * Needs-you number (open decisions, GET /api/decisions/queue/count `by_bot`),
+ * so the rows add up to the header chip and the nav badge. `decisions` null =
+ * not loaded yet (or an older server): the row keeps the old card count.
+ */
+export function rowLoopCounts(loops: BotLoopCounts | undefined, live: BotStatusEntry | undefined, decisions: number | null = null): BotLoopCounts | undefined {
+  if (decisions !== null) return { ...(loops ?? { active: 0, review: 0, closed: 0, needs_you: 0 }), needs_you: decisions }
+  if (!live) return loops
+  return { ...(loops ?? { active: 0, review: 0, closed: 0, needs_you: 0 }), needs_you: needsYouNow(live.counts) }
+}
+
+/**
+ * obj 902547: the live line under an agent's name, re-read with the agent's
+ * decision count as its "needs you" number (same words as the server's
+ * botLiveLine), so a row never says "3 need you" while the header counts 1.
+ */
+export function withDecisionCount(entry: BotStatusEntry | undefined, decisions: number | null): BotStatusEntry | undefined {
+  if (!entry || decisions === null) return entry
+  const chatActive = entry.state === 'running' && entry.counts.running === 0
+  const counts = { ...entry.counts, needs_you: decisions, review_only: 0 }
+  const state = botLiveState(counts, chatActive)
+  // The server's focus card only still fits when the state did not change.
+  const focus = entry.focus_id != null && state === entry.state ? { id: entry.focus_id } : null
+  return { ...entry, state, counts, line: botLiveLine(counts, focus, chatActive) }
+}
+
+/**
+ * The loop label on a bot row (Operator's comment 2, obj 902315): "3 loops",
+ * "1 needs you" (orange), "All loops closed" or "No loops yet", in place of
+ * the old "Working" line.
+ */
+export function BotLoopChip({ counts, className }: { counts: BotLoopCounts | undefined; className?: string }) {
+  const l = botLoopLabel(counts)
+  return (
+    <span
+      data-testid="bot-loop-label"
+      data-tone={l.tone}
+      className={cn(
+        'inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-pill px-2 text-caption tabular-nums',
+        l.tone === 'needs' ? 'bg-sig-needs-tint font-medium text-sig-needs-text' : 'text-tertiary',
+        className,
+      )}
+    >
+      {l.text}
+    </span>
+  )
+}
+
 function BotRow({
   agent,
   entry,
   live,
+  loops,
   active,
   onPick,
   onMenu,
@@ -153,6 +206,12 @@ function BotRow({
   entry: SidebarBot
   /** obj 900947: what the bot is doing now (dot + live line). Absent = the row reads as before. */
   live?: BotStatusEntry
+  /**
+   * obj 902315: loops are on — the row shows this bot's loop label instead of
+   * the live "Working on …" line (the status dot moves onto the avatar).
+   * `undefined` = loops are off or not known: the live line stays.
+   */
+  loops?: { counts: BotLoopCounts | undefined }
   active: boolean
   onPick: () => void
   onMenu: (anchor: MenuAnchor, trigger: HTMLElement) => void
@@ -181,18 +240,23 @@ function BotRow({
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
           // obj 900865: the picked row lights up in the same frame as the new
           // bot's header (no fade-in); only the row you left, and hover, fade.
-          active ? 'bg-surface-3' : 'transition-colors duration-fast hover:bg-surface-2',
+          active ? 'bg-hover' : 'transition-colors duration-fast hover:bg-hover',
         )}
       >
-        <AgentAvatar agent={agent} />
+        <span className="relative shrink-0">
+          <AgentAvatar agent={agent} />
+          {loops && live && live.state !== 'idle' && (
+            <BotStatusDot state={live.state} className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 ring-2 ring-[var(--bg-sidebar)]" />
+          )}
+        </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-baseline gap-2">
-            <span className={cn('min-w-0 flex-1 truncate text-base text-fg-0', entry.unread ? 'font-semibold' : 'font-medium')}>{agent.name}</span>
+            <span className={cn('min-w-0 flex-1 truncate text-body text-primary', entry.unread ? 'font-semibold' : 'font-medium')}>{agent.name}</span>
             {time && (
               <span
                 className={cn(
                   'shrink-0 text-xs tabular-nums transition-opacity duration-fast group-hover:opacity-0 group-focus-within:opacity-0 [@media(hover:none)]:opacity-0',
-                  entry.unread ? 'text-fg-1' : 'text-fg-3',
+                  entry.unread ? 'text-secondary' : 'text-tertiary',
                 )}
               >
                 {time}
@@ -200,12 +264,13 @@ function BotRow({
             )}
           </span>
           <span className="mt-0.5 flex items-center gap-2">
-            <span className={cn('min-w-0 flex-1 truncate text-sm', entry.unread ? 'text-fg-1' : 'text-fg-2')}>{previewFor(agent, entry)}</span>
+            <span className={cn('min-w-0 flex-1 truncate text-body-sm', entry.unread ? 'text-primary' : 'text-secondary')}>{previewFor(agent, entry)}</span>
             {/* obj 900972: this bot has Full access in a workspace right now. */}
             <FullAccessBadge access={agent.full_access} />
             <PendingBadge entry={entry} />
+            {loops && <BotLoopChip counts={loops.counts} />}
           </span>
-          {live && <BotLiveLine entry={live} className="mt-0.5" />}
+          {live && !loops && <BotLiveLine entry={live} className="mt-0.5" />}
         </span>
       </button>
       <button
@@ -385,7 +450,7 @@ export function NewBotDialog({ devBotName, onClose }: { devBotName: string | nul
             to: devBotLink('bot'),
             icon: <BotIcon className="h-5 w-5" aria-hidden="true" />,
             title: `Ask ${devBotName}`,
-            text: 'It asks what the bot is for, writes the bot file for you, and tells you where it goes. Nothing is sent until you press Send.',
+            text: 'It asks what the agent is for, writes the agent file for you, and tells you where it goes. Nothing is sent until you press Send.',
           },
         ]
       : []),
@@ -394,13 +459,13 @@ export function NewBotDialog({ devBotName, onClose }: { devBotName: string | nul
       to: agentsTabRoute('templates'),
       icon: <LayoutTemplate className="h-5 w-5" aria-hidden="true" />,
       title: 'Start from a template',
-      text: 'Add a ready-made bot, then change its instructions to fit.',
+      text: 'Add a ready-made agent, then change its instructions to fit.',
     },
     {
       key: 'paste',
       to: `${agentsTabRoute('templates')}&paste=1`,
       icon: <ClipboardPaste className="h-5 w-5" aria-hidden="true" />,
-      title: 'Paste a bot file',
+      title: 'Paste an agent file',
       text: 'Already have one? Paste or upload it. It is checked before it is added.',
     },
   ]
@@ -408,9 +473,9 @@ export function NewBotDialog({ devBotName, onClose }: { devBotName: string | nul
     <Modal open onClose={onClose} labelledBy="new-bot-dialog-title" panelClassName="w-full max-w-md">
       <div className="p-5">
         <h2 id="new-bot-dialog-title" className="font-display text-lg font-semibold tracking-tight text-fg-0">
-          New bot
+          New agent
         </h2>
-        <p className="mt-1 text-sm leading-relaxed text-fg-2">A bot is someone you chat with here. Pick how to make one.</p>
+        <p className="mt-1 text-sm leading-relaxed text-fg-2">An agent is someone you chat with here. Pick how to make one.</p>
         <ul className="mt-4 space-y-2">
           {items.map((it, i) => (
             <li key={it.key}>
@@ -442,14 +507,11 @@ export function BotSidebar({
   onPick,
   onPrefetch,
   isAdmin,
-  onDemo,
-  demoBusy,
   sidebar,
   onAgentChanged,
   onAgentDeleted,
   liveStatus = null,
-  onNeedsYou,
-  workspace,
+  loopsByOwner = null,
 }: {
   data: AgentsResponse
   active: string | null
@@ -461,8 +523,6 @@ export function BotSidebar({
    */
   onPrefetch?: (slug: string) => void
   isAdmin: boolean
-  onDemo: (on: boolean) => void
-  demoBusy: boolean
   sidebar: BotSidebarApi
   /** A bot was renamed: merge it into the page's list. */
   onAgentChanged: (a: ChatAgentInfo) => void
@@ -471,12 +531,11 @@ export function BotSidebar({
   /** obj 900947: every bot's live line + the "Needs you" count across bots. Optional. */
   liveStatus?: BotStatusResponse | null
   /**
-   * obj 901867: the top bar's workspace (one slug, or 'all'). When given, the
-   * sidebar shows the Running work section for that one workspace.
+   * obj 902315: loop counts per bot (the loops summary's `by_owner`). Given =
+   * loops are on and each row shows its loop label; null = the rows keep the
+   * live line.
    */
-  workspace?: string
-  /** Open the bot whose card needs the person (the header's "Needs you" link). */
-  onNeedsYou?: (slug: string) => void
+  loopsByOwner?: Record<string, BotLoopCounts> | null
 }) {
   const { state } = sidebar
   const [filter, setFilter] = useState<SidebarFilter>('all')
@@ -499,15 +558,16 @@ export function BotSidebar({
     if (slug && slug !== active) onPrefetch(slug)
   }
   const view = useMemo(() => buildSidebarView(data.agents, state, filter, query), [data.agents, state, filter, query])
-  // Replies waiting across every bot the person has not hidden.
-  const waiting = useMemo(() => pendingTotal(data.agents.filter(a => !botState(state, a.slug).hidden), state), [data.agents, state])
   const devBot = data.agents.find(a => a.slug === DEV_BOT_SLUG) ?? null
-  // obj 900947: cards across every bot that need the person (each card once, server-counted).
-  const needsYou = liveStatus?.needs_you_total ?? 0
-  const firstNeeding = useMemo(
-    () => data.agents.find(a => (liveStatus?.bots[a.slug]?.counts.needs_you ?? 0) > 0)?.slug ?? null,
-    [data.agents, liveStatus],
-  )
+  // obj 902547: ONE Needs-you number — the same decisions the nav badge and the
+  // Needs you page count (shared store, GET /api/decisions/queue/count). Each
+  // row reads its bot's share of them; decisions about no listed agent are
+  // "other", so the rows plus other always add up to the chip.
+  const needs = useNeedsYouCounts()
+  const navigate = useNavigate()
+  const needsYou = needs.count ?? 0
+  const listed = useMemo(() => new Set(data.agents.map(a => a.slug)), [data.agents])
+  const needsOther = needs.other + Object.entries(needs.byBot).reduce((n, [slug, k]) => (listed.has(slug) ? n : n + k), 0)
 
   // Hook errors surface as the same toast as the menu's own messages.
   useEffect(() => {
@@ -540,7 +600,7 @@ export function BotSidebar({
       setToast({ tone: 'info', text: name ? `Renamed to ${r.agent.name}` : `Back to ${r.agent.name}` })
       return true
     } catch (e) {
-      setToast({ tone: 'alarm', text: e instanceof Error && e.message ? e.message : 'Could not rename this bot' })
+      setToast({ tone: 'alarm', text: e instanceof Error && e.message ? e.message : 'Could not rename this agent' })
       return false
     }
   }
@@ -548,8 +608,8 @@ export function BotSidebar({
   const deleteBot = async (a: ChatAgentInfo) => {
     const ok = await confirm({
       title: `Delete ${a.name} for everyone?`,
-      message: `${a.name} leaves every person's Bots list and its scheduled wakes stop. Its agent folder is moved to .deleted/ on the server, so an admin can bring it back. Everyone's chat history with it is kept.`,
-      confirmLabel: 'Delete bot',
+      message: `${a.name} leaves every person's Agents list and its scheduled wakes stop. Its agent folder is moved to .deleted/ on the server, so an admin can bring it back. Everyone's chat history with it is kept.`,
+      confirmLabel: 'Delete agent',
       danger: true,
     })
     if (!ok) return
@@ -559,7 +619,7 @@ export function BotSidebar({
       onAgentDeleted(a.slug)
       void sidebar.refresh()
     } catch (e) {
-      setToast({ tone: 'alarm', text: e instanceof Error && e.message ? e.message : 'Could not delete this bot' })
+      setToast({ tone: 'alarm', text: e instanceof Error && e.message ? e.message : 'Could not delete this agent' })
     }
   }
 
@@ -576,7 +636,7 @@ export function BotSidebar({
         checked: b.section_id === s.id,
         onSelect: () => void sidebar.moveTo(a.slug, s.id),
       })),
-      { key: 'to-none', label: 'Other bots (no section)', checked: b.section_id === null, onSelect: () => void sidebar.moveTo(a.slug, null), separator: sections.length > 0 },
+      { key: 'to-none', label: 'Other agents (no section)', checked: b.section_id === null, onSelect: () => void sidebar.moveTo(a.slug, null), separator: sections.length > 0 },
       { key: 'to-new', label: 'New section…', icon: <Plus className="h-4 w-4" />, onSelect: () => setDialog({ kind: 'new-section', thenMove: a.slug }) },
     ]
     const builtinOrDemo = a.source === 'builtin' || a.source === 'demo'
@@ -630,7 +690,7 @@ export function BotSidebar({
               danger: true,
               separator: true,
               disabled: builtinOrDemo,
-              hint: builtinOrDemo ? (a.source === 'demo' ? 'Turn the demo off instead' : 'Ships with the app — hide it instead') : undefined,
+              hint: builtinOrDemo ? (a.source === 'demo' ? 'The demo agent is switched off by an admin setting' : 'Ships with the app — hide it instead') : undefined,
               onSelect: () => void deleteBot(a),
             },
           ]
@@ -656,12 +716,12 @@ export function BotSidebar({
         icon: <Trash2 className="h-4 w-4" />,
         danger: true,
         separator: true,
-        hint: 'Its bots move to Other bots',
+        hint: 'Its agents move to Other agents',
         onSelect: () =>
           void (async () => {
             const ok = await confirm({
               title: `Delete the section "${s.name}"?`,
-              message: 'Only the section goes. Its bots move to Other bots — none are deleted or hidden.',
+              message: 'Only the section goes. Its agents move to Other agents — none are deleted or hidden.',
               confirmLabel: 'Delete section',
               danger: true,
             })
@@ -683,65 +743,59 @@ export function BotSidebar({
 
   const emptyText =
     query.trim() !== ''
-      ? `No bots match "${query.trim()}"`
+      ? `No agents match "${query.trim()}"`
       : filter === 'unread'
         ? "You're all caught up"
         : filter === 'pinned'
-          ? 'Nothing pinned yet — open a bot\'s menu and pick Pin to top'
+          ? 'Nothing pinned yet — open an agent\'s menu and pick Pin to top'
           : filter === 'hidden'
-            ? 'No hidden bots'
+            ? 'No hidden agents'
             : filter.startsWith('section:')
-              ? 'No bots in this section yet — move one here from its menu'
-              : 'Every bot is hidden — see the Hidden filter'
+              ? 'No agents in this section yet — move one here from its menu'
+              : 'Every agent is hidden — see the Hidden filter'
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-start gap-1.5 px-4 pb-1 pt-4">
-        <div className="min-w-0 flex-1">
-          <h1 className="text-lg font-semibold tracking-tight text-fg-0">Bots</h1>
-          <p className="mt-0.5 text-sm text-fg-2" aria-live="polite">
-            {waiting > 0 ? (
-              <button
-                type="button"
-                onClick={() => setFilter('unread')}
-                className="rounded text-left font-medium text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-              >
-                {waiting === 1 ? '1 reply waiting on you' : `${waiting > 99 ? '99+' : waiting} replies waiting on you`}
-              </button>
-            ) : (
-              'One ongoing conversation with each bot.'
-            )}
-          </p>
-          {needsYou > 0 && (
-            <p className="mt-1">
-              <button
-                type="button"
-                data-testid="bots-needs-you"
-                onClick={() => firstNeeding && onNeedsYou?.(firstNeeding)}
-                aria-label={`${needsYou} card${needsYou === 1 ? '' : 's'} across your bots need${needsYou === 1 ? 's' : ''} you`}
-                className="inline-flex items-center gap-1.5 rounded-full border border-status-human/30 bg-status-human/10 px-2 py-0.5 text-xs font-medium text-status-human hover:bg-status-human/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-              >
-                <span className="h-1.5 w-1.5 rounded-full bg-status-human" aria-hidden="true" />
-                <span className="font-mono font-semibold tabular-nums">{needsYou > 99 ? '99+' : needsYou}</span>
-                Needs you
-              </button>
-            </p>
+      <div className="px-4 pb-1 pt-4">
+        <div className="flex items-center gap-1.5">
+          <h1 className="min-w-0 flex-1 text-heading text-primary">Agents</h1>
+          <IconButton label="New section" onClick={() => setDialog({ kind: 'new-section' })} className="h-8 w-8">
+            <FolderPlus className="h-[18px] w-[18px]" aria-hidden="true" />
+          </IconButton>
+          {isAdmin && (
+            <Button variant="primary" size="sm" leftIcon={<Plus className="h-4 w-4" aria-hidden="true" />} onClick={() => setDialog({ kind: 'new-bot' })}>
+              New agent
+            </Button>
           )}
         </div>
-        <IconButton label="New section" onClick={() => setDialog({ kind: 'new-section' })} className="h-8 w-8">
-          <FolderPlus className="h-[18px] w-[18px]" aria-hidden="true" />
-        </IconButton>
-        {isAdmin && (
-          <Button variant="primary" size="sm" leftIcon={<Plus className="h-4 w-4" aria-hidden="true" />} onClick={() => setDialog({ kind: 'new-bot' })}>
-            New bot
-          </Button>
+        <p className="mt-0.5 text-body-sm text-secondary">One ongoing conversation with each agent.</p>
+        {needsYou > 0 && (
+          <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <button
+              type="button"
+              data-testid="bots-needs-you"
+              data-count={needsYou}
+              onClick={() => navigate(NEEDS_YOU_ROUTE)}
+              aria-label={`Needs you: ${needsYou} decision${needsYou === 1 ? '' : 's'} waiting`}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-status-human/30 bg-status-human/10 px-2 py-0.5 text-xs font-medium text-status-human hover:bg-status-human/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-status-human" aria-hidden="true" />
+              <span className="font-mono font-semibold tabular-nums">{needsYou > 99 ? '99+' : needsYou}</span>
+              Needs you
+            </button>
+            {needsOther > 0 && (
+              <span data-testid="bots-needs-you-other" className="text-xs text-fg-2">
+                {needsOther} not tied to an agent
+              </span>
+            )}
+          </p>
         )}
       </div>
 
-      <div role="search" aria-label="Filter bots" className="space-y-2 px-3 pb-2 pt-1">
+      <div role="search" aria-label="Filter agents" className="space-y-2 px-3 pb-2 pt-1">
         <SearchInput
-          aria-label="Filter bots by name or message"
-          placeholder="Filter bots"
+          aria-label="Filter agents by name or message"
+          placeholder="Search agents"
           value={query}
           onChange={e => setQuery(e.target.value)}
           onKeyDown={e => {
@@ -750,7 +804,7 @@ export function BotSidebar({
               setQuery('')
             }
           }}
-          className="bg-surface-2"
+          className="bg-field"
         />
         <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none]" aria-label="Show">
           {chips.map(c => {
@@ -776,14 +830,14 @@ export function BotSidebar({
       </div>
 
       <nav
-        aria-label="Bots"
+        aria-label="Agents"
         className="relative min-h-0 flex-1 overflow-y-auto px-2 pb-3"
         onPointerOver={warm}
         onPointerDown={warm}
         onFocus={warm}
       >
         {view.rail.length > 0 && (
-          <section aria-label="Pinned bots" className="px-1 pb-2 pt-1">
+          <section aria-label="Pinned agents" className="px-1 pb-2 pt-1">
             <ul className="grid grid-cols-4 gap-x-1 gap-y-2">
               {view.rail.map(a => (
                 <PinnedTile
@@ -803,7 +857,7 @@ export function BotSidebar({
           const collapsed = !!g.section?.collapsed && filter === 'all' && !query.trim()
           const unreadIn = pendingTotal(g.agents, state)
           return (
-            <section key={g.key} aria-label={g.title ?? 'Bots'} className={cn(g.title && 'mt-2 first:mt-0')}>
+            <section key={g.key} aria-label={g.title ?? 'Agents'} className={cn(g.title && 'mt-2 first:mt-0')}>
               {g.title && (
                 <div className="group/section flex items-center gap-1 px-1.5 pb-1 pt-2">
                   {g.section ? (
@@ -858,7 +912,8 @@ export function BotSidebar({
                         key={a.slug}
                         agent={a}
                         entry={botState(state, a.slug)}
-                        live={liveStatus?.bots[a.slug]}
+                        live={withDecisionCount(liveStatus?.bots[a.slug], needs.count === null ? null : (needs.byBot[a.slug] ?? 0))}
+                        loops={loopsByOwner ? { counts: rowLoopCounts(loopsByOwner[a.slug], liveStatus?.bots[a.slug], needs.count === null ? null : (needs.byBot[a.slug] ?? 0)) } : undefined}
                         active={a.slug === active}
                         onPick={() => onPick(a.slug)}
                         onMenu={openBotMenu(a)}
@@ -866,7 +921,7 @@ export function BotSidebar({
                     ))}
                   </ul>
                 ) : (
-                  g.section && <p className="px-3 pb-1 text-xs text-fg-3">Empty — move a bot here from its menu.</p>
+                  g.section && <p className="px-3 pb-1 text-xs text-fg-3">Empty — move an agent here from its menu.</p>
                 ))}
             </section>
           )
@@ -875,10 +930,8 @@ export function BotSidebar({
         {view.empty && <p className="px-3 py-6 text-center text-sm text-fg-2">{emptyText}</p>}
       </nav>
 
-      {workspace !== undefined && <RunningWorkSection workspace={workspace} />}
-
       {isAdmin && (data.problems?.length ?? 0) > 0 && (
-        <section aria-label="Bots that need fixing" className="relative max-h-[40%] shrink-0 overflow-y-auto border-t border-line-soft px-3 py-3">
+        <section aria-label="Agents that need fixing" className="relative max-h-[40%] shrink-0 overflow-y-auto border-t border-line-soft px-3 py-3">
           <h3 className="px-1 text-xs font-medium text-fg-2">Needs fixing</h3>
           <ul className="mt-1.5 space-y-1.5">
             {data.problems!.map(p => (
@@ -889,8 +942,8 @@ export function BotSidebar({
                 </div>
                 <p className="mt-1 text-xs text-fg-1">
                   {p.withheld
-                    ? 'This bot is off until its file is fixed. The built-in version was not loaded in its place.'
-                    : 'This bot is off until its file is fixed.'}
+                    ? 'This agent is off until its file is fixed. The built-in version was not loaded in its place.'
+                    : 'This agent is off until its file is fixed.'}
                 </p>
                 {p.errors.length > 0 && (
                   <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-fg-2">
@@ -906,23 +959,6 @@ export function BotSidebar({
         </section>
       )}
 
-      {isAdmin && (
-        <div className="border-t border-line-soft px-4 py-3">
-          <button
-            onClick={() => onDemo(!data.demo)}
-            disabled={demoBusy}
-            className="min-h-[44px] w-full rounded-md px-2 text-left text-sm text-fg-2 transition-colors duration-fast hover:bg-surface-3 hover:text-fg-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-45"
-          >
-            {data.demo ? 'Demo bot is on — turn it off' : 'Turn on the demo bot (sample inbox + calendar)'}
-          </button>
-          <p className="mt-1 px-2 text-xs text-fg-2">
-            Demo mode adds one bot, the demo assistant, which uses a made-up inbox and calendar. Your other bots are not
-            affected: they use your own connected Google account (Settings → Account → Google Workspace), only if its
-            &ldquo;Who can use it&rdquo; list allows them, and they only ever make drafts you send yourself.
-          </p>
-        </div>
-      )}
-
       {menu?.kind === 'bot' && (
         <ContextMenu label={`Actions for ${menu.agent.name}`} items={botMenuItems(menu.agent)} anchor={menu.anchor} onClose={closeMenu} />
       )}
@@ -936,7 +972,7 @@ export function BotSidebar({
           title="New section"
           label="Section name"
           initial=""
-          hint="Group bots the way you work, e.g. Development or Marketing. Only you see your sections."
+          hint="Group agents the way you work, e.g. Development or Marketing. Only you see your sections."
           maxLength={40}
           confirmLabel="Add section"
           onClose={() => setDialog(null)}
@@ -961,9 +997,9 @@ export function BotSidebar({
       {dialog?.kind === 'rename-bot' && (
         <NameDialog
           title={`Rename ${dialog.agent.name}`}
-          label="Bot name"
+          label="Agent name"
           initial={dialog.agent.name}
-          hint={`Renames the bot for everyone on this install. Its ID (${dialog.agent.slug}) and link stay the same.`}
+          hint={`Renames the agent for everyone on this install. Its ID (${dialog.agent.slug}) and link stay the same.`}
           maxLength={60}
           confirmLabel="Rename"
           onClose={() => setDialog(null)}

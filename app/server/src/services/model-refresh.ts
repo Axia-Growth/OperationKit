@@ -29,6 +29,7 @@ import { getDb } from '../db/index.js'
 import { getSecretValue, listSecrets } from './secrets-store.js'
 import type { ModelEngine } from '@operationkit/shared'
 import { catalogEntry } from '../lib/claude-model-catalog.js'
+import { readSetting } from '../lib/settings.js'
 
 export type ProviderStatus = 'ok' | 'error' | 'skipped'
 
@@ -430,22 +431,15 @@ async function runRefresh(trigger: 'manual' | 'scheduled', deps: RefreshDeps): P
 }
 
 export function getLastRefreshReport(): ModelRefreshReport | null {
-  const row = getDb().prepare('SELECT value FROM settings WHERE key = ?').get(LAST_REFRESH_SETTING) as { value: string } | undefined
-  if (!row) return null
-  try { return JSON.parse(row.value) as ModelRefreshReport } catch { return null }
-}
-
-function readSetting(key: string): string | null {
-  try {
-    const row = getDb().prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value ?? null
-  } catch { return null }
+  const raw = readSetting(getDb(), LAST_REFRESH_SETTING)
+  if (raw === null) return null
+  try { return JSON.parse(raw) as ModelRefreshReport } catch { return null }
 }
 
 /** Hours between automatic refreshes; 0 = automatic refresh off. */
 export function autoRefreshIntervalHours(): number {
-  if (readSetting(AUTO_REFRESH_SETTING) === '0') return 0
-  const n = Number(readSetting(REFRESH_INTERVAL_SETTING) ?? '24')
+  if (readSetting(getDb, AUTO_REFRESH_SETTING) === '0') return 0
+  const n = Number(readSetting(getDb, REFRESH_INTERVAL_SETTING) ?? '24')
   return Number.isFinite(n) && n > 0 ? n : 24
 }
 

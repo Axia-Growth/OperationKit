@@ -21,10 +21,8 @@ import { getDb } from '../db/index.js'
 import { isLocalhost } from '../lib/is-localhost.js'
 import { requireInternalSecret } from '../middleware/internal-secret.js'
 import { findStrandedPrReviews, requestAiReview, type RequestReviewDeps } from '../services/ai-review-backfill.js'
-import { repoForObjective } from '../services/objective-prs.js'
-import { parsePrNumberFromUrl } from '../services/pr-url.js'
+import { defaultAiReviewDeps } from '../services/ai-review-service.js'
 import { sessionCapReached, SESSION_CAP_ERROR } from '../lib/session-cap.js'
-import type { Objective } from '@operationkit/shared'
 
 /** Hard cap per call so one request cannot fan out an unbounded number of reviewers. */
 export const MAX_REVIEWS_PER_REQUEST = 10
@@ -35,22 +33,6 @@ function gate(req: Request, res: Response): boolean {
     return false
   }
   return requireInternalSecret(req, res)
-}
-
-/** Production deps, loaded lazily so importing this router never pulls in the spawn stack. */
-export function defaultAiReviewDeps(): RequestReviewDeps {
-  return {
-    spawnReviewer: async (o: Objective) => (await import('../services/session-manager.js')).spawnReviewerSession(o),
-    stopSession: async (sid: string) => { await (await import('../services/session-manager.js')).stopSession(sid) },
-    prState: async (o: Objective) => {
-      const repo = repoForObjective(getDb(), o)
-      const n = o.pr_number ?? parsePrNumberFromUrl(o.pr_url)
-      if (!repo || !n) return null
-      const { realGhExec } = await import('../services/files-touched.js')
-      const out = await realGhExec(['pr', 'view', String(n), '--repo', repo, '--json', 'state', '-q', '.state'])
-      return out.trim() || null
-    },
-  }
 }
 
 export function createAiReviewRouter(deps: () => RequestReviewDeps = defaultAiReviewDeps): Router {

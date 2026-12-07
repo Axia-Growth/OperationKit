@@ -2,7 +2,8 @@
  * Transcript JSONL helpers — extracted from session-manager.ts (behavior frozen).
  */
 import fs from 'fs'
-import { parseAgyResult } from './antigravity-engine.js'
+import { isAgyResultEvent, parseAgyResult } from './antigravity-engine.js'
+import { openTranscriptSync, readTranscriptSync } from './jail-path-guard.js'
 
 /**
  * Session-state detection (getSessionState / jsonlHasResult) only cares about
@@ -18,7 +19,9 @@ import { parseAgyResult } from './antigravity-engine.js'
  * failures, so a clipped leading line is harmless.
  */
 export function readJsonlTail(jsonlPath: string, tailBytes = 1_000_000): string {
-  const fd = fs.openSync(jsonlPath, 'r')
+  // obj 902465: a jailed session's transcript is a link into its own HOME;
+  // the guard refuses a link it re-pointed at some other host file.
+  const fd = openTranscriptSync(jsonlPath, 'r')
   try {
     const size = fs.fstatSync(fd).size
     if (size === 0) return ''
@@ -45,7 +48,7 @@ export function readJsonlTail(jsonlPath: string, tailBytes = 1_000_000): string 
  */
 export function extractClaudeSessionId(jsonlPath: string): string | null {
   try {
-    const content = fs.readFileSync(jsonlPath, 'utf-8')
+    const content = readTranscriptSync(jsonlPath, 'utf-8')
     let found: string | null = null
     for (const line of content.split('\n')) {
       const trimmed = line.trim()
@@ -69,7 +72,7 @@ export function extractClaudeSessionId(jsonlPath: string): string | null {
   }
 }
 
-/** Check JSONL for a result event (Claude writes these in stream-json mode) */
+/** Check JSONL for a result event (Claude writes `type: 'result'`; agy writes `event: 'result'` with status SUCCESS) */
 export function jsonlHasResult(jsonlPath: string): boolean {
   try {
     const content = readJsonlTail(jsonlPath)
@@ -79,7 +82,7 @@ export function jsonlHasResult(jsonlPath: string): boolean {
       if (!trimmed) continue
       try {
         const event = JSON.parse(trimmed)
-        if (event.type === 'result') return true
+        if (event.type === 'result' || isAgyResultEvent(event)) return true
       } catch {}
     }
   } catch {}
