@@ -54,7 +54,7 @@ describe('LivePreview scope (.brand-scope)', () => {
       expect(light).toMatch(new RegExp(`${v}:`))
     }
     expect(light).toMatch(/--accent-text:\s*var\(--brand-accent-text,/)
-    const dark = block(':root[data-theme="dark"] .brand-scope')
+    const dark = block('.theme-scope-dark .brand-scope')
     expect(dark).toMatch(/--accent-text:\s*var\(--brand-accent-text-dark,/)
     for (const v of ['--accent-line', '--accent-tint', '--success', '--danger']) expect(dark).toMatch(new RegExp(`${v}:`))
   })
@@ -64,20 +64,28 @@ describe('LivePreview scope (.brand-scope)', () => {
   })
 })
 
-describe('neutral grounds mirror index.css', () => {
+describe('neutral grounds mirror the Calm tokens in index.css (obj 902309)', () => {
   const index = css('index.css')
-  const light = index.slice(index.indexOf(':root {'), index.indexOf(':root[data-theme="dark"] {'))
-  const dark = index.slice(index.indexOf(':root[data-theme="dark"] {'))
-  const v = (src: string, name: string) => new RegExp(`${name}:\\s*(#[0-9a-f]{6})`, 'i').exec(src)?.[1]?.toLowerCase()
-  const grayLight = (n: string) => v(light, `--gray-${n}`)
+  const light = index.slice(index.indexOf(':root {'), index.indexOf(':root[data-theme="dark"],\n.theme-scope-dark {'))
+  const dark = index.slice(index.indexOf(':root[data-theme="dark"],\n.theme-scope-dark {'))
+  const v = (src: string, name: string) => new RegExp(`${name}:\\s*(#[0-9a-f]{6})\\b`, 'i').exec(src)?.[1]?.toLowerCase()
+  const TOKEN_FOR = {
+    canvas: '--bg-canvas', subtle: '--bg-sidebar', inset: '--bg-inset', field: '--bg-field',
+    hover: '--bg-hover', pressed: '--bg-press', selected: '--bg-selected', ink: '--text-primary',
+  } as const
 
-  it('hover / pressed / selected grounds used for the accent-text check match the CSS', () => {
-    expect(v(light, '--surface-selected')).toBe(NEUTRAL_GROUNDS.light.selected)
-    expect(grayLight('100')).toBe(NEUTRAL_GROUNDS.light.hover)
-    expect(grayLight('150')).toBe(NEUTRAL_GROUNDS.light.pressed)
-    expect(v(dark, '--surface-selected')).toBe(NEUTRAL_GROUNDS.dark.selected)
-    expect(v(dark, '--surface-3')).toBe(NEUTRAL_GROUNDS.dark.hover)
-    expect(v(dark, '--surface-4')).toBe(NEUTRAL_GROUNDS.dark.pressed)
+  it('every ground the accent-text check uses is the value of its Calm token, light and dark', () => {
+    for (const [theme, src] of [['light', light], ['dark', dark]] as const) {
+      for (const [key, hex] of Object.entries(NEUTRAL_GROUNDS[theme])) {
+        expect(v(src, TOKEN_FOR[key as keyof typeof TOKEN_FOR]), `${theme} ${key}`).toBe(hex)
+      }
+    }
+  })
+
+  it('the legacy hover / pressed / selected surfaces alias those tokens', () => {
+    expect(light).toMatch(/--surface-3:\s*var\(--bg-hover\)/)
+    expect(light).toMatch(/--surface-4:\s*var\(--bg-press\)/)
+    expect(light).toMatch(/--surface-selected:\s*var\(--bg-selected\)/)
   })
 })
 

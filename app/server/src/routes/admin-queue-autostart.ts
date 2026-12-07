@@ -31,6 +31,7 @@ import {
   resolveEnabledWorkspaces,
   setQueueAutostartWorkspace,
 } from '../lib/queue-autostart.js'
+import { readSetting } from '../lib/settings.js'
 
 const router = Router()
 
@@ -41,20 +42,15 @@ function timeLimitKey(workspace: string): string {
   return `job_wallclock_ceiling_ms:${workspace}`
 }
 
-function readSettingValue(key: string): string | null {
-  const row = getDb().prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string | null } | undefined
-  return row?.value ?? null
-}
-
 export interface JobTimeLimit {
   minutes: number | null
   source: 'workspace' | 'global' | 'none'
 }
 
 function resolveJobTimeLimit(workspace: string): JobTimeLimit {
-  const wsMs = parseFiniteCeiling(readSettingValue(timeLimitKey(workspace)))
+  const wsMs = parseFiniteCeiling(readSetting(getDb(), timeLimitKey(workspace)))
   if (wsMs !== null) return { minutes: Math.round(wsMs / 60000), source: 'workspace' }
-  const globalMs = parseFiniteCeiling(readSettingValue('job_wallclock_ceiling_ms'))
+  const globalMs = parseFiniteCeiling(readSetting(getDb(), 'job_wallclock_ceiling_ms'))
   if (globalMs !== null) return { minutes: Math.round(globalMs / 60000), source: 'global' }
   return { minutes: null, source: 'none' }
 }

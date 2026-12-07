@@ -16,11 +16,12 @@ async function request<T>(path: string, options?: RequestInit & { timeoutMs?: nu
   const { timeoutMs, ...init } = options ?? {}
   const ctrl = timeoutMs ? new AbortController() : null
   const timer = timeoutMs ? setTimeout(() => ctrl!.abort(), timeoutMs) : null
+  const isFormData = typeof FormData !== 'undefined' && init.body instanceof FormData
   let res: Response
   try {
     res = await fetch(`${BASE}${path}`, {
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json', ...init.headers },
+      headers: isFormData ? init.headers : { 'Content-Type': 'application/json', ...init.headers },
       ...init,
       signal: ctrl?.signal ?? init.signal,
     })
@@ -42,8 +43,14 @@ async function request<T>(path: string, options?: RequestInit & { timeoutMs?: nu
 
 export const api = {
   get: <T>(path: string) => request<T>(path),
-  post: <T>(path: string, body?: unknown, opts?: { timeoutMs?: number }) =>
-    request<T>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined, timeoutMs: opts?.timeoutMs }),
+  post: <T>(path: string, body?: unknown, opts?: { timeoutMs?: number }) => {
+    const isFormData = typeof FormData !== 'undefined' && body instanceof FormData
+    return request<T>(path, {
+      method: 'POST',
+      body: isFormData ? body : body ? JSON.stringify(body) : undefined,
+      timeoutMs: opts?.timeoutMs,
+    })
+  },
   put: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: 'PUT', body: body ? JSON.stringify(body) : undefined }),
   patch: <T>(path: string, body?: unknown) =>

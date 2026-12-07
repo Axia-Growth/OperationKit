@@ -34,7 +34,9 @@ vi.mock('@blocknote/mantine/style.css', () => ({}))
 vi.mock('./docs-page.css', () => ({}))
 vi.mock('./docs/MermaidBlock', () => ({ mermaidBlockSpec: () => ({}) }))
 vi.mock('./KnowledgeImport', () => ({ KnowledgeImportPanel: () => null, useKnowledgeImportEnabled: () => true }))
-vi.mock('./kb-wiki/KnowledgeGraphPane', () => ({ KnowledgeGraphPane: ({ workspace }: { workspace: string }) => <div data-testid="kb-graph">graph of {workspace}</div> }))
+vi.mock('./kb-wiki/KnowledgeGraphPane', () => ({ KnowledgeGraphPane: ({ workspace, viewAs }: { workspace: string; viewAs: string }) => <div data-testid="kb-graph">graph of {workspace} as {viewAs}</div> }))
+vi.mock('./memory/MemoryAccessView', () => ({ MemoryAccessView: ({ workspace }: { workspace: string }) => <div data-testid="kb-access">access of {workspace}</div> }))
+vi.mock('./memory/MemoryNotesList', () => ({ MemoryNotesList: ({ workspace }: { workspace: string }) => <div data-testid="kb-notes">notes of {workspace}</div> }))
 
 const { DocsPage, pageLocation } = await import('./DocsPage')
 
@@ -59,14 +61,18 @@ afterEach(() => {
   container.remove()
 })
 
+const tab = (name: string) => [...container.querySelectorAll('[role="tab"]')].find(t => t.textContent?.trim() === name) as HTMLElement | undefined
+
 describe('DocsPage — one knowledge base', () => {
   it('has no source picker and loads one tree', async () => {
     flushSync(() => { root.render(<DocsPage workspace="all" />) })
     await settle()
+    flushSync(() => { tab('Notes')!.click() })
+    await settle()
     expect(container.querySelector('select')).toBeNull()
     expect(container.textContent).not.toMatch(/Source/)
     expect(container.textContent).not.toMatch(/Second brain|AI workspace|Projects/)
-    expect(container.textContent).toMatch(/Context/)
+    expect(container.textContent).toMatch(/Memory/)
     expect(container.textContent).toMatch(/workspaces/)
     expect(container.textContent).toMatch(/index/)
     // A single request for the whole knowledge base — never a ?root= source switch.
@@ -74,14 +80,36 @@ describe('DocsPage — one knowledge base', () => {
   })
 })
 
-describe('DocsPage — graph view (obj 900674)', () => {
-  it('opens on the workspace graph, with a pressed Graph toggle in the toolbar', async () => {
+describe('Memory views (obj 902314; graph since obj 900674)', () => {
+  it('opens on the graph tab, viewing as the owner', async () => {
     flushSync(() => { root.render(<DocsPage workspace="acme" />) })
     await settle()
-    expect(container.querySelector('[data-testid="kb-graph"]')?.textContent).toBe('graph of acme')
-    const toggle = [...container.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Graph')!
-    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(container.querySelector('h1')?.textContent).toBe('Memory')
+    expect(container.querySelector('[data-testid="kb-graph"]')?.textContent).toBe('graph of acme as owner')
+    expect(tab('Graph')!.getAttribute('aria-selected')).toBe('true')
+    expect([...container.querySelectorAll('[role="tab"]')].map(t => t.textContent?.trim())).toEqual(['Notes', 'Graph', 'Tags & access'])
     expect(container.textContent).not.toMatch(/No page open/)
+  })
+
+  it('Tags & access shows who can see what; Notes shows the notes list beside the page tree', async () => {
+    flushSync(() => { root.render(<DocsPage workspace="acme" />) })
+    await settle()
+    flushSync(() => { tab('Tags & access')!.click() })
+    await settle()
+    expect(container.querySelector('[data-testid="kb-access"]')?.textContent).toBe('access of acme')
+    expect(container.querySelector('[data-testid="kb-graph"]')).toBeNull()
+    flushSync(() => { tab('Notes')!.click() })
+    await settle()
+    expect(container.querySelector('[data-testid="kb-notes"]')?.textContent).toBe('notes of acme')
+    expect(container.querySelector('[aria-label="Pages"]')).toBeTruthy()
+  })
+
+  it('keeps Calls, Set up and Import files in the page header', async () => {
+    flushSync(() => { root.render(<DocsPage workspace="acme" />) })
+    await settle()
+    const links = [...container.querySelectorAll('a')].map(a => a.getAttribute('href'))
+    expect(links).toEqual(expect.arrayContaining(['/knowledge/calls', '/knowledge/setup']))
+    expect([...container.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Import files')).toBe(true)
   })
 })
 

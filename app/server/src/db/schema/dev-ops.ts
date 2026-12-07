@@ -34,6 +34,7 @@
  * runner writes the outcome to a file; the tick settles it into this row.
  */
 import type Database from 'better-sqlite3'
+import { rebuildTableWithOverrides } from '../table-rebuild.js'
 
 export function initDevOpsSchema(db: Database.Database): void {
   db.exec(`
@@ -142,26 +143,11 @@ export function initDevOpsSchema(db: Database.Database): void {
 function widenDeployStatus(db: Database.Database): void {
   const sql = (db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'dev_ops_deploys'").get() as { sql: string } | undefined)?.sql ?? ''
   if (!sql || sql.includes("'unchanged'")) return
-  db.transaction(() => {
-    db.exec(`
-      CREATE TABLE dev_ops_deploys_new (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        bot_slug TEXT NOT NULL,
-        user_id INTEGER,
-        username TEXT,
-        status TEXT NOT NULL DEFAULT 'started' CHECK (status IN ('started', 'deployed', 'unchanged', 'rolled_back', 'rollback_failed', 'failed')),
-        step TEXT,
-        from_sha TEXT,
-        to_sha TEXT,
-        backup_dir TEXT,
-        detail TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        finished_at TEXT
-      );
-      INSERT INTO dev_ops_deploys_new (id, bot_slug, user_id, username, status, step, from_sha, to_sha, backup_dir, detail, created_at, finished_at)
-        SELECT id, bot_slug, user_id, username, status, step, from_sha, to_sha, backup_dir, detail, created_at, finished_at FROM dev_ops_deploys;
-      DROP TABLE dev_ops_deploys;
-      ALTER TABLE dev_ops_deploys_new RENAME TO dev_ops_deploys;
-    `)
-  })()
+  // obj 902488: the shared safe rebuild (foreign keys off, stored constraints,
+  // indexes, triggers and the id counter kept).
+  rebuildTableWithOverrides(db, 'dev_ops_deploys', {
+    overrides: {
+      status: "status TEXT NOT NULL DEFAULT 'started' CHECK (status IN ('started', 'deployed', 'unchanged', 'rolled_back', 'rollback_failed', 'failed'))",
+    },
+  })
 }

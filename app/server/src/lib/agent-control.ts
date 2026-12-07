@@ -6,8 +6,10 @@
  * workspaces, filtered to own cards unless the membership is 'all').
  */
 import type Database from 'better-sqlite3'
-import { reviewStageOf, reviewStageNeedsPerson } from '@operationkit/shared'
+import { reviewStageOf, reviewStageNeedsPerson, reviewHandledByBots } from '@operationkit/shared'
 import { getUserWorkspaces } from '../middleware/workspace.js'
+import { ensurePersonAskSql, personAnswerableSql } from '../services/decisions.js'
+import { cardOwnerResolver } from '../services/bots/card-owner.js'
 
 export interface ControlUser {
   id: number
@@ -291,6 +293,8 @@ export interface AttentionItem {
   ws?: string
   /** obj 719065: kind needs_secret only — what to relay (fulfill_secret_request). Never a value. */
   secret_requests?: { request_id: string; name: string; reason: string; scope: string }[]
+  /** obj 902336: the card's newest open decision (MCP get_decision / answer_decision). */
+  decision_id?: number
 }
 
 export interface AttentionBrief {
@@ -308,12 +312,18 @@ interface AttentionRow {
   workspace: string
   has_blockers: number
   ai_review_verdict: string | null
+  /** obj 902430: a reviewer-unverifiable handoff is the owner bot's, not the person's. */
+  blocked_reason?: string | null
   /** obj 901387: what the shared review-stage rule reads. */
   session_id?: string | null
   has_pr?: number | null
   create_pr?: number | null
   skip_ai_review?: number | null
-  /** The card has an open (unanswered) decision briefing. */
+  /** obj 902432: a bot owns the card (`cardOwnerBot`), so its review stage is the owner bot's. */
+  bot_owned?: boolean
+  owner_bot?: string | null
+  agent_context?: string | null
+  /** The id of the card's newest open (unanswered) decision briefing; null/0 = none. */
   open_decision?: number | null
   /** The open decision's one question (obj 901519), when it has one. */
   open_question?: string | null
@@ -347,7 +357,9 @@ function classify(row: AttentionRow, staleMin: number): { kind: AttentionKind; w
     // is left out unless it carries an open decision.
     const stage = reviewStageOf(row)
     const summary = oneLine(row.last_session_summary, WHY_MAX) ?? oneLine(row.last_note, WHY_MAX)
-    if (!reviewStageNeedsPerson(stage)) {
+    // obj 902432: a review the bots handle (reviewer could not verify, a review
+    // retry, the owner bot's own review) is not a person ask either.
+    if (!reviewStageNeedsPerson(stage) || reviewHandledByBots({ ...row, bot_owned: !!row.bot_owned })) {
       if (!row.open_decision) return null
       return { kind: 'review', why: summary ? `Decision waiting on you: ${summary}` : 'Decision waiting on you' }
     }
@@ -435,16 +447,18 @@ export function buildAttention(
   // the milestone says why it parked ("auto_merge_decision: PR is behind — rebase").
   // An install that predates the decisions table simply has no open decisions.
   const hasDecisions = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'decisions'").get()
+  // obj 902432: only a REAL decision is "waiting on you" (shared classifyPersonAsk via cc_person_ask).
+  if (hasDecisions) ensurePersonAskSql(db)
   const openDecisionSql = hasDecisions
-    ? "EXISTS (SELECT 1 FROM decisions d WHERE d.objective_id = o.id AND d.state = 'open')"
+    ? `(SELECT d.id FROM decisions d WHERE d.objective_id = o.id AND d.state = 'open' AND ${personAnswerableSql('d')} ORDER BY d.id DESC LIMIT 1)`
     : '0'
   const openQuestionSql = hasDecisions
-    ? "(SELECT substr(d.question, 1, 300) FROM decisions d WHERE d.objective_id = o.id AND d.state = 'open' ORDER BY d.id DESC LIMIT 1)"
+    ? `(SELECT substr(d.question, 1, 300) FROM decisions d WHERE d.objective_id = o.id AND d.state = 'open' AND ${personAnswerableSql('d')} ORDER BY d.id DESC LIMIT 1)`
     : 'NULL'
   const rows = db
     .prepare(
-      `SELECT o.id, o.title, o.status, o.workspace, o.has_blockers, o.ai_review_verdict, o.needs_secret,
-              o.session_id, o.create_pr, o.skip_ai_review,
+      `SELECT o.id, o.title, o.status, o.workspace, o.has_blockers, o.ai_review_verdict, o.blocked_reason, o.needs_secret,
+              o.session_id, o.create_pr, o.skip_ai_review, o.owner_bot, o.agent_context,
               (o.pr_number IS NOT NULL OR COALESCE(o.pr_url, '') != '') AS has_pr,
               ${openDecisionSql} AS open_decision,
               ${openQuestionSql} AS open_question,
@@ -462,8 +476,11 @@ export function buildAttention(
     )
     .all(now.toISOString().replace('T', ' ').slice(0, 19), ...vis.params) as AttentionRow[]
 
+  let owner: ((c: AttentionRow) => unknown) | null = null
+  try { owner = rows.length ? cardOwnerResolver(db) : null } catch { owner = null }
   const classified: AttentionItem[] = []
   for (const row of rows) {
+    try { row.bot_owned = !!owner?.(row) } catch { row.bot_owned = false }
     const c = classify(row, staleMin)
     if (!c) continue
     counts[c.kind]++
@@ -476,6 +493,7 @@ export function buildAttention(
     }
     if (!opts.workspace) item.ws = row.workspace
     if (c.kind === 'needs_secret') item.secret_requests = secretRequestsOf(row)
+    if (row.open_decision) item.decision_id = Number(row.open_decision)
     classified.push(item)
   }
   classified.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind))

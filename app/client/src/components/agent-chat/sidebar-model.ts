@@ -117,7 +117,7 @@ export function buildSidebarView(
     }
   }
 
-  // 'all' and 'unread': the person's sections in their order, then "Other bots".
+  // 'all' and 'unread': the person's sections in their order, then "Other agents".
   const narrowing = filter === 'unread' || q !== ''
   const pool = found(filter === 'unread' ? visible.filter(a => botState(state, a.slug).unread) : visible)
   // The rail holds the pinned bots on the plain view; while narrowing, a
@@ -131,7 +131,7 @@ export function buildSidebarView(
     agents: rows.filter(a => sectionOf(a) === s.id).sort(recency),
   }))
   const other = rows.filter(a => sectionOf(a) === null).sort(recency)
-  groups.push({ key: 'other', title: sections.length ? 'Other bots' : null, section: null, agents: other })
+  groups.push({ key: 'other', title: sections.length ? 'Other agents' : null, section: null, agents: other })
   // An empty section stays on the plain view (so a new one is visible and can
   // be filled); while narrowing, only groups with a match are shown.
   const shown = groups.filter(g => (narrowing ? g.agents.length > 0 : g.section !== null || g.agents.length > 0))

@@ -4,6 +4,7 @@ import path from 'path'
 import { slugify } from '../doc-ingest/notes.js'
 import { noteKbChanged } from '../kb-semantic/service.js'
 import { frameAndScan } from '../injection-telemetry.js'
+import { parseModelJsonObject } from '../../lib/model-json.js'
 import { GENERATED_BY, STATE_DIR, isProtectedPath } from './paths.js'
 import { LINT_LAST, type LintReport } from './lint.js'
 import {
@@ -433,12 +434,9 @@ const ROUTE_SYSTEM = [
 ].join('\n')
 
 function jsonFrom(reply: string): Record<string, unknown> {
-  const s = reply.indexOf('{')
-  const e = reply.lastIndexOf('}')
-  if (s < 0 || e <= s) throw new Error('no JSON in reply')
-  const v = JSON.parse(reply.slice(s, e + 1)) as unknown
-  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('reply is not an object')
-  return v as Record<string, unknown>
+  const v = parseModelJsonObject(reply)
+  if (!v) throw new Error('no JSON in reply')
+  return v
 }
 
 /** Evidence as it reaches the model: each item in its own untrusted frame. */

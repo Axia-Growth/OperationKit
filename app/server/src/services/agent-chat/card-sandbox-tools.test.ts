@@ -196,7 +196,7 @@ describe('reading a sandbox: masking, redaction, and the audit trail', () => {
     const out = await runChatTool(ctx(dev), 'sandbox_read_file', { id: ids['dev-card'], path: 'ARTIFACT.md' })
     const content = (out.result as { content: string }).content
     expect(content).not.toContain('AKIAIOSFODNN7EXAMPLE')
-    expect(content).toContain('[REDACTED:AWS_KEY]')
+    expect(content).toContain('[REDACTED:AWS_ACCESS_KEY]')
   })
 
   it('never serves NOTES.md — the worker scratch stays masked', async () => {
@@ -339,10 +339,10 @@ describe('sandbox_run in jail mode: env, timeout and the seat-login refusal', ()
   it('redacts a secret-shaped value out of both the returned stdout and the logged command', async () => {
     const stubRunner: SandboxRunner = async () => ({ code: 0, stdout: 'key=AKIAIOSFODNN7EXAMPLE', stderr: '' })
     const out = await runCardSandboxTool(ctx(dev), 'sandbox_run', { id: ids['dev-card'], command: 'echo AKIAIOSFODNN7EXAMPLE' }, stubRunner)
-    expect((out.result as { stdout: string }).stdout).toContain('[REDACTED:AWS_KEY]')
+    expect((out.result as { stdout: string }).stdout).toContain('[REDACTED:AWS_ACCESS_KEY]')
     expect((out.result as { stdout: string }).stdout).not.toContain('AKIAIOSFODNN7EXAMPLE')
     const rows = listSandboxAudit('dev', 200)
-    expect(rows.some(r => r.ability === 'sandbox_run' && r.detail?.includes('[REDACTED:AWS_KEY]'))).toBe(true)
+    expect(rows.some(r => r.ability === 'sandbox_run' && r.detail?.includes('[REDACTED:AWS_ACCESS_KEY]'))).toBe(true)
   })
 
   it('refuses a command that targets the seat-login mount, WITHOUT ever calling the runner', async () => {
@@ -358,5 +358,45 @@ describe('sandbox_run in jail mode: env, timeout and the seat-login refusal', ()
       () => runCardSandboxTool(ctx(dev), 'sandbox_run', { id: ids['dev-card'], command: 'cat ~/.grok/config.json' }, grokStubRunner),
       /seat-login/,
     )
+    // obj 902436: the Neon seat's Google sign-in copy is readable by the jail user, so it is walled too.
+    const geminiStubRunner: SandboxRunner = async () => { called = true; return { code: 0, stdout: '', stderr: '' } }
+    await refused(
+      () => runCardSandboxTool(ctx(dev), 'sandbox_run', { id: ids['dev-card'], command: 'cat ~/.gemini/antigravity-cli/antigravity-oauth-token' }, geminiStubRunner),
+      /seat-login/,
+    )
+    expect(called).toBe(false)
+  })
+})
+
+// obj 902379 (audit #900936 finding 6): the sandbox gate uses the shared
+// ownership rule (cardOwnerBot), not an exact-string owner_bot match.
+describe('ownership follows the shared cardOwnerBot rule (obj 902379)', () => {
+  // dev with a display name and an alias, as a bot page or built-in can give it.
+  const devNamed: Agent = { ...bot('dev', ['card_sandbox']), name: 'Dev Builder', aliases: ['Builder Classic'] }
+  const otherBot = bot('other-bot', ['card_sandbox'])
+
+  beforeAll(() => {
+    card('owned-by-display-name', { agent: 'general', ownerBot: 'Dev Builder' })
+    card('owned-by-alias', { agent: 'general', ownerBot: 'Builder Classic' })
+    // Worked under dev's slug, but owner_bot names another bot: owner_bot wins.
+    card('split-owner', { agent: 'dev', ownerBot: 'other-bot' })
+  })
+
+  it('a card whose owner_bot holds the bot\'s display name or alias is that bot\'s sandbox', async () => {
+    for (const key of ['owned-by-display-name', 'owned-by-alias']) {
+      const out = await runChatTool(ctx(devNamed), 'sandbox_list_files', { id: ids[key] })
+      expect(out.result).toMatchObject({ id: ids[key] })
+    }
+    const listed = (await runChatTool(ctx(devNamed), 'sandbox_list', { limit: 50 })).result as { cards: { id: number }[] }
+    expect(listed.cards.map(c => c.id)).toEqual(expect.arrayContaining([ids['owned-by-display-name'], ids['owned-by-alias']]))
+  })
+
+  it('a card whose owner_bot and agent_context differ belongs to the owner_bot bot, not the worker slug', async () => {
+    await refused(() => runChatTool(ctx(devNamed), 'sandbox_list_files', { id: ids['split-owner'] }), /not a sandbox .* may reach/)
+    const devList = (await runChatTool(ctx(devNamed), 'sandbox_list', { limit: 50 })).result as { cards: { id: number }[] }
+    expect(devList.cards.map(c => c.id)).not.toContain(ids['split-owner'])
+    // MEMBER, so other-bot's Full access (admin-only) is not what lets it in.
+    const out = await runChatTool(ctx(otherBot, GROWTH, MEMBER), 'sandbox_list_files', { id: ids['split-owner'] })
+    expect(out.result).toMatchObject({ id: ids['split-owner'] })
   })
 })

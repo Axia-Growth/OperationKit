@@ -1,5 +1,3 @@
-import crypto from 'crypto'
-import fs from 'fs'
 import path from 'path'
 import type Database from 'better-sqlite3'
 import { parseNote } from '../doc-ingest/notes.js'
@@ -328,6 +326,7 @@ export function graphSignature(kbRoot: string, opts: VaultScanOptions = {}): str
 
 interface CachedFile { size: number; mtimeMs: number; loaded: LoadedPage | null }
 const parseCache = new Map<string, Map<string, CachedFile>>()
+let cacheGen = 0
 
 function cacheFor(kbRoot: string): Map<string, CachedFile> {
   const key = path.resolve(kbRoot)
@@ -336,8 +335,14 @@ function cacheFor(kbRoot: string): Map<string, CachedFile> {
   return c
 }
 
+/** Monotonic generation incremented on `clearGraphCache()`, so graph-sync invalidates cleanly in tests. */
+export function graphCacheGeneration(): number {
+  return cacheGen
+}
+
 /** Forget every cached parse (tests; or after a bulk change made behind the server's back). */
 export function clearGraphCache(kbRoot?: string): void {
+  cacheGen++
   if (kbRoot) parseCache.delete(path.resolve(kbRoot))
   else parseCache.clear()
 }
@@ -402,10 +407,12 @@ export function writeGraph(db: Database.Database, workspace: string, kbRoot: str
 
 export interface GraphSyncResult { rebuilt: boolean; edges: number; nodes: number; unresolved: number; reread: number }
 
-function counts(db: Database.Database, workspace: string): { edges: number; nodes: number; unresolved: number } {
+export function graphCounts(db: Database.Database, workspace: string): { edges: number; nodes: number; unresolved: number } {
   const count = (t: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${t} WHERE workspace = ?`).get(workspace) as { n: number }).n
   return { edges: count('kb_edges'), nodes: count('kb_nodes'), unresolved: count('kb_unresolved') }
 }
+
+const counts = graphCounts
 
 /**
  * Bring the tables up to date with the files: every markdown file of the

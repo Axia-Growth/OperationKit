@@ -1,9 +1,10 @@
-import { defaultWorkspaceSlug, resolveWriteWorkspace } from '../services/workspaces.js'
+import { defaultWorkspaceSlug } from '../services/workspaces.js'
 import { Router } from 'express'
 import { getDb } from '../db/index.js'
 import { requireAuth, type AuthRequest } from '../middleware/auth.js'
 import { userHasWorkspace } from '../middleware/workspace.js'
-import { broadcast } from '../ws/index.js'
+import { visibilityClauseFor, type VisibilityMembership } from '../lib/agent-control.js'
+import { parseMetadata } from '../services/activity-log.js'
 import type { ActivityEvent } from '@operationkit/shared'
 
 const router = Router()
@@ -21,6 +22,33 @@ function checkFeedWorkspace(req: AuthRequest, workspace: string): string | null 
   return null
 }
 
+/**
+ * F10 (obj 902474): a member whose membership is `objective_visibility = 'own'`
+ * sees only their own cards on the board, so the feed must not show the rest.
+ * Returns a predicate on `activity_log` rows (events with no card stay visible:
+ * they are workspace-level) plus a predicate on `objectives o`. Admins and 'all'
+ * memberships get the whole workspace, same rule as the board list.
+ */
+function feedVisibility(req: AuthRequest, workspace: string): { events: string; cards: string; params: unknown[] } {
+  const user = req.user!
+  if (user.role === 'admin') return { events: '', cards: '', params: [] }
+  // Read objective_visibility here: getUserWorkspaces() does not select it.
+  const memberships = getDb()
+    .prepare('SELECT workspace, objective_visibility FROM user_workspaces WHERE user_id = ? AND workspace = ?')
+    .all(user.id, workspace) as VisibilityMembership[]
+  const vis = visibilityClauseFor({ id: user.id, role: user.role }, memberships, workspace)
+  if (!vis) return { events: ' AND 0', cards: ' AND 0', params: [] }
+  return {
+    events: ` AND (objective_id IS NULL OR objective_id IN (SELECT o.id FROM objectives o WHERE ${vis.sql}))`,
+    cards: ` AND ${vis.sql}`,
+    params: vis.params,
+  }
+}
+
+function withMetadata(rows: Array<Record<string, unknown>>): ActivityEvent[] {
+  return rows.map(row => ({ ...row, metadata: parseMetadata(row.metadata) })) as ActivityEvent[]
+}
+
 // ── GET /api/projects/:project/feed ──
 // Returns unified activity timeline for a project
 
@@ -36,25 +64,23 @@ router.get('/projects/:project/feed', requireAuth, (req: AuthRequest, res) => {
   const before = req.query.before as string | undefined // cursor pagination
 
   const db = getDb()
+  const vis = feedVisibility(req, workspace)
 
   // Get activity_log events for this project
-  let query = `
+  const query = `
     SELECT * FROM activity_log
-    WHERE project = ? AND workspace = ?
+    WHERE project = ? AND workspace = ?${vis.events}
     ${before ? 'AND created_at < ?' : ''}
     ORDER BY created_at DESC
     LIMIT ?
   `
-  const params: unknown[] = [project, workspace]
+  const params: unknown[] = [project, workspace, ...vis.params]
   if (before) params.push(before)
   params.push(limit)
 
   const events = db.prepare(query).all(...params) as Array<Record<string, unknown>>
 
-  const parsed: ActivityEvent[] = events.map(row => ({
-    ...row,
-    metadata: row.metadata ? JSON.parse(row.metadata as string) : null,
-  })) as ActivityEvent[]
+  const parsed = withMetadata(events)
 
   // Also return summary stats
   const stats = db.prepare(`
@@ -64,17 +90,19 @@ router.get('/projects/:project/feed', requireAuth, (req: AuthRequest, res) => {
       SUM(CASE WHEN event_type = 'blocker' THEN 1 ELSE 0 END) as blockers,
       SUM(CASE WHEN event_type = 'error' THEN 1 ELSE 0 END) as errors
     FROM activity_log
-    WHERE project = ? AND workspace = ?
-  `).get(project, workspace) as Record<string, number>
+    WHERE project = ? AND workspace = ?${vis.events}
+  `).get(project, workspace, ...vis.params) as Record<string, number>
 
-  // Get active objectives for this project
+  // Get active objectives for this project (F10: not cancelled or deleted, and
+  // only the cards this person may see on the board).
   const activeObjectives = db.prepare(`
-    SELECT id, title, status, agent_context, session_id,
-           last_session_summary, has_blockers
-    FROM objectives
-    WHERE project = ? AND workspace = ? AND status != 'done'
-    ORDER BY updated_at DESC
-  `).all(project, workspace)
+    SELECT o.id, o.title, o.status, o.agent_context, o.session_id,
+           o.last_session_summary, o.has_blockers
+    FROM objectives o
+    WHERE o.project = ? AND o.workspace = ? AND o.status NOT IN ('done', 'cancelled')
+      AND o.deleted_at IS NULL${vis.cards}
+    ORDER BY o.updated_at DESC
+  `).all(project, workspace, ...vis.params)
 
   res.json({
     events: parsed,
@@ -98,18 +126,14 @@ router.get('/projects/:project/feed/live', requireAuth, (req: AuthRequest, res) 
   const since = (req.query.since as string) || new Date(Date.now() - 5 * 60 * 1000).toISOString()
 
   const db = getDb()
+  const vis = feedVisibility(req, workspace)
   const events = db.prepare(`
     SELECT * FROM activity_log
-    WHERE project = ? AND workspace = ? AND created_at > ?
+    WHERE project = ? AND workspace = ? AND created_at > ?${vis.events}
     ORDER BY created_at ASC
-  `).all(project, workspace, since) as Array<Record<string, unknown>>
+  `).all(project, workspace, since, ...vis.params) as Array<Record<string, unknown>>
 
-  const parsed: ActivityEvent[] = events.map(row => ({
-    ...row,
-    metadata: row.metadata ? JSON.parse(row.metadata as string) : null,
-  })) as ActivityEvent[]
-
-  res.json(parsed)
+  res.json(withMetadata(events))
 })
 
 // ── GET /api/feed/all ──
@@ -125,58 +149,15 @@ router.get('/feed/all', requireAuth, (req: AuthRequest, res) => {
   const limit = Math.min(parseInt(req.query.limit as string) || 50, 200)
 
   const db = getDb()
+  const vis = feedVisibility(req, workspace)
   const events = db.prepare(`
     SELECT * FROM activity_log
-    WHERE workspace = ?
+    WHERE workspace = ?${vis.events}
     ORDER BY created_at DESC
     LIMIT ?
-  `).all(workspace, limit) as Array<Record<string, unknown>>
+  `).all(workspace, ...vis.params, limit) as Array<Record<string, unknown>>
 
-  const parsed: ActivityEvent[] = events.map(row => ({
-    ...row,
-    metadata: row.metadata ? JSON.parse(row.metadata as string) : null,
-  })) as ActivityEvent[]
-
-  res.json(parsed)
+  res.json(withMetadata(events))
 })
-
-// ── Helper: log an activity event ──
-
-export function logActivity(event: {
-  project: string
-  workspace?: string
-  objective_id?: number | null
-  task_id?: number | null
-  session_id?: string | null
-  event_type: string
-  title: string
-  detail?: string | null
-  metadata?: Record<string, unknown> | null
-}): ActivityEvent {
-  const db = getDb()
-  const result = db.prepare(`
-    INSERT INTO activity_log (project, workspace, objective_id, task_id, session_id, event_type, title, detail, metadata)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    event.project,
-    resolveWriteWorkspace(event.workspace),
-    event.objective_id || null,
-    event.task_id || null,
-    event.session_id || null,
-    event.event_type,
-    event.title,
-    event.detail || null,
-    event.metadata ? JSON.stringify(event.metadata) : null,
-  )
-
-  const row = db.prepare('SELECT * FROM activity_log WHERE id = ?').get(result.lastInsertRowid) as Record<string, unknown>
-  const parsed: ActivityEvent = {
-    ...row,
-    metadata: row.metadata ? JSON.parse(row.metadata as string) : null,
-  } as ActivityEvent
-
-  broadcast({ type: 'activity', payload: parsed })
-  return parsed
-}
 
 export default router

@@ -7,7 +7,6 @@
 import type { Database } from 'better-sqlite3'
 import type { GateHoldReason } from './deterministic-floor-gate.js'
 import {
-  DEFAULT_TIMEOUT_MS,
   type FloorConfig,
   type FloorRunResult,
 } from './deterministic-floor-run.js'

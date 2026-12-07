@@ -166,6 +166,44 @@ describe('AlertBell on UI SDK Popover + Tabs', () => {
     expect(visible().querySelectorAll('[data-testid="notification"]')).toHaveLength(2)
   })
 
+  // obj 902493: the strip stayed put only on Unread. On All it collapsed to a sliver,
+  // and on both it showed its own scrollbar.
+  it('the Unread / All strip stays rendered at a fixed height after switching to All, and never scrolls itself', async () => {
+    await render(<AlertBell />)
+    await flush()
+    await click(bell())
+    await flush()
+    const strip = () => byRole(document.body, 'tablist')[0]
+    const assertStrip = () => {
+      const list = strip()
+      expect(panel()!.contains(list)).toBe(true)
+      const tabs = byRole(list, 'tab')
+      expect(tabs.map(t => t.textContent)).toEqual(['Unread', 'All'])
+      for (const t of [list, ...tabs]) {
+        expect(t.hidden).toBe(false)
+        expect(t.closest('[hidden]')).toBeNull()
+      }
+      const cls = list.className.split(/\s+/)
+      // Fixed height, never shrinks in the popover's flex column.
+      expect(cls).toContain('h-9')
+      expect(cls).toContain('shrink-0')
+      // Not its own scroll container: no auto/scroll overflow on the row.
+      expect(cls.filter(c => /^overflow(-[xy])?-(auto|scroll)$/.test(c))).toEqual([])
+      // The list below is the part that scrolls.
+      const visiblePanel = byRole(document.body, 'tabpanel').find(p => !p.hidden)!
+      expect(visiblePanel.className).toContain('overflow-y-auto')
+      return tabs
+    }
+    let tabs = assertStrip()
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true')
+    await click(tabs[1])
+    await flush()
+    tabs = assertStrip()
+    expect(tabs[1].getAttribute('aria-selected')).toBe('true')
+    expect(tabs[0].getAttribute('aria-selected')).toBe('false')
+    expect(byRole(document.body, 'tabpanel').find(p => !p.hidden)!.querySelectorAll('[data-testid="notification"]')).toHaveLength(2)
+  })
+
   it('Mark read keeps focus inside the open panel when its row goes away', async () => {
     await render(<AlertBell />)
     await flush()
@@ -177,5 +215,69 @@ describe('AlertBell on UI SDK Popover + Tabs', () => {
     expect(apiMock.post).toHaveBeenCalledWith('/alerts/1/ack')
     expect(isOpen()).toBe(true)
     expect(panel()!.contains(document.activeElement)).toBe(true)
+  })
+})
+
+/* obj 902477 (audit F13) — one /api/alerts request per reason. Two bells (the
+   sidebar's and the phone bar's) share Layout's one feed, and a filter change
+   reads the list once (it used to call refresh() on top of the effect). */
+describe('AlertBell polls /api/alerts once (obj 902477)', () => {
+  beforeEach(() => { (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true })
+  afterEach(() => { (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false })
+  beforeEach(() => {
+    apiMock.get.mockReset(); apiMock.post.mockReset()
+    apiMock.get.mockImplementation((url: string) => Promise.resolve(
+      url.includes('unacked=true')
+        ? { alerts: [mk(1, 0)], unacked_count: 1 }
+        : { alerts: [mk(1, 0), mk(5, 30, { acked_at: sqlite(new Date()) })], unacked_count: 1 },
+    ))
+  })
+  afterEach(cleanup)
+
+  const alertGets = () => apiMock.get.mock.calls.map(c => c[0] as string).filter(u => u.startsWith('/alerts'))
+
+  it('two bells under one provider fetch once on mount and share the unread count', async () => {
+    const { AlertsFeedProvider } = await import('../hooks/useAlertsFeed')
+    await render(<AlertsFeedProvider><AlertBell /><AlertBell side="right" showLabel /></AlertsFeedProvider>)
+    await flush()
+    expect(alertGets()).toEqual(['/alerts?unacked=true&limit=50'])
+    const bells = [...document.querySelectorAll('button[aria-haspopup="dialog"]')]
+    expect(bells).toHaveLength(2)
+    for (const b of bells) expect(b.getAttribute('aria-label')).toBe('Notifications, 1 unread')
+  })
+
+  it('a filter change is exactly one request, for the new filter', async () => {
+    await render(<AlertBell />)
+    await flush()
+    expect(alertGets()).toEqual(['/alerts?unacked=true&limit=50'])
+    await click(document.querySelector('button[aria-haspopup="dialog"]') as HTMLElement)
+    await flush()
+    const before = alertGets().length
+    const allTab = byRole(byRole(document.body, 'tablist')[0], 'tab')[1]
+    await click(allTab)
+    await flush()
+    expect(alertGets().slice(before)).toEqual(['/alerts?limit=50'])
+  })
+
+  it('a slow answer for the old filter does not overwrite the new one', async () => {
+    let releaseUnread: (v: unknown) => void = () => {}
+    let first = true
+    apiMock.get.mockImplementation((url: string) => {
+      if (url.includes('unacked=true') && !first) return new Promise(r => { releaseUnread = r })
+      first = false
+      return Promise.resolve(url.includes('unacked=true')
+        ? { alerts: [mk(1, 0)], unacked_count: 1 }
+        : { alerts: [mk(1, 0), mk(5, 30, { acked_at: sqlite(new Date()) })], unacked_count: 1 })
+    })
+    await render(<AlertBell />)
+    await flush()
+    await click(document.querySelector('button[aria-haspopup="dialog"]') as HTMLElement) // open: slow unread read
+    await flush()
+    await click(byRole(byRole(document.body, 'tablist')[0], 'tab')[1]) // All: answers at once
+    await flush()
+    releaseUnread({ alerts: [], unacked_count: 0 })
+    await flush()
+    const visible = byRole(document.body, 'tabpanel').find(p => !p.hidden)!
+    expect(visible.querySelectorAll('[data-testid="notification"]')).toHaveLength(2)
   })
 })

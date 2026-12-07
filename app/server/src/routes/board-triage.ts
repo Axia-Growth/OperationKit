@@ -15,7 +15,10 @@
  *
  * Every card is checked on its own: the caller must be allowed to change it
  * (requireOwnership — admin, creator or assignee), and approve/dismiss only act
- * on a card that is in Needs You right now. A card that fails a check is
+ * on a card that is in Needs You right now. Reassign follows the create/edit
+ * rule (a non-admin may only name themselves, else 403 for the whole batch) and
+ * skips a card whose new assignee is neither an admin nor a member of the
+ * card's workspace (obj 902467). A card that fails a check is
  * SKIPPED with a reason; the rest of the batch still runs. Status moves go
  * through the same PATCH handler a click uses (runStatusChange), so every
  * completion gate still applies, and each move writes its objective_audit row
@@ -23,8 +26,7 @@
  */
 import { Router, type Response } from 'express'
 import { getDb } from '../db/index.js'
-import { requireAuth, type AuthRequest } from '../middleware/auth.js'
-import { authenticatedViaCookie } from '../lib/message-provenance.js'
+import { isBrowserPerson, requireAuth, type AuthRequest } from '../middleware/auth.js'
 import {
   TRIAGE_MAX_BATCH,
   cardNeedsHuman,
@@ -42,16 +44,15 @@ import {
 import { listBots, resolveBot } from '../services/bots/bot-registry.js'
 import { logObjectiveAudit } from '../services/objective-audit.js'
 import { broadcast } from '../ws/index.js'
-import { mapObjective, requireOwnership, setAssignees } from './objectives-helpers.js'
-import { runStatusChange } from './objectives-status.js'
+import { checkAssigneesAllowed, mapObjective, requireOwnership, setAssignees } from '../services/objectives-helpers.js'
+import { userHasWorkspace } from '../middleware/workspace.js'
+import { runStatusChange } from '../services/objectives-status-service.js'
 
 const router: Router = Router()
 router.use(requireAuth)
 
-/** A person in the browser: cookie session, no agent key. */
-export function isPersonInBrowser(req: AuthRequest): boolean {
-  return !!req.user && req.authVia === 'session' && !req.agentKey && authenticatedViaCookie(req)
-}
+/** A person in the browser: cookie session, no agent key / card session / card browser. */
+export const isPersonInBrowser = isBrowserPerson
 
 function personOr403(req: AuthRequest, res: Response): boolean {
   if (isPersonInBrowser(req)) return true
@@ -160,6 +161,23 @@ function parseBatch(body: unknown): ParsedBatch | { error: string } {
 }
 
 /**
+ * obj 902467 (audit F3): a card's assignee is who its session runs as, so every
+ * new assignee must be able to work in THAT card's workspace — an install admin,
+ * or a member of the workspace. Returns the first assignee who is not, or null.
+ */
+function assigneeOutsideWorkspace(assignees: number[], workspace: string | null | undefined): number | null {
+  if (assignees.length === 0) return null
+  const ws = (workspace || '').trim()
+  const db = getDb()
+  for (const uid of assignees) {
+    const row = db.prepare('SELECT role FROM users WHERE id = ?').get(uid) as { role: string } | undefined
+    if (row?.role === 'admin') continue
+    if (!ws || !userHasWorkspace(uid, ws)) return uid
+  }
+  return null
+}
+
+/**
  * The per-card checks that decide whether a card is touched at all. The real
  * run and the dry run both call this, so a preview can never promise a card
  * the real action would skip. `null` = the action goes ahead for this card.
@@ -169,6 +187,7 @@ function precheck(
   id: number,
   card: Objective | undefined,
   action: TriageAction,
+  assignees?: number[],
 ): TriageItemOutcome | null {
   if (!card || card.deleted_at) {
     return { objective_id: id, title: null, result: 'failed', from_status: null, to_status: null, error: 'Card not found' }
@@ -182,6 +201,16 @@ function precheck(
     return {
       objective_id: id, title: card.title, result: 'skipped', from_status: card.status, to_status: null,
       error: card.status === 'review' ? 'An agent is still running on this card — it is not in Needs You.' : `Not in Needs You (status ${card.status}).`,
+    }
+  }
+  // reassign: every new person must be able to work in this card's workspace.
+  if (action === 'reassign' && assignees && assignees.length > 0) {
+    const outsider = assigneeOutsideWorkspace(assignees, card.workspace)
+    if (outsider !== null) {
+      return {
+        objective_id: id, title: card.title, result: 'skipped', from_status: card.status, to_status: null,
+        error: `User ${outsider} is not a member of workspace '${card.workspace ?? ''}'.`,
+      }
     }
   }
   return null
@@ -202,7 +231,7 @@ function previewBatch(
   const db = getDb()
   const items: TriagePreviewItem[] = parsed.ids.map(id => {
     const card = db.prepare('SELECT * FROM objectives WHERE id = ?').get(id) as Objective | undefined
-    const stop = precheck(req, id, card, parsed.action)
+    const stop = precheck(req, id, card, parsed.action, parsed.assignees)
     if (stop) {
       return {
         objective_id: id, title: stop.title, result: stop.result === 'failed' ? 'failed' : 'skipped',
@@ -245,6 +274,11 @@ router.post('/batches', async (req: AuthRequest, res) => {
   // Validate reassign targets ONCE, before any card moves.
   let botId: string | null | undefined
   if (parsed.action === 'reassign') {
+    // obj 902467 (audit F3): the same rule as create / edit — a non-admin may
+    // only assign cards to themselves. Naming someone else (an admin above all)
+    // would run the card's session as that person: impersonation, not routing.
+    const assigneeError = checkAssigneesAllowed(user, parsed.assignees ?? null)
+    if (assigneeError) { res.status(403).json({ error: assigneeError, code: 'assignee_not_allowed' }); return }
     if (parsed.ownerBot !== undefined && parsed.ownerBot !== null) {
       const bot = resolveBot(parsed.ownerBot, db)
       if (!bot.ok) { res.status(400).json({ error: bot.error, known_bots: bot.known }); return }
@@ -287,7 +321,7 @@ router.post('/batches', async (req: AuthRequest, res) => {
       items.push(o)
       insertItem.run(batchId, id, card?.title ?? null, card?.workspace ?? null, o.result, o.from_status, o.to_status, o.error ?? null)
     }
-    const stop = precheck(req, id, card, parsed.action)
+    const stop = precheck(req, id, card, parsed.action, parsed.assignees)
     if (stop) { record(stop); continue }
     if (!card) continue // unreachable: precheck fails a missing card
 

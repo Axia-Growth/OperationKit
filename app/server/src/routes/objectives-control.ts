@@ -4,7 +4,8 @@
  */
 import { Router } from 'express'
 import { getDb } from '../db/index.js'
-import { type AuthRequest } from '../middleware/auth.js'
+import { isBrowserPerson, type AuthRequest } from '../middleware/auth.js'
+import { parseModelJsonObject } from '../lib/model-json.js'
 import {
   type Objective,
   type GoalDraftRequest,
@@ -28,10 +29,17 @@ import {
   buildUsernameMap,
   mapObjective,
   requireOwnership,
-} from './objectives-helpers.js'
+} from '../services/objectives-helpers.js'
 import { resolveFollowUpSessionId } from '../services/objective-sessions.js'
 import { dropPendingFollowUps } from '../services/followup-queue.js'
 import { noteStartReason } from '../services/session-start-reasons.js'
+
+/** A browser person (cookie session, no agent key) or an agent key with board:decide. */
+export function mayResolveStrategyDecision(req: AuthRequest): boolean {
+  if (!req.user) return false
+  if (req.agentKey) return req.agentKey.scopes.includes('board:decide')
+  return isBrowserPerson(req)
+}
 
 export function registerObjectiveGoalDraftRoutes(router: Router): void {
 // POST /api/objectives/goal/draft
@@ -116,13 +124,8 @@ Respond with ONLY a JSON object, no prose, no markdown fences. Use EXACTLY one o
   }
 
   // Extract the first JSON object (tolerate stray prose / code fences).
-  let parsed: GoalDraftResponse | null = null
-  try {
-    const start = raw.indexOf('{')
-    const end = raw.lastIndexOf('}')
-    const json = start >= 0 && end > start ? raw.slice(start, end + 1) : raw
-    parsed = JSON.parse(json) as GoalDraftResponse
-  } catch {
+  const parsed = parseModelJsonObject(raw) as GoalDraftResponse | null
+  if (!parsed) {
     return res.status(502).json({ error: 'goal drafter returned unparseable output' })
   }
 
@@ -154,7 +157,7 @@ export function registerObjectiveControlRoutes(router: Router): void {
 // GET /api/objectives/:id/governance — Strategy governance surface (obj 2385).
 // Returns the strategy's spawned children (projects), its decision history +
 // the current pending Decision Request, and its context/budget usage vs the
-// kill-switch ceilings. Read-only; drives the StrategyGovernance UI panel.
+// kill-switch ceilings. Read-only.
 router.get('/:id/governance', (req: AuthRequest, res) => {
   const db = getDb()
   const objective = db.prepare('SELECT * FROM objectives WHERE id = ?').get(req.params.id) as Objective | undefined
@@ -205,7 +208,20 @@ router.get('/:id/governance', (req: AuthRequest, res) => {
 // `[decision …]` follow-up via the existing sendFollowUp path (which flips the
 // objective back to `working`). This is the human end of the gate: the strategy
 // cannot spawn its next step until this fires.
+//
+// obj 902467 (audit F3): resolving one is the owner's call, so it needs a person
+// signed in to the app in the browser, or an agent key that holds board:decide
+// (agentKeyGuard maps the route to that scope too). A board:write-only key, a
+// legacy API key, a Bearer JWT and a card session token are all refused.
 router.post('/:id/decisions/:reviewId/resolve', async (req: AuthRequest, res) => {
+  if (!mayResolveStrategyDecision(req)) {
+    res.status(403).json({
+      error: 'Resolving a strategy decision needs a person signed in to the app in the browser, or an agent key with board:decide.',
+      code: 'decide_scope_required',
+      missing_scope: req.agentKey ? 'board:decide' : null,
+    })
+    return
+  }
   const { choice, optionId, note } = req.body as { choice?: string; optionId?: string; note?: string }
   if (choice !== 'approve' && choice !== 'deny') {
     res.status(400).json({ error: "choice must be 'approve' or 'deny'" })
@@ -306,6 +322,13 @@ router.post('/:id/stop', async (req: AuthRequest, res) => {
   }
   if (objective.status === 'done') {
     res.status(400).json({ error: 'Objective is already done' })
+    return
+  }
+  // F10 (obj 902474): a cancelled card is terminal too. Stop used to flip it back
+  // to `review` (and drop its queue, kill nothing), resurrecting a card a person
+  // had cancelled. Reopen is the explicit path back.
+  if (objective.status === 'cancelled') {
+    res.status(409).json({ error: 'Objective is cancelled — reopen it first', code: 'objective_cancelled' })
     return
   }
 

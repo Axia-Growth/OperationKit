@@ -36,7 +36,7 @@ fs.writeFileSync(
 
 // The board's Start, stubbed: the real one spawns a worker session.
 const starts: number[] = []
-vi.mock('./objectives-status.js', () => ({
+vi.mock('../services/objectives-status-service.js', () => ({
   runStatusChange: vi.fn(async (_req: unknown, id: number) => {
     starts.push(id)
     const { getDb } = await import('../db/index.js')
@@ -91,7 +91,10 @@ const GOOD = {
     { criterion: 'The contact page shows name, email and message fields', type: 'visual', method: 'browser' },
     { criterion: 'A submission sends one email to the sales inbox' },
   ],
-  standing_rules: [{ text: 'Before-and-after screenshots in the pull request description', applies_to: 'pr' }],
+  standing_rules: [{
+    text: 'Before-and-after screenshots in the pull request description', applies_to: 'pr',
+    why: 'Reviewers cannot run the site, so they judge UI changes from screenshots.', revisit: 'when the reviewer can open a preview link',
+  }],
 }
 
 const cards = () => getDb().prepare('SELECT id, title, status, parent_id, acceptance_criteria, approved_plan, plan_approved_at, completion_goal, description FROM objectives ORDER BY id').all() as Loose[]
@@ -227,11 +230,17 @@ describe('approve files the approved breakdown through the existing paths', () =
     expect([c1.status, c2.status]).toEqual(['queue', 'queue']) // the fan-out tick starts them
 
     // The standing rule was saved for the workspace and frozen into every card.
-    const rules = getDb().prepare('SELECT id, text, applies_to, created_by FROM outcome_rules').all() as Loose[]
-    expect(rules).toEqual([expect.objectContaining({ text: GOOD.standing_rules[0].text, applies_to: 'pr', created_by: ALICE })])
+    const rules = getDb().prepare('SELECT id, text, applies_to, created_by, why, revisit, last_confirmed FROM outcome_rules').all() as Loose[]
+    expect(rules).toEqual([expect.objectContaining({
+      text: GOOD.standing_rules[0].text, applies_to: 'pr', created_by: ALICE,
+      why: GOOD.standing_rules[0].why, revisit: GOOD.standing_rules[0].revisit,
+    })])
+    // Saved by the person's own approve click = confirmed now (obj 902361).
+    expect(rules[0].last_confirmed).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
     const pc = JSON.parse(parent.acceptance_criteria)
     expect(pc.map((c: Loose) => c.criterion)).toContain('Spam submissions are rejected')
     expect(pc.find((c: Loose) => c.id === `rule-${rules[0].id}`).criterion).toMatch(/every pull request: Before-and-after screenshots/)
+    expect(pc.find((c: Loose) => c.id === `rule-${rules[0].id}`).criterion).toContain(`(Why: ${GOOD.standing_rules[0].why})`)
     for (const child of [c1, c2]) {
       const cc = JSON.parse(child.acceptance_criteria)
       expect(cc.map((c: Loose) => c.id)).toContain(`rule-${rules[0].id}`)
@@ -292,7 +301,7 @@ describe('approve files the approved breakdown through the existing paths', () =
 
 describe('standing rules are a workspace preference, not a skill file', () => {
   it('a saved rule is frozen into later cards unless the person skips it for this proposal', async () => {
-    const saved = await call('POST', '/outcome-rules', { as: ALICE, body: { workspace: WS, text: 'Before-and-after screenshots on every PR' } })
+    const saved = await call('POST', '/outcome-rules', { as: ALICE, body: { workspace: WS, text: 'Before-and-after screenshots on every PR', why: 'Reviewers judge UI from screenshots.' } })
     expect(saved.status).toBe(201)
     const ruleId = saved.json.rule.id
     const { outcome_proposal_id: a } = await propose({ ...GOOD, standing_rules: [] })
@@ -314,7 +323,7 @@ describe('standing rules are a workspace preference, not a skill file', () => {
     const p = (await call('GET', `/outcome-proposals/${id}`, { as: ALICE })).json.proposal
     expect(p.card.criteria[0].id).not.toMatch(/^rule-/)
 
-    const saved = await call('POST', '/outcome-rules', { as: ALICE, body: { workspace: WS, text: 'Screenshots on every PR', applies_to: 'pr' } })
+    const saved = await call('POST', '/outcome-rules', { as: ALICE, body: { workspace: WS, text: 'Screenshots on every PR', applies_to: 'pr', why: 'Reviewers judge UI from screenshots.' } })
     const ruleId = saved.json.rule.id
     expect((await call('POST', '/outcome-rules', { as: ALICE, bearer: true, body: { workspace: WS, text: 'x' } })).status).toBe(403)
     expect((await call('DELETE', `/outcome-rules/${ruleId}`, { as: BOB })).status).toBe(403)
@@ -322,5 +331,36 @@ describe('standing rules are a workspace preference, not a skill file', () => {
     const removed = await call('DELETE', `/outcome-rules/${ruleId}`, { as: ADMIN })
     expect(removed.status).toBe(200)
     expect(removed.json.rules).toHaveLength(0)
+  })
+})
+
+describe('a standing rule carries its why, revisit and last-confirmed date (obj 902361)', () => {
+  it('the app refuses a NEW rule with no why (400 why_required) and saves one with why + revisit + last_confirmed', async () => {
+    const bare = await call('POST', '/outcome-rules', { as: ALICE, body: { workspace: WS, text: 'Changelog line on every PR' } })
+    expect(bare.status).toBe(400)
+    expect(bare.json.code).toBe('why_required')
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM outcome_rules').get()).toEqual({ n: 0 })
+
+    const saved = await call('POST', '/outcome-rules', {
+      as: ALICE,
+      body: { workspace: WS, text: 'Changelog line on every PR', why: 'Clients read the changelog to see what shipped.', revisit: '2027-03-01' },
+    })
+    expect(saved.status).toBe(201)
+    expect(saved.json.rule).toMatchObject({ why: 'Clients read the changelog to see what shipped.', revisit: '2027-03-01' })
+    expect(saved.json.rule.last_confirmed).toMatch(/^\d{4}-\d{2}-\d{2} /)
+    const listed = (await call('GET', `/outcome-rules?workspace=${WS}`, { as: ALICE })).json.rules
+    expect(listed).toEqual([expect.objectContaining({ why: 'Clients read the changelog to see what shipped.', revisit: '2027-03-01' })])
+
+    // The same words again return the rule already saved, even with no why (nothing new is stored).
+    const again = await call('POST', '/outcome-rules', { as: ALICE, body: { workspace: WS, text: 'Changelog line on every PR' } })
+    expect(again.status).toBe(200)
+    expect(again.json.existing).toBe(true)
+  })
+
+  it('propose_outcome refuses a standing rule to save with no why; an unticked one needs none', async () => {
+    await expect(propose({ ...GOOD, standing_rules: [{ text: 'Screenshots on every PR' }] })).rejects.toThrow(/needs a why/)
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM outcome_proposals').get()).toEqual({ n: 0 })
+    const { outcome_proposal_id: id } = await propose({ ...GOOD, standing_rules: [{ text: 'Screenshots on every PR', save: false }] })
+    expect(id).toBeGreaterThan(0)
   })
 })

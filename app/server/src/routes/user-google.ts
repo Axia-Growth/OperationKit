@@ -32,6 +32,7 @@ import {
   exchangeCode,
   fetchUserInfo,
 } from '../services/user-google-connections.js'
+import { asyncHandler } from '../lib/async-handler.js'
 
 const router = Router()
 
@@ -54,7 +55,7 @@ function settingsUrl(status: string, detail?: string): string {
 }
 
 // ── Callback (public: Google redirect target, CSRF-bound by signed state) ───
-router.get('/callback', async (req: Request, res: Response) => {
+router.get('/callback', asyncHandler(async (req: Request, res: Response) => {
   const code = typeof req.query.code === 'string' ? req.query.code : ''
   const state = typeof req.query.state === 'string' ? req.query.state : ''
   const oauthError = typeof req.query.error === 'string' ? req.query.error : ''
@@ -82,7 +83,7 @@ router.get('/callback', async (req: Request, res: Response) => {
     clientId: client.clientId,
   })
   return res.redirect(settingsUrl('connected'))
-})
+}))
 
 router.use(requireAuth)
 
@@ -107,10 +108,10 @@ router.post('/connect', (req: AuthRequest, res: Response) => {
 })
 
 // DELETE — revoke at Google and drop the stored credential.
-router.delete('/', async (req: AuthRequest, res: Response) => {
+router.delete('/', asyncHandler(async (req: AuthRequest, res: Response) => {
   const userId = callerId(req, res)
   if (userId == null) return
   res.json(await disconnect(userId))
-})
+}))
 
 export default router

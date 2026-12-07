@@ -28,6 +28,8 @@
 import crypto from 'crypto'
 import type { Request, Response, NextFunction } from 'express'
 import { getDb } from '../db/index.js'
+import { safeEqual } from '../lib/crypto-util.js'
+import { parseBearerToken } from './objectives-token.js'
 import { sendDevError } from '../lib/dev-api-envelope.js'
 
 /** Parsed `workspace_integrations.config` for kind='development' (schema §2.6). */
@@ -74,15 +76,6 @@ export function hashIngestToken(token: string): string {
   return crypto.createHash('sha256').update(token, 'utf8').digest('hex')
 }
 
-/** Constant-time compare; false (not throw) on length mismatch. Mirrors
- *  safeEqual() in middleware/objectives-token.ts:51. */
-function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a, 'utf8')
-  const bb = Buffer.from(b, 'utf8')
-  if (ab.length !== bb.length) return false
-  return crypto.timingSafeEqual(ab, bb)
-}
-
 export interface DevelopmentIntegration {
   id: number
   workspace: string
@@ -115,10 +108,10 @@ export function getDevelopmentIntegration(workspace: string): DevelopmentIntegra
 /** Read the credential from Authorization: Bearer, else X-CC-Ingest-Token.
  *  Query-string tokens are deliberately NOT accepted — they land in access
  *  logs and Referer headers (api.md §3.3 step 1). */
-function extractToken(req: Request): string | null {
+export function extractToken(req: Request): string | null {
   const header = req.header('authorization') || ''
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim())
-  if (match) return match[1].trim()
+  const token = parseBearerToken(header.trim())
+  if (token !== null) return token.trim()
   const alt = req.header('x-cc-ingest-token')?.trim()
   return alt || null
 }
@@ -219,22 +212,36 @@ export function requireDevIngestToken(req: Request, res: Response, next: NextFun
  *    platform's CORS decision to another.
  *
  * The origin list is resolved from the token when one is presented; a public
- * feed request (no token) falls back to the `:workspace` path param.
+ * feed request (no token) falls back to the `:workspace` path param. That
+ * param only exists once Express has matched a route pattern, so this must be
+ * mounted INSIDE `publicDevRouter` on the feed path (F10, obj 902474): mounted
+ * at `/api/public` it always saw `req.params.workspace === undefined` and a
+ * public feed never got `Access-Control-Allow-Origin: *`. It runs at most once
+ * per request (`res.locals.devIngestCorsDone`), so the router can mount it on
+ * the feed path first and then for everything else.
  */
 export function devIngestCors(req: Request, res: Response, next: NextFunction): void {
+  if (res.locals.devIngestCorsDone === true) {
+    next()
+    return
+  }
+  res.locals.devIngestCorsDone = true
   res.setHeader('Vary', 'Origin')
   const origin = req.header('origin')
 
   if (origin) {
+    const tokenIntegration = resolveIngestToken(extractToken(req))
+    const workspaceParam = typeof req.params.workspace === 'string' ? req.params.workspace : null
     const integration =
-      resolveIngestToken(extractToken(req)) ??
-      (typeof req.params.workspace === 'string'
-        ? getDevelopmentIntegration(req.params.workspace)
-        : null)
+      tokenIntegration ?? (workspaceParam ? getDevelopmentIntegration(workspaceParam) : null)
     const allowed = Array.isArray(integration?.config.allowed_origins)
       ? integration.config.allowed_origins
       : []
-    if (integration?.config.feed_public === true && req.method === 'GET') {
+    // A public feed is readable from any origin: the GET, and its preflight
+    // (only reachable on the feed path, where `:workspace` is bound).
+    const publicFeedRequest =
+      req.method === 'GET' || (req.method === 'OPTIONS' && !tokenIntegration && workspaceParam !== null)
+    if (integration?.config.feed_public === true && publicFeedRequest) {
       res.setHeader('Access-Control-Allow-Origin', '*')
     } else if (allowed.includes(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin)

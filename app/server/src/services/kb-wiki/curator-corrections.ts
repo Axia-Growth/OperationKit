@@ -6,6 +6,7 @@ import type { Database } from 'better-sqlite3'
 import { classifyFollowup, isCorrective } from '../daily-retro.detect.js'
 import { redactForStorage } from '../secret-redaction.js'
 import type { HumanCorrection } from './curator.js'
+import { createTranscriptReadStream } from '../jail-path-guard.js'
 
 /**
  * Human-correction signal for the knowledge curator (obj 901768).
@@ -64,7 +65,7 @@ export function correctionId(sessionId: string, line: number): string {
 export async function correctionsInTranscript(file: string, sessionId: string, objectiveId: number | null, since: Date): Promise<HumanCorrection[]> {
   const out: HumanCorrection[] = []
   let stream: fs.ReadStream
-  try { stream = fs.createReadStream(file, { encoding: 'utf8' }) } catch { return out }
+  try { stream = createTranscriptReadStream(file, 'utf8') } catch { return out }
   const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
   let i = 0
   try {

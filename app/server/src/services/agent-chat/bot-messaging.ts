@@ -27,10 +27,10 @@
 // does not exist ("not found"), so the tool is not an existence oracle for
 // another workspace's threads.
 import { getDb } from '../../db/index.js'
-import { getUserWorkspaces } from '../../middleware/workspace.js'
-import { logActivity } from '../../routes/feed.js'
+import { sqlTime } from '../../lib/sqlite-util.js'
+import { logActivity } from '../activity-log.js'
 import { rateLimit } from '../file-access.js'
-import { botMayUseWorkspace, botWorkspaceAllowlist } from './bot-workspaces.js'
+import { botMayUseWorkspace, botWorkspacesFor } from './bot-workspaces.js'
 
 // ── settings (read at the point of use, no restart) ──
 
@@ -92,8 +92,8 @@ export interface BotConversation {
   updated_at: string
 }
 
-export type BotMessageKind = 'message' | 'reply' | 'tool' | 'error' | 'notice'
-export type BotMessageStatus = 'pending' | 'delivering' | 'delivered' | 'failed' | 'none'
+import type { BotMessageKind, BotMessageStatus } from '@operationkit/shared'
+export type { BotMessageKind, BotMessageStatus } from '@operationkit/shared'
 
 export interface BotMessage {
   id: number
@@ -184,38 +184,8 @@ export function mapBotMessage(r: Record<string, unknown>): BotMessage {
   }
 }
 
-/** SQLite's datetime('now') format, from a JS clock (so tests can move time). */
-export function sqlTime(d: Date): string {
-  return d.toISOString().replace('T', ' ').slice(0, 19)
-}
-
 // ── who may use which workspace ──
-
-function userRole(userId: number): string | null {
-  const row = getDb().prepare('SELECT role FROM users WHERE id = ?').get(userId) as { role?: string } | undefined
-  return row?.role ?? null
-}
-
-/** The person's own workspaces (an admin: every workspace on the install). [] = no such user. */
-export function personWorkspaces(userId: number): string[] {
-  const role = userRole(userId)
-  if (role === null) return []
-  if (role === 'admin') {
-    return (getDb().prepare('SELECT slug FROM workspaces ORDER BY slug').all() as { slug: string }[]).map(r => r.slug)
-  }
-  return getUserWorkspaces(userId).map(w => w.workspace)
-}
-
-/**
- * Where this bot may send and read bot messages while acting for this person:
- * (the person's workspaces) ∩ (the bot's list). An unrestricted bot (predates
- * access lists) is bounded by the person alone — the same rule as the board tools.
- */
-export function botMessageWorkspaces(userId: number, slug: string): string[] {
-  const mine = personWorkspaces(userId)
-  const allow = botWorkspaceAllowlist(slug)
-  return allow === null ? mine : mine.filter(w => allow.includes(w))
-}
+// (person ∩ bot) is botWorkspacesFor in bot-workspaces.ts (obj 902483).
 
 // ── audit ──
 
@@ -426,6 +396,13 @@ export interface SendInput {
   origin: { userId: number; agentSlug: string; threadId: number | null } | null
   /** Set when the SENDER is itself answering a bot message (bot-wake.ts). */
   wake?: { conversationId: number; depth: number } | null
+  /**
+   * obj 902221 (docs/design/LOOPS.md §8.2): the loop this message is about, already
+   * checked by the caller (the sender owns or helps on it). `members` = the owner
+   * and the active helpers: the recipient must be one of them, and the conversation
+   * must be in the loop's workspace. Stored on the message as `meta.loop_id`.
+   */
+  loop?: { id: number; workspace: string; members: string[] } | null
 }
 
 export interface SendResult {
@@ -445,8 +422,12 @@ function refuse(input: Pick<SendInput, 'from' | 'userId'>, workspace: string | n
   throw new BotMessageRefused(reason, status, code)
 }
 
-/** Resolve "to" by slug first, then by display name (case/space-insensitive). */
-export function resolveBot(bots: BotRef[], raw: unknown): BotRef | null {
+/**
+ * Resolve a bot message's "to" among the install's chat bots: slug first, then display
+ * name (case/space-insensitive). Not bot-registry's resolveBot (owner names and aliases),
+ * hence the distinct name (obj 902483).
+ */
+export function resolveBotRecipient(bots: BotRef[], raw: unknown): BotRef | null {
   if (typeof raw !== 'string') return null
   const want = raw.trim().replace(/^@/, '')
   if (!want) return null
@@ -468,7 +449,7 @@ export function sendBotMessage(input: SendInput): SendResult {
   if (!text) refuse(input, null, 'text is required: what do you want to tell the other bot?')
   if (text.length > MAX_BOT_MESSAGE_CHARS) refuse(input, null, `The message is too long (${MAX_BOT_MESSAGE_CHARS.toLocaleString('en-US')} characters max).`)
 
-  const scope = botMessageWorkspaces(input.userId, input.from.slug)
+  const scope = botWorkspacesFor(input.userId, input.from.slug)
   const depth = input.wake ? input.wake.depth + 1 : 0
   if (depth > maxBotMessageDepth()) {
     refuse(input, null, `This chain of bot messages is already ${input.wake?.depth ?? 0} hops deep, the most this install allows. Answer with what you have instead.`, 409, 'depth')
@@ -492,13 +473,13 @@ export function sendBotMessage(input: SendInput): SendResult {
     recipient = input.bots.find(b => b.slug === otherSlug) ?? null
     if (!recipient) refuse(input, conversation.workspace, `The other bot on conversation #${conversation.id} (${otherSlug}) is no longer on this install.`, 404, 'no_recipient')
     if (input.to !== undefined && input.to !== null && input.to !== '') {
-      const named = resolveBot(input.bots, input.to)
+      const named = resolveBotRecipient(input.bots, input.to)
       if (!named || named.slug !== recipient.slug) {
         refuse(input, conversation.workspace, `Conversation #${conversation.id} is with ${recipient.name} (${recipient.slug}). Leave "to" out, or start a new conversation for another bot.`)
       }
     }
   } else {
-    recipient = resolveBot(input.bots, input.to)
+    recipient = resolveBotRecipient(input.bots, input.to)
     if (!recipient) {
       const names = input.bots.filter(b => b.slug !== input.from.slug).map(b => `${b.name} (${b.slug})`)
       refuse(input, null, `No bot "${String(input.to ?? '')}" on this install.${names.length ? ` Bots: ${names.slice(0, 20).join(', ')}.` : ''}`, 404, 'no_recipient')
@@ -531,6 +512,14 @@ export function sendBotMessage(input: SendInput): SendResult {
   if (!botMayUseWorkspace(recipient.slug, conversation.workspace)) {
     refuse(input, conversation.workspace, `${recipient.name} is no longer granted the ${conversation.workspace} workspace.`, 403, 'recipient_workspace')
   }
+  if (input.loop) {
+    if (conversation.workspace !== input.loop.workspace) {
+      refuse(input, conversation.workspace, `Loop L-${input.loop.id} is in ${input.loop.workspace}; a message about it goes in a conversation there, not in ${conversation.workspace}.`, 409, 'loop_workspace')
+    }
+    if (!input.loop.members.includes(recipient.slug)) {
+      refuse(input, conversation.workspace, `${recipient.name} is not on loop L-${input.loop.id}. Add it with add_loop_helper first (only the owner can).`, 409, 'loop_member')
+    }
+  }
   if (conversation.message_count >= maxMessagesPerConversation()) {
     refuse(input, conversation.workspace, `Conversation #${conversation.id} is full (${maxMessagesPerConversation()} messages). Start a new one.`, 409, 'full')
   }
@@ -549,6 +538,7 @@ export function sendBotMessage(input: SendInput): SendResult {
     status: 'pending',
     origin: input.origin,
     nextAttemptAt: sqlTime(new Date()),
+    ...(input.loop ? { meta: { loop_id: input.loop.id } } : {}),
   })
   auditBotMessage('bot_message_sent', `${input.from.name} messaged ${recipient.name} (bot conversation #${conversation.id})`, {
     workspace: conversation.workspace,
@@ -558,6 +548,7 @@ export function sendBotMessage(input: SendInput): SendResult {
     to: recipient.slug,
     user_id: input.userId,
     depth,
+    ...(input.loop ? { loop_id: input.loop.id } : {}),
   })
   try { kick?.() } catch { /* the timer delivers it anyway */ }
   return { conversation: getConversationRow(conversation.id) as BotConversation, message, recipient, created }

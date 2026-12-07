@@ -27,7 +27,8 @@ import type {
 import { getDb } from '../db/index.js'
 import { requireAuth, type AuthRequest } from '../middleware/auth.js'
 import { userHasWorkspace } from '../middleware/workspace.js'
-import { SESSION_SECRET_ACCESS_FLAG, readSettingFlag, sessionTokenFromHeaders, verifySessionToken } from '../lib/session-trust.js'
+import { SESSION_SECRET_ACCESS_FLAG, sessionTokenFromHeaders, verifySessionToken } from '../lib/session-trust.js'
+import { readFlag } from '../lib/settings.js'
 import { listConnectors } from '../connectors/registry.js'
 import { listServerRows, workspaceExists } from '../services/workspace-mcp-servers.js'
 import { getSecretValue, isServerOnlySecretKey } from '../services/secrets-store.js'
@@ -37,9 +38,10 @@ import {
   type BriefCatalogEntry, type BuilderCardRow,
 } from '../services/integration-builder.js'
 import { connectMcpServer, detectResponse } from './mcp-servers.js'
-import { parseSlug, runOkit } from './internal-operationkit.js'
+import { parseSlug } from './internal-operationkit.js'
+import { runOkit } from '../services/okit-cli.js'
 import { startCreatedObjective } from './objectives-create-start.js'
-import { logActivity } from './feed.js'
+import { logActivity } from '../services/activity-log.js'
 import { broadcast } from '../ws/index.js'
 
 const router = Router()
@@ -87,7 +89,7 @@ router.post('/builder', requireAuth, async (req: AuthRequest, res: Response) => 
   }
 
   const db = getDb()
-  const secretFormEnabled = readSettingFlag(SESSION_SECRET_ACCESS_FLAG)
+  const secretFormEnabled = readFlag(getDb, SESSION_SECRET_ACCESS_FLAG)
   const { objectiveId } = createIntegrationBuilderCard(db, {
     workspace,
     target: b.target ?? null,

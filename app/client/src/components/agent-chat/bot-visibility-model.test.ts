@@ -13,7 +13,7 @@ const m = (id: number, meta: ChatMessage['meta'] = null, role: ChatMessage['role
 describe('folding older High Agency updates', () => {
   it('folds each run of flagged messages into one item and keeps everything else in order', () => {
     const items = foldFeedMessages([m(1), m(2, { activity_feed: true }), m(3, { activity_feed: true }), m(4), m(5, { activity_feed: true })])
-    expect(items.map(i => (i.kind === 'feed' ? `feed:${i.messages.map(x => x.id).join(',')}` : `msg:${i.m.id}`))).toEqual(['msg:1', 'feed:2,3', 'msg:4', 'feed:5'])
+    expect(items.map(i => (i.kind === 'message' ? `msg:${i.m.id}` : i.kind === 'feed' ? `feed:${i.messages.map(x => x.id).join(',')}` : i.kind))).toEqual(['msg:1', 'feed:2,3', 'msg:4', 'feed:5'])
   })
   it('never folds a person\'s own message', () => {
     expect(foldFeedMessages([m(1, { activity_feed: true }, 'user')])[0].kind).toBe('message')

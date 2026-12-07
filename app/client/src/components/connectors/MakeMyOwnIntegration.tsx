@@ -8,15 +8,11 @@
 import { useEffect, useId, useState } from 'react'
 import { Bot, KeyRound, BookOpen, Wrench } from 'lucide-react'
 import type { IntegrationBuilderCreateResponse } from '@operationkit/shared'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { useNavigate } from '../../context/nav'
 import { Alert, Button, Card, Field, Input, SectionHeader, Textarea } from '../ui'
 import { Select } from '../ui/Select'
-
-function errText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return (err.body as { error?: string } | null)?.error || err.message || fallback
-  return err instanceof Error ? err.message : fallback
-}
 
 const STEPS = [
   { icon: Bot, text: 'Asks what you want to connect' },

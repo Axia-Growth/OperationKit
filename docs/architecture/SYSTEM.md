@@ -1,6 +1,6 @@
 # OperationKit — system map
 
-Web control plane at `cc.example.com`. It runs AI coding agents (Claude Code, Codex) as **objectives** on a kanban board. Each working objective is a tmux session on the VPS. The Node process is a thin supervisor over host bind-mounts (projects, vault, transcripts, Claude account homes, Docker socket).
+Web control plane served from the install's own domain. It runs AI coding agents (Claude Code, Codex) as **objectives** on a kanban board. Each working objective is a tmux session (or a sandboxed container) on the host. The Node process is a thin supervisor over host bind-mounts (projects, vault, transcripts, Claude account homes, Docker socket).
 
 ## Loop
 
@@ -17,7 +17,7 @@ The board (`objectives` table) is the source of truth. An agent's claim that it 
 ## Process topology
 
 ```
-Browser ──Caddy──► command-center :3002
+Browser ──TLS proxy──► app :3002
                      Express REST + SPA
                      WS /ws (board)  /ws/shell (admin PTY)
                      state-poller (3s)
@@ -25,17 +25,17 @@ Browser ──Caddy──► command-center :3002
                      tmux ── ccuser-{a-e,codex} ── Claude/Codex
 
 compose siblings:  litellm :4000 + litellm-db
-host systemd:      Caddy
+host:              TLS proxy (Cloudflare Tunnel on installer installs)
 not in this repo's compose: OpenHands, n8n, Hermes
 ```
 
-Self-deploy bind-mounts `app/server/src`, `app/client/src`, `app/shared`, `app/client/dist`. `docker compose up -d` kills tmux. Code changes use `scripts/self-deploy.sh` / `quick-deploy.sh` which restart only the Node loop in `entrypoint.sh`.
+Self-deploy bind-mounts `app/server/src`, `app/client/src`, `app/shared`, `app/client/dist`. `docker compose up -d` kills tmux. A code change restarts only the Node loop in [`app/entrypoint.sh`](../../app/entrypoint.sh) (`POST /api/internal/deploy`); installer installs update with `install/update.sh` ([Updating](../../INSTALL.md#updating)).
 
 ## Stack
 
 | Layer | Choice |
 |---|---|
-| Frontend | React 19, Vite 6, Tailwind 3. Hand-rolled pathname router + `lazy()`. |
+| Frontend | React 19, Vite 6, Tailwind 3. `react-router-dom` routes in `App.tsx` + `lazy()`. |
 | Backend | Node 22, Express 4, TypeScript ESM, run via `tsx` (not compiled in prod) |
 | DB | SQLite + better-sqlite3, WAL, `initDb()` in `app/server/src/db/index.ts` |
 | Sessions | tmux + Claude Code CLI / Codex CLI |
@@ -45,7 +45,7 @@ Self-deploy bind-mounts `app/server/src`, `app/client/src`, `app/shared`, `app/c
 
 **In this Node process (must stay green):** session spawn, poller, intel, Assistant/mentor, costs, workspaces, board HTTP, flag-gated gates/watchdogs.
 
-**Siblings:** LiteLLM, Caddy, host cron (`scripts/install-*-cron.sh`), optional Hermes/n8n/OpenHands/telegram-contactbook.
+**Siblings:** LiteLLM, the TLS proxy, optional host cron (`scripts/install-*-cron.sh`), optional Hermes/n8n/OpenHands.
 
 ## How to change this file
 

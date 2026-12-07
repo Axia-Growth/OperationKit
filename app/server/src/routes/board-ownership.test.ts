@@ -172,6 +172,25 @@ describe('owner on the card payload (shifts with the column)', () => {
     expect(r.json.current_owner).toMatchObject({ kind: 'human', label: 'operator', needs_human: true, handed_off_from_bot: BOT })
   })
 
+  it('the #902416 shape — reviewer could not verify a bot\'s PR — stays the bot\'s, never "needs you" (obj 902432)', async () => {
+    const id = card({ status: 'review', assigned_user_id: OWNER, ai_review_verdict: 'blocked', pr_url: 'https://github.com/acme/repo/pull/1053', pr_number: 1053 })
+    getDb().prepare("UPDATE objectives SET blocked_reason = 'reviewer-unverifiable' WHERE id = ?").run(id)
+    const r = await asOwner('GET', `/api/objectives/${id}`)
+    expect(r.json.current_owner).toMatchObject({ kind: 'bot', label: BOT, needs_human: false, handed_off_from_bot: null })
+  })
+
+  it('a failed review parked on a bot\'s card still hands the tag to its person (obj 902430 regression)', async () => {
+    const id = card({ status: 'review', assigned_user_id: OWNER, ai_review_verdict: 'fail', pr_url: 'https://github.com/acme/repo/pull/7', pr_number: 7 })
+    const r = await asOwner('GET', `/api/objectives/${id}`)
+    expect(r.json.current_owner).toMatchObject({ kind: 'human', label: 'operator', needs_human: true, handed_off_from_bot: BOT })
+  })
+
+  it('a blocked review with no recorded reason and no bot still goes to its person', async () => {
+    const id = card({ status: 'review', owner_bot: null, assigned_user_id: OWNER, ai_review_verdict: 'blocked' })
+    const r = await asOwner('GET', `/api/objectives/${id}`)
+    expect(r.json.current_owner).toMatchObject({ kind: 'human', label: 'operator', needs_human: true })
+  })
+
   it('an unassigned Needs You card falls to the person who filed it', async () => {
     const id = card({ created_by: MEMBER, assigned_user_id: null })
     const r = await asOwner('GET', `/api/objectives/${id}`)
@@ -277,6 +296,57 @@ describe('bot approval — eligible under an existing grant or the no-signature 
     const r = await asBot('POST', `/api/objectives/${id}/bot-approve`, { owner_bot: BOT })
     expect(r.json.code).toBe('no_active_grant')
     revokeGrant(getDb(), g.id, BOT, 'operator')
+  })
+
+  // obj 902408 — a merge grant covers only the bot's OWN cards on the approval
+  // path too (same rule as chat, standing merge and the agent-key merge door).
+  describe('a merge grant covers only the bot\'s own open-PR cards', () => {
+    let prSeq = 900
+    const openPrCard = (spec: CardSpec) => {
+      prSeq += 1
+      const url = `https://github.com/x/y/pull/${prSeq}`
+      const id = card({ pr_url: url, pr_number: prSeq, ai_review_verdict: 'pass', ...spec })
+      getDb().prepare("INSERT INTO objective_prs (objective_id, repo, pr_number, pr_url, state) VALUES (?, 'x/y', ?, ?, 'open')").run(id, prSeq, url)
+      return id
+    }
+
+    it.each([
+      ['another bot\'s open-PR card', { owner_bot: OTHER_BOT }],
+      ['an unowned open-PR card', { owner_bot: null, agent_context: 'general' }],
+    ] as const)('stays ineligible with an active grant: %s', async (_label, spec) => {
+      const id = openPrCard(spec as CardSpec)
+      const g = grant(['merge'])
+      try {
+        const pre = await asBot('GET', `/api/objectives/${id}/bot-approval?bot=${encodeURIComponent(BOT)}`)
+        expect(pre.json).toMatchObject({ eligible: false, need: 'merge', refusal: 'not_bot_owned', bot: BOT })
+        expect(pre.json.grant_id).toBeUndefined()
+
+        const r = await asBot('POST', `/api/objectives/${id}/bot-approve`, { owner_bot: BOT })
+        expect(r.status).toBe(403)
+        expect(r.json.code).toBe('not_bot_owned')
+        expect(statusOf(id)).toBe('review')
+        const used = getDb().prepare("SELECT COUNT(*) AS n FROM delegation_audit WHERE objective_id = ? AND event = 'approval_used'").get(id) as Loose
+        expect(used.n).toBe(0)
+        const denied = getDb().prepare("SELECT reason FROM delegation_audit WHERE objective_id = ? AND event = 'approval_denied'").get(id) as Loose
+        expect(denied.reason).toBe('not_bot_owned')
+      } finally {
+        revokeGrant(getDb(), g.id, BOT, 'operator')
+      }
+    })
+
+    it('the bot\'s own open-PR card with an active grant stays eligible', async () => {
+      const id = openPrCard({ owner_bot: BOT })
+      const g = grant(['merge'])
+      try {
+        const pre = await asBot('GET', `/api/objectives/${id}/bot-approval?bot=${encodeURIComponent(BOT)}`)
+        expect(pre.json).toMatchObject({ eligible: true, need: 'merge', basis: 'grant', grant_id: g.id, bot: BOT })
+        const r = await asBot('POST', `/api/objectives/${id}/bot-approve`, { owner_bot: BOT })
+        expect(r.status).toBe(200)
+        expect(statusOf(id)).toBe('done')
+      } finally {
+        revokeGrant(getDb(), g.id, BOT, 'operator')
+      }
+    })
   })
 
   it.each([

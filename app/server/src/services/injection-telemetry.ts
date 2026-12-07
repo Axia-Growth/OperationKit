@@ -14,7 +14,7 @@
  * hostile web page would log a row per turn for the rest of the conversation.
  */
 import crypto from 'crypto'
-import { logActivity } from '../routes/feed.js'
+import { logActivity } from './activity-log.js'
 import { scanForInjection, type InjectionScan } from '../lib/injection-scanner.js'
 import { frameUntrusted, type UntrustedPayload } from '../lib/untrusted-content.js'
 

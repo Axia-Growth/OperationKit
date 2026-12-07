@@ -677,11 +677,24 @@ describe('runCompletionGate (end to end, real DB)', () => {
     expect(row.ai_review_verdict).toBe('fail')
   })
 
-  it('fails OPEN when gh blows up, and records that it did', async () => {
+  it('fails CLOSED when gh blows up: held for a person, not completed unverified (obj 902308)', async () => {
     const db = getDb()
     const id = insertObjective({})
     const obj = { id, pr_number: 679, pr_url: 'https://github.com/EXAMPLE2/example3-platform/pull/679' }
     const r = await runCompletionGate(db, obj, { pathway: 'test', exec: async () => { throw new Error('gh exploded') } })
+    expect(r.blocked).toBe(true)
+    expect(r.decision.action).toBe('escalate')
+    expect(r.decision.reason).toMatch(/could not read PR #679.*gh exploded/)
+    const row = db.prepare('SELECT resolution, last_action FROM objective_completion_gate WHERE objective_id = ?').get(id) as { resolution: string | null; last_action: string }
+    expect(row.resolution).toBeNull()
+    expect(row.last_action).toBe('error')
+  })
+
+  it('record-only mode still records an unreadable PR as completed-unverified and does not block', async () => {
+    const db = getDb()
+    const id = insertObjective({})
+    const obj = { id, pr_number: 680, pr_url: 'https://github.com/EXAMPLE2/example3-platform/pull/680' }
+    const r = await runCompletionGate(db, obj, { pathway: 'test', mode: 'record-only', exec: async () => { throw new Error('gh exploded') } })
     expect(r.blocked).toBe(false)
     const row = db.prepare('SELECT resolution FROM objective_completion_gate WHERE objective_id = ?').get(id) as { resolution: string }
     expect(row.resolution).toBe('completed-unverified')
@@ -852,7 +865,7 @@ describe('every enumerated done-transition keeps its gate call', () => {
   })
 
   it('both status routes gate their done branch', () => {
-    const publicStatus = [read('../routes/objectives.ts'), read('../routes/objectives-status.ts')].join('\n')
+    const publicStatus = [read('../routes/objectives.ts'), read('./objectives-status-service.ts')].join('\n')
     expect(publicStatus).toContain("pathway: 'human-patch-done'")
     const internalStatus = [read('../routes/internal.ts'), read('../routes/internal-hermes.ts')].join('\n')
     expect(internalStatus).toContain("pathway: 'internal-patch-done'")

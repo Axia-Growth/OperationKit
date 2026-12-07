@@ -89,6 +89,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          # npm's download cache, keyed on the lockfile. `npm ci` still checks
+          # every tarball's integrity hash, so the cache only saves downloads.
+          cache: npm
+          cache-dependency-path: app/package-lock.json
       # `npm ci` (not `npm install`): app/package-lock.json is now committed, so
       # CI resolves the same tree production does. `--include=dev` is explicit
       # because typescript/vitest are devDependencies and a leaked
@@ -119,6 +123,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
       - run: npm ci --include=dev
       - name: Run Vitest (${{ matrix.workspace }})
         run: npm run test --workspace=${{ matrix.workspace }}
@@ -137,11 +143,46 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
       - run: npm ci --include=dev
       # Was entirely unguarded: a PR could break the production Vite/tsc build
       # and nothing in CI would notice until self-deploy served a broken bundle.
       - name: Build client + server
         run: npm run build
+
+  # Minimal bug-catching ESLint pass (obj 902475, audit F11). The rules live in
+  # app/eslint.config.mjs: a handful of errors (unused vars, conditional hooks,
+  # control-char regexes, empty blocks, constant conditions, duplicate keys)
+  # block; the rest are warnings. Also runs the dependency-free iPhone shell
+  # tests, which ios.yml only runs when mobile/** changes, although they read
+  # app/client/src/assets/brand/** too.
+  lint:
+    name: lint (eslint + iPhone shell tests)
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      # ESLint needs no native module, so skip the install scripts (node-pty build).
+      - run: npm ci --include=dev --ignore-scripts
+      - name: ESLint (shared, server/src, client/src)
+        run: npm run lint
+      # Same as running the mobile shell test from the repo root. It runs from its
+      # own folder because the public-mirror path check reads every
+      # scripts-slash path in a workflow (comments too) as a repo-root path.
+      - name: iPhone shell config tests (no dependencies)
+        working-directory: mobile/scripts
+        run: node --test shell.test.mjs
 
   test-integrity:
     name: test-integrity
@@ -237,7 +278,7 @@ jobs:
 
   gate:
     if: always()
-    needs: [changes, typecheck, unit, build, test-integrity, shellcheck, gitleaks-config, setup-check]
+    needs: [changes, typecheck, unit, build, lint, test-integrity, shellcheck, gitleaks-config, setup-check]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

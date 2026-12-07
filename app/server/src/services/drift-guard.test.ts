@@ -31,9 +31,11 @@ describe('analyzeDrift — dirty served paths', () => {
       ' M app/client/src/b.tsx',
       ' M app/shared/c.ts',
       ' M app/client/dist/d.js',
+      ' M config/caddy/Caddyfile',
     ].join('\n')
     const r = analyzeDrift(state({ porcelain }))
-    expect(r.dirtyServedFiles).toHaveLength(4)
+    expect(r.dirtyServedFiles).toHaveLength(5)
+    expect(r.dirtyServedFiles).toContain('config/caddy/Caddyfile')
     expect(r.drifted).toBe(true)
   })
 

@@ -24,6 +24,7 @@ app/server/seed.content-owners.json
 # the checked-in template; the real file is per-install runtime state.
 config/branding.json
 
-# Fallback dir the chat-seat failover test creates in cwd when /tmp is noexec.
-# afterAll removes it, but a killed run leaves it behind.
+# Fallback dirs tests create in cwd when /tmp is noexec (mkdtempExec).
+# afterAll removes them, but a killed run leaves them behind.
 .cc-test-fake-claude-*/
+.cc-test-exec-*/

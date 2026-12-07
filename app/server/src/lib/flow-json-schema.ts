@@ -151,43 +151,6 @@ export function validateAgainstSchema(value: unknown, schema: unknown): SchemaIs
 }
 
 /**
- * Pull one JSON value out of a model reply. Accepts the bare JSON, a reply
- * wrapped in a ```json fence, or JSON with prose around it (the first balanced
- * object/array that parses). Returns `undefined` when nothing parses — the
- * caller turns that into a schema-invalid output, never a guess.
+ * Pull one JSON value out of a model reply (delegates to `lib/model-json.ts`).
  */
-export function extractJson(text: string): unknown {
-  const t = (text ?? '').trim()
-  if (!t) return undefined
-  const tryParse = (s: string): unknown => { try { return JSON.parse(s) } catch { return undefined } }
-  const whole = tryParse(t)
-  if (whole !== undefined) return whole
-  const fence = /```(?:json)?\s*\n?([\s\S]*?)```/i.exec(t)
-  if (fence) {
-    const v = tryParse(fence[1].trim())
-    if (v !== undefined) return v
-  }
-  for (let i = 0; i < t.length; i++) {
-    const open = t[i]
-    if (open !== '{' && open !== '[') continue
-    const close = open === '{' ? '}' : ']'
-    let depth = 0
-    let inStr = false
-    for (let j = i; j < t.length; j++) {
-      const c = t[j]
-      if (inStr) {
-        if (c === '\\') j++
-        else if (c === '"') inStr = false
-        continue
-      }
-      if (c === '"') inStr = true
-      else if (c === open) depth++
-      else if (c === close && --depth === 0) {
-        const v = tryParse(t.slice(i, j + 1))
-        if (v !== undefined) return v
-        break
-      }
-    }
-  }
-  return undefined
-}
+export { parseModelJson as extractJson } from './model-json.js'

@@ -22,8 +22,9 @@ import { currentBrand, normaliseAppUrl, testEmail } from '../services/mailer/tem
 import { checkDomainDns, dnsHelpFor } from '../services/mailer/dns-help.js'
 import { cleanHeaderText, emailDomain, isEmailAddress } from '../services/mailer/address.js'
 import { EMAIL_PROVIDERS, type EmailConfig, type EmailProvider, type SmtpSecurity } from '../services/mailer/types.js'
-import { findLogo } from './branding.js'
+import { findLogo } from '../services/branding-assets.js'
 import { isCustomized } from '../services/branding-config.js'
+import { readSetting } from '../lib/settings.js'
 
 const router = Router()
 
@@ -165,15 +166,6 @@ router.get('/email/dns', async (req, res) => {
 
 export const BRANDING_ACK_SETTING = 'setup_branding_done'
 
-function readSetting(key: string): string | null {
-  try {
-    const row = getDb().prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value ?? null
-  } catch {
-    return null
-  }
-}
-
 async function codingAccountReady(): Promise<boolean> {
   try {
     const { getRouterStatus, seatCredentialUsable } = await import('../services/account-router.js')
@@ -186,7 +178,7 @@ async function codingAccountReady(): Promise<boolean> {
 export async function setupStatus() {
   let customBrand = false
   try { customBrand = isCustomized() || !!findLogo() } catch { customBrand = false }
-  const brandingDone = customBrand || readSetting(BRANDING_ACK_SETTING) === '1'
+  const brandingDone = customBrand || readSetting(getDb, BRANDING_ACK_SETTING) === '1'
   const email = emailView()
   const emailDone = email.configured && !!email.last_test?.ok
   const modelsDone = await codingAccountReady()

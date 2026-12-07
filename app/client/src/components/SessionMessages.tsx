@@ -46,7 +46,7 @@ interface CollapsibleDetailsProps {
   defaultExpanded?: boolean
   /** Optional status dot override (tool cards pass pending/success/error). When
    *  omitted, the colorScheme's static dot renders — preserving the existing
-   *  System/Thinking/PlanningPanel appearance exactly. */
+   *  System/Thinking appearance exactly. */
   statusDot?: React.ReactNode
   /** Optional trailing meta (cost/duration) rendered before the chevron. */
   meta?: React.ReactNode
@@ -141,10 +141,23 @@ export function ErrorCard({ text }: { text?: string }) {
   )
 }
 
+/** Informational note for the worker (obj 902431) — neutral, never red. */
+export function NoteCard({ text }: { text?: string }) {
+  return (
+    <div className="my-2 overflow-hidden rounded-md border border-line bg-surface-2" data-testid="session-note">
+      <div className="flex items-center gap-2 border-b border-line px-4 py-1.5">
+        <Info className="h-3.5 w-3.5 shrink-0 text-fg-3" aria-hidden="true" />
+        <span className="text-xs uppercase tracking-eyebrow text-fg-2 font-semibold">Note</span>
+      </div>
+      <div className="cc-prose break-words px-4 py-3 text-fg-2" dangerouslySetInnerHTML={{ __html: renderMarkdown(text || '') }} />
+    </div>
+  )
+}
+
 // ── Tool status (dot + meta) ──
 // Additive polish for tool-call cards (obj: objective-thread-streaming-polish).
 // Purely derived from fields already on SessionMessage — no prop/signature
-// changes — so the shared Assistant (mentor/MessageList) + PlanningPanel usages
+// changes — so the shared Assistant (mentor/MessageList) usages
 // keep rendering exactly as before, just with a status dot + optional
 // cost/duration meta when those fields happen to be present.
 
@@ -565,6 +578,10 @@ export function GroupedMessages({ messages, initialCap = 100 }: GroupedMessagesP
 
         if (msg.type === 'error') {
           return <div key={group.key}><ErrorCard text={msg.text} /></div>
+        }
+
+        if (msg.type === 'note') {
+          return <div key={group.key}><NoteCard text={msg.text} /></div>
         }
 
         return null

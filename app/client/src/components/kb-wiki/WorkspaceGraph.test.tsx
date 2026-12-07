@@ -75,6 +75,43 @@ describe('WorkspaceGraph', () => {
     expect(links()).toBe(3)
   })
 
+  it('Memory (obj 902314): asks for a bounded page count, leaves out hidden notes, dashes restricted ones, selects instead of opening', async () => {
+    __resetKbResource()
+    const open = vi.fn()
+    const select = vi.fn()
+    const more = vi.fn()
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ ...GRAPH, truncated: true, counts: { ...GRAPH.counts, pages: 9 } }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    flushSync(() => root.render(
+      <WorkspaceGraph
+        workspace="garden"
+        onOpenNote={open}
+        limit={400}
+        hiddenRels={new Set(['sources/call.md'])}
+        dashedRels={new Set(['organizations/riverbend.md'])}
+        selectedRel="people/tom.md"
+        onSelectNote={select}
+        onShowMore={more}
+      />,
+    ))
+    await flush()
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/kb-wiki/graph?workspace=garden&limit=400')
+    // The hidden note and its two links are gone.
+    expect(nodes()).not.toContain('sources/call.md')
+    expect(links()).toBe(1)
+    const river = host.querySelector('g[data-rel="organizations/riverbend.md"]')!
+    expect(river.getAttribute('data-restricted')).toBe('true')
+    expect(river.querySelector('circle[stroke-dasharray]')).toBeTruthy()
+    expect(river.getAttribute('aria-label')).toContain('restricted')
+    const tom = host.querySelector<SVGGElement>('g[data-rel="people/tom.md"]')!
+    expect(tom.getAttribute('aria-pressed')).toBe('true')
+    tom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ rel: 'people/tom.md' }), '/kb/garden')
+    expect(open).not.toHaveBeenCalled()
+    const btn = [...host.querySelectorAll('button')].find(b => b.textContent === 'Show more pages')!
+    btn.click()
+    expect(more).toHaveBeenCalled()
+  })
+
   it('a tap on a dot opens that page (nearest dot wins)', async () => {
     const open = vi.fn()
     flushSync(() => root.render(<WorkspaceGraph workspace="garden" onOpenNote={open} />))

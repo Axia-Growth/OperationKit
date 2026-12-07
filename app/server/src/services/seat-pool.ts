@@ -18,9 +18,21 @@
  * Sessions always run the official, unmodified CLIs.
  */
 
-/** 'antigravity' = a Google AI Ultra / Pro subscription signed in to the agy CLI (obj 901948). */
-export type SeatKind = 'claude' | 'codex' | 'grok' | 'antigravity'
-export const SEAT_KINDS: readonly SeatKind[] = ['claude', 'codex', 'grok', 'antigravity']
+import {
+  SEAT_KINDS,
+  type FailoverPolicy,
+  type SeatCredentialKind,
+  type SeatHealth,
+  type SeatKind,
+} from '../../../shared/types-seats.js'
+
+export {
+  SEAT_KINDS,
+  type FailoverPolicy,
+  type SeatCredentialKind,
+  type SeatHealth,
+  type SeatKind,
+}
 
 /** Parse a seat kind from untrusted input (route bodies). */
 export function parseSeatKind(v: unknown): SeatKind | null {
@@ -31,17 +43,6 @@ export function parseSeatKind(v: unknown): SeatKind | null {
 export const SEAT_KIND_NAME: Readonly<Record<SeatKind, string>> = {
   claude: 'Claude', codex: 'Codex', grok: 'Grok', antigravity: 'Google AI (Antigravity)',
 }
-
-export type SeatHealth =
-  | 'healthy'
-  | 'cooling_down'
-  | 'needs_reconnect'
-  | 'needs_admin'
-  | 'credits_exhausted'
-  | 'disabled'
-
-/** setup_token = a long-lived token pasted once (no refresh). cli_login = the CLI's own login files (refresh token rotates). */
-export type SeatCredentialKind = 'setup_token' | 'cli_login'
 
 export type SeatFailureClass =
   | 'rate_limit'         // 429 / usage cap — cools down
@@ -251,11 +252,6 @@ export function nextResetFor(seats: SeatRecord[], kind: SeatKind, now: number): 
 // ── Cross-engine failover (opt-in) ─────────────────────────────────────────
 
 export const DEFAULT_FAILOVER_ORDER: readonly SeatKind[] = ['claude', 'codex', 'grok']
-
-export interface FailoverPolicy {
-  enabled: boolean
-  order: SeatKind[]
-}
 
 /** Per-card override stored on the objective: null = inherit workspace, 'pinned' = never fail over, or an ordered list. */
 export type CardFailoverOverride = 'pinned' | SeatKind[] | null

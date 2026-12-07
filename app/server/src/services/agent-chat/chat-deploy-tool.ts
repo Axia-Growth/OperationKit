@@ -26,7 +26,7 @@
 import { getDb } from '../../db/index.js'
 import { chatDeployOfferable, runChatDeploy } from '../chat-deploy.js'
 import { laneThreadId, MAIN_LANE } from './threads.js'
-import { ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tools.js'
+import { ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tool-types.js'
 
 export const CHAT_DEPLOY_FN = 'deploy_on_owner_word'
 export const CHAT_DEPLOY_FNS: ReadonlySet<string> = new Set([CHAT_DEPLOY_FN])

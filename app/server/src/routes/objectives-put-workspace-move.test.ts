@@ -148,3 +148,43 @@ describe('checkWorkspaceMoveAllowed (unit)', () => {
     expect(checkWorkspaceMoveAllowed(member, HOME_WS, '')).toMatch(/No access/)
   })
 })
+
+// F10 (obj 902474): a move that does not send project_id used to keep the OLD
+// workspace's project on the card, linking it across the workspace wall.
+describe('PUT /api/objectives/:id — project_id on a workspace move (F10)', () => {
+  function seedProject(id: number, workspace: string): void {
+    getDb().prepare('INSERT OR IGNORE INTO projects (id, workspace, name) VALUES (?, ?, ?)').run(id, workspace, `p${id}`)
+  }
+  function projectIdOf(id: number): number | null {
+    return (getDb().prepare('SELECT project_id FROM objectives WHERE id = ?').get(id) as { project_id: number | null }).project_id
+  }
+
+  it('clears a project from the old workspace when the card moves without project_id', async () => {
+    seedProject(9101, HOME_WS)
+    const id = seedCard()
+    getDb().prepare('UPDATE objectives SET project_id = 9101 WHERE id = ?').run(id)
+    const { status, json } = await put('member', id, { workspace: ALLOWED_WS })
+    expect(status, JSON.stringify(json)).toBe(200)
+    expect(workspaceOf(id)).toBe(ALLOWED_WS)
+    expect(projectIdOf(id)).toBeNull()
+  })
+
+  it('keeps project_id on an edit that does not move the card', async () => {
+    seedProject(9101, HOME_WS)
+    const id = seedCard()
+    getDb().prepare('UPDATE objectives SET project_id = 9101 WHERE id = ?').run(id)
+    const { status } = await put('member', id, { workspace: HOME_WS, title: 'same place' })
+    expect(status).toBe(200)
+    expect(projectIdOf(id)).toBe(9101)
+  })
+
+  it('a move that names a destination project uses it', async () => {
+    seedProject(9101, HOME_WS)
+    seedProject(9102, ALLOWED_WS)
+    const id = seedCard()
+    getDb().prepare('UPDATE objectives SET project_id = 9101 WHERE id = ?').run(id)
+    const { status } = await put('member', id, { workspace: ALLOWED_WS, project_id: 9102 })
+    expect(status).toBe(200)
+    expect(projectIdOf(id)).toBe(9102)
+  })
+})

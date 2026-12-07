@@ -20,21 +20,51 @@ import path from 'path'
 const TMP_DB = path.join(os.tmpdir(), `cc-devfb-test-${process.pid}-${Date.now()}.db`)
 process.env.DB_PATH = TMP_DB
 
+// obj 902485: the bridge reads its instances from the operator-only seed. These
+// are the two platforms production hardcoded before; the suite seeds them itself.
+const EXAMPLE2_INSTANCE = {
+  workspace: 'example2',
+  project: 'example3-platform',
+  agentContext: 'cto',
+  baseUrlEnv: 'EXAMPLE2_PLATFORM_BASE_URL',
+  pendingPath: '/api/internal/dev-feedback/pending',
+  syncPath: '/api/internal/dev-feedback/sync',
+  secretEnv: 'EXAMPLE2_INTERNAL_API_SECRET',
+  statusPushIncludesId: false,
+}
+const EXAMPLE_PROJECT_INSTANCE = {
+  workspace: 'example-project',
+  project: 'example-project-platform',
+  agentContext: 'cto',
+  baseUrlEnv: 'WS_DEV_FEEDBACK_BASE_URL',
+  pendingPath: '/pending',
+  syncPath: '/sync',
+  secretEnv: 'WS_DEV_FEEDBACK_INTERNAL_SECRET',
+  bearerEnv: 'WS_DEV_FEEDBACK_ANON_KEY',
+  statusPushIncludesId: true,
+}
+const SEED_FILE = path.join(os.tmpdir(), `cc-devfb-seed-${process.pid}-${Date.now()}.json`)
+fs.writeFileSync(SEED_FILE, JSON.stringify({ dev_feedback_instances: [EXAMPLE2_INSTANCE, EXAMPLE_PROJECT_INSTANCE] }))
+const prevSeed = process.env.SEED_OPERATOR_PATH
+process.env.SEED_OPERATOR_PATH = SEED_FILE
+
 const { initDb, getDb } = await import('../db/index.js')
 const {
   mapCcStatusToKanban,
-  validateConfig,
+  validateInstanceConfig,
   buildObjectiveDescription,
   runIntakePass,
   runStatusPushPass,
   runDevFeedbackBridgeOnce,
   runDevFeedbackBridge,
   resolveInstance,
-  DEV_FEEDBACK_INSTANCES,
-  EXAMPLE2_INSTANCE,
-  EXAMPLE_PROJECT_INSTANCE,
+  devFeedbackInstances,
   instanceConfigured,
 } = await import('./dev-feedback-bridge.js')
+
+/** The pre-902485 `(baseUrl, secret)` call shape, now an explicit example2 target. */
+const example2Target = (baseUrl: string, secret: string) => ({ def: EXAMPLE2_INSTANCE, baseUrl, secret, headers: {} })
+const validateConfig = (env: NodeJS.ProcessEnv) => validateInstanceConfig(EXAMPLE2_INSTANCE, env)
 
 beforeAll(() => {
   if (fs.existsSync(TMP_DB)) fs.unlinkSync(TMP_DB)
@@ -42,6 +72,9 @@ beforeAll(() => {
 })
 
 afterAll(() => {
+  if (prevSeed === undefined) delete process.env.SEED_OPERATOR_PATH
+  else process.env.SEED_OPERATOR_PATH = prevSeed
+  try { fs.unlinkSync(SEED_FILE) } catch { /* noop */ }
   try { getDb().close() } catch { /* noop */ }
   for (const suffix of ['', '-wal', '-shm']) {
     const f = `${TMP_DB}${suffix}`
@@ -233,7 +266,7 @@ describe('runIntakePass', () => {
     const mockFetch = makeFetchMock([MOCK_ITEM])
     vi.stubGlobal('fetch', mockFetch)
     try {
-      const result = await runIntakePass('https://app.example2.ai', 'secret')
+      const result = await runIntakePass(example2Target('https://app.example2.ai', 'secret'))
       expect(result.created).toBe(1)
       expect(result.synced).toBe(1)
 
@@ -251,14 +284,14 @@ describe('runIntakePass', () => {
     // First run: pending has the item
     const fetchFirst = makeFetchMock([MOCK_ITEM])
     vi.stubGlobal('fetch', fetchFirst)
-    await runIntakePass('https://app.example2.ai', 'secret')
+    await runIntakePass(example2Target('https://app.example2.ai', 'secret'))
     vi.unstubAllGlobals()
 
     // Second run: pending returns EMPTY (platform marks cc_objective_id after sync)
     const fetchSecond = makeFetchMock([])
     vi.stubGlobal('fetch', fetchSecond)
     try {
-      const result = await runIntakePass('https://app.example2.ai', 'secret')
+      const result = await runIntakePass(example2Target('https://app.example2.ai', 'secret'))
       expect(result.created).toBe(0)
       expect(result.synced).toBe(0)
 
@@ -283,7 +316,7 @@ describe('runIntakePass', () => {
     const mockFetch = makeFetchMock([MOCK_ITEM])
     vi.stubGlobal('fetch', mockFetch)
     try {
-      const result = await runIntakePass('https://app.example2.ai', 'secret')
+      const result = await runIntakePass(example2Target('https://app.example2.ai', 'secret'))
       // No new objective created, but sync was attempted
       expect(result.created).toBe(0)
       expect(result.synced).toBe(1)
@@ -316,7 +349,7 @@ describe('runStatusPushPass', () => {
     vi.stubGlobal('fetch', mockFetch)
 
     try {
-      const result = await runStatusPushPass('https://app.example2.ai', 'secret')
+      const result = await runStatusPushPass(example2Target('https://app.example2.ai', 'secret'))
       expect(result.pushed).toBeGreaterThanOrEqual(1)
 
       // The sync call should have kanban_status='waiting' and include fix_summary and pr_url
@@ -347,7 +380,7 @@ describe('runStatusPushPass', () => {
     })
     vi.stubGlobal('fetch', mockFetch)
     try {
-      const result = await runStatusPushPass('https://app.example2.ai', 'secret')
+      await runStatusPushPass(example2Target('https://app.example2.ai', 'secret'))
       // Our objective should have been skipped (not an error)
       expect(mockFetch).not.toHaveBeenCalled()
     } finally {
@@ -368,7 +401,7 @@ describe('runStatusPushPass', () => {
     })
     vi.stubGlobal('fetch', mockFetch)
     try {
-      const result = await runStatusPushPass('https://app.example2.ai', 'secret')
+      const result = await runStatusPushPass(example2Target('https://app.example2.ai', 'secret'))
       expect(mockFetch).not.toHaveBeenCalled()
       expect(result.skipped).toBeGreaterThanOrEqual(1)
     } finally {
@@ -391,7 +424,7 @@ describe('runStatusPushPass', () => {
     }))
 
     try {
-      await runStatusPushPass('https://app.example2.ai', 'secret')
+      await runStatusPushPass(example2Target('https://app.example2.ai', 'secret'))
       const payload = syncPayloads.find((p: any) => p.cc_objective_id === obj.id) as any
       expect(payload.kanban_status).toBe('waiting')
       expect(payload.fix_summary).toBe('Summary of fix')
@@ -480,11 +513,12 @@ function insertBridged(source: string, uuid: string, status: string, extra: { su
 }
 
 describe('instance list', () => {
-  it('has exactly example2 + example-project', () => {
-    expect(DEV_FEEDBACK_INSTANCES.map((i) => i.workspace)).toEqual(['example2', 'example-project'])
+  it('comes from the operator seed: exactly example2 + example-project here', () => {
+    expect(devFeedbackInstances().map((i) => i.workspace)).toEqual(['example2', 'example-project'])
   })
   it('example2 instance keeps the pre-712905 env names, paths, project, agent', () => {
-    expect(EXAMPLE2_INSTANCE).toMatchObject({
+    const example2 = devFeedbackInstances()[0]
+    expect(example2).toMatchObject({
       workspace: 'example2',
       project: 'example3-platform',
       agentContext: 'cto',
@@ -494,11 +528,11 @@ describe('instance list', () => {
       syncPath: '/api/internal/dev-feedback/sync',
       statusPushIncludesId: false,
     })
-    expect(EXAMPLE2_INSTANCE.defaultBaseUrl).toBeUndefined()
-    expect(EXAMPLE2_INSTANCE.bearerEnv).toBeUndefined()
+    expect(example2.defaultBaseUrl).toBeUndefined()
+    expect(example2.bearerEnv).toBeUndefined()
   })
   it('example-project instance points at the dev-feedback-internal contract endpoints', () => {
-    const r = resolveInstance(EXAMPLE_PROJECT_INSTANCE, WS_ENV)!
+    const r = resolveInstance(devFeedbackInstances()[1], WS_ENV)!
     expect(`${r.baseUrl}${r.def.pendingPath}`).toBe(`${WS_BASE}/pending`)
     expect(`${r.baseUrl}${r.def.syncPath}`).toBe(`${WS_BASE}/sync`)
     expect(r.def).toMatchObject({ workspace: 'example-project', project: 'example-project-platform', agentContext: 'cto', secretEnv: 'WS_DEV_FEEDBACK_INTERNAL_SECRET', baseUrlEnv: 'WS_DEV_FEEDBACK_BASE_URL', bearerEnv: 'WS_DEV_FEEDBACK_ANON_KEY' })

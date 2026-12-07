@@ -107,13 +107,13 @@ async function mcpTool(name: string, args: Record<string, unknown>, bearer: stri
 beforeAll(async () => {
   write(ws('example', 'active.md'), '# example active\nscopeprobe example\n')
   write(ws('operationkit', 'active.md'), '# opkit active\nscopeprobe operationkit\n')
-  write(ws('your-org', 'secret.md'), '# growth secret\nscopeprobe your-org\n')
+  write(ws('your-org', 'confidential.md'), '# growth secret\nscopeprobe your-org\n')
   write(path.join(VAULT, 'inbox.md'), '# vault root note\nscopeprobe root\n')
   write(path.join(OUTSIDE, 'payroll.md'), '# payroll\n')
   fs.mkdirSync(ws('example', 'notes'), { recursive: true })
   // Escapes planted INSIDE an allowed workspace, pointing at a forbidden one.
   fs.symlinkSync(ws('your-org'), ws('example', 'growth-link'))
-  fs.symlinkSync(ws('your-org', 'secret.md'), ws('example', 'secret-link.md'))
+  fs.symlinkSync(ws('your-org', 'confidential.md'), ws('example', 'confidential-link.md'))
   // Nested-name spoof: a folder named workspaces/example inside your-org.
   write(ws('your-org', 'notes', 'workspaces', 'example', 'spoof.md'))
 
@@ -182,9 +182,9 @@ describe('repro: key [example, operationkit] cannot write under workspaces/your-
   })
 
   it('overwriting an EXISTING note in the forbidden workspace is refused too', async () => {
-    const r = await put(ws('your-org', 'secret.md'), { bearer: scopedKey })
+    const r = await put(ws('your-org', 'confidential.md'), { bearer: scopedKey })
     expect(r.status).toBe(403)
-    expect(fs.readFileSync(ws('your-org', 'secret.md'), 'utf8')).toContain('growth secret')
+    expect(fs.readFileSync(ws('your-org', 'confidential.md'), 'utf8')).toContain('growth secret')
   })
 
   it('MCP write_doc → tool error, nothing written', async () => {
@@ -248,7 +248,7 @@ describe('in-scope writes still succeed', () => {
 
 describe('path reads, list and search honour the key', () => {
   it('GET /api/docs/file: forbidden workspace → 403, allowed → 200', async () => {
-    const no = await read(ws('your-org', 'secret.md'), { bearer: scopedKey })
+    const no = await read(ws('your-org', 'confidential.md'), { bearer: scopedKey })
     expect(no.status).toBe(403)
     expect(no.json.code).toBe('workspace_not_allowed')
     expect(JSON.stringify(no.json)).not.toContain('growth secret')
@@ -263,7 +263,7 @@ describe('path reads, list and search honour the key', () => {
   })
 
   it('MCP read_file on a forbidden workspace is an error', async () => {
-    const r = await mcpTool('read_file', { path: ws('your-org', 'secret.md') }, scopedKey)
+    const r = await mcpTool('read_file', { path: ws('your-org', 'confidential.md') }, scopedKey)
     expect(r.isError).toBe(true)
     expect(r.text).not.toContain('growth secret')
   })
@@ -304,7 +304,7 @@ describe('path reads, list and search honour the key', () => {
     expect(paths).not.toContain(path.join(VAULT, 'inbox.md'))
     // The unscoped key still sees it (proves the fixture is searchable).
     const wide = await call('GET', '/api/docs/search?q=scopeprobe&limit=20', { bearer: unscopedKey })
-    expect((wide.json.results as { path: string }[]).map(h => h.path)).toContain(ws('your-org', 'secret.md'))
+    expect((wide.json.results as { path: string }[]).map(h => h.path)).toContain(ws('your-org', 'confidential.md'))
   })
 
   it('GET /api/docs/search?workspace=<forbidden> → 403', async () => {
@@ -321,7 +321,7 @@ describe('traversal and symlink escapes are rejected', () => {
     const r = await put(sneaky, { bearer: scopedKey })
     expect(r.status).toBe(403)
     expect(fs.existsSync(ws('your-org', 'zz-traversal.md'))).toBe(false)
-    expect((await read(`${ws('example')}/../your-org/secret.md`, { bearer: scopedKey })).status).toBe(403)
+    expect((await read(`${ws('example')}/../your-org/confidential.md`, { bearer: scopedKey })).status).toBe(403)
   })
 
   it('a directory symlink inside example that points at your-org', async () => {
@@ -331,9 +331,9 @@ describe('traversal and symlink escapes are rejected', () => {
   })
 
   it('a file symlink inside example that points at an your-org note', async () => {
-    expect((await read(ws('example', 'secret-link.md'), { bearer: scopedKey })).status).toBe(403)
-    expect((await put(ws('example', 'secret-link.md'), { bearer: scopedKey })).status).toBe(403)
-    expect(fs.readFileSync(ws('your-org', 'secret.md'), 'utf8')).toContain('growth secret')
+    expect((await read(ws('example', 'confidential-link.md'), { bearer: scopedKey })).status).toBe(403)
+    expect((await put(ws('example', 'confidential-link.md'), { bearer: scopedKey })).status).toBe(403)
+    expect(fs.readFileSync(ws('your-org', 'confidential.md'), 'utf8')).toContain('growth secret')
   })
 
   it('a nested `workspaces/example` folder inside your-org is ambiguous → refused', async () => {
@@ -355,7 +355,7 @@ describe('/api/files already honours the key list (no change in this PR)', () =>
   })
 
   it('an allowed ?workspace= cannot reach a path in another workspace', async () => {
-    const r = await call('GET', `/api/files/stat?workspace=example&path=${encodeURIComponent(ws('your-org', 'secret.md'))}`, { bearer: scopedKey })
+    const r = await call('GET', `/api/files/stat?workspace=example&path=${encodeURIComponent(ws('your-org', 'confidential.md'))}`, { bearer: scopedKey })
     expect([403, 404]).toContain(r.status)
     expect(JSON.stringify(r.json)).not.toContain('growth secret')
   })

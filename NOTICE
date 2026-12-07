@@ -10,12 +10,6 @@ own contributions.
 Third-party material
 --------------------
 
-app/server/src/__fixtures__/open-workflow/v1.0.3/workflow.yaml is the Open
-Workflow (Serverless Workflow) DSL JSON Schema, tag v1.0.3, from
-https://github.com/open-workflow-specification/specification, licensed under
-the Apache License, Version 2.0 (copy in the same directory). It is used by
-tests only.
-
 The read-only workflow viewer (app/client/src/components/jobs/FlowCanvas.tsx,
 app/client/src/lib/flow-graph.ts) bundles the following npm packages into the
 built client. Each is licensed under the MIT License; the full licence text

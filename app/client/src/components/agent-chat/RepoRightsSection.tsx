@@ -79,17 +79,17 @@ export function RepoRightsSection({ agent, isAdmin }: { agent: ChatAgentInfo; is
         </span>
       </div>
       <p className="text-xs text-fg-2">
-        For each repo listed here, in a chat with an admin this bot can merge a pull request by its number, even when no card is
+        For each repo listed here, in a chat with an admin this agent can merge a pull request by its number, even when no card is
         linked to it (a card is filed as the record), and update a branch so its checks really run. It merges only an open pull
         request that is cleanly mergeable with every check green. Reserved pull requests, pull requests from forks, a failed AI
         review and CodeQL high findings outside test files are always refused. It never deploys. Off until you add a repo.
       </p>
       {error && <Alert tone="alarm">{error}</Alert>}
       {rr && !rr.operator_tools_on && (
-        <Alert tone="amber">Operator tools are off for this bot, so these rights do nothing until you turn them on above.</Alert>
+        <Alert tone="amber">Operator tools are off for this agent, so these rights do nothing until you turn them on above.</Alert>
       )}
       {repos.length > 0 && (
-        <ul className="flex flex-col gap-1" aria-label="Repos this bot may merge in">
+        <ul className="flex flex-col gap-1" aria-label="Repos this agent may merge in">
           {repos.map(g => (
             <li key={g.repo} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-surface-0 px-3 py-2">
               <span className="min-w-0 break-all text-sm text-fg-0">
@@ -120,7 +120,7 @@ export function RepoRightsSection({ agent, isAdmin }: { agent: ChatAgentInfo; is
         <p id={id('help')} className="px-3 text-xs text-fg-2">
           {rr.credential_stored
             ? `GitHub calls use the secret ${rr.credential_name}.`
-            : `GitHub calls use the server's GitHub login or your GitHub connection. To give the bot its own login, store one as ${rr.credential_name} in Settings → Secrets.`}
+            : `GitHub calls use the server's GitHub login or your GitHub connection. To give the agent its own login, store one as ${rr.credential_name} in Settings → Secrets.`}
         </p>
       )}
     </section>

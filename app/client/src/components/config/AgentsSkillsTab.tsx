@@ -1,6 +1,6 @@
 /**
  * Roster of every bot and skill — the Bots tab of the Bot setup page
- * (/agents). Extracted from ConfigPage.tsx.
+ * (/agents). Extracted from the old Config page.
  *
  * obj 900684: GET /admin/agents now returns every source of agents the app knows
  * about, not just flat persona files — built-in chat agents (Knowledge Base
@@ -8,10 +8,11 @@
  * agents that are not switched on — plus sub-skills. Each row says where it comes
  * from and, when it is not usable yet, why. See server services/agent-roster.ts.
  */
-import { useState, useEffect, useCallback } from 'react'
-import { ExternalLink, FileCode2, Sparkles } from 'lucide-react'
+import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { ChevronLeft, ExternalLink, FileCode2, Sparkles } from 'lucide-react'
 import {
-  Card, Button, Badge, EmptyState, Skeleton, SegmentedControl, cn,
+  Alert, Card, Button, Badge, EmptyState, Skeleton, SegmentedControl, cn,
 } from '../ui'
 import { api } from '../../lib/api'
 import { formatBytes, formatName } from './config-form'
@@ -57,6 +58,30 @@ export const SOURCE_LABEL: Record<AgentSource, string> = {
 
 export const agentId = (a: AgentInfo) => a.id ?? a.slug
 
+/* Drill-in (obj 902414, the Bots / Needs you / Feed pattern of obj 902375):
+   below 1280px the roster shows the list OR the open bot / skill file, never
+   both. At 1024px the 320px list left the detail about 400px, and on a phone
+   the detail landed under the list, off screen. Picking a row opens it
+   full-width with Back at the start of its header; the URL names it
+   (`/agents?bot=<id>` or `?skill=<dir>`), so a link opens it and the browser's
+   Back returns to the list. From 1280px (`xl:`) list and detail sit side by
+   side as before. */
+export const ROSTER_BOT_PARAM = 'bot'
+export const ROSTER_SKILL_PARAM = 'skill'
+export type RosterSelection = { type: 'agent' | 'skill'; key: string }
+
+/** `?bot=<id>` / `?skill=<dir>` → what is open (a bot wins if both are given). */
+export function rosterSelection(params: URLSearchParams): RosterSelection | null {
+  const bot = params.get(ROSTER_BOT_PARAM)
+  if (bot) return { type: 'agent', key: bot }
+  const skill = params.get(ROSTER_SKILL_PARAM)
+  if (skill) return { type: 'skill', key: skill }
+  return null
+}
+
+/** The note the list shows when a linked bot or skill file is not on this install. */
+export const ROSTER_MISSING_NOTE = 'That bot or skill file is not on this install any more.'
+
 /** The agent a slug cross-link means: the persona file first, then any other source. */
 export function agentForSlug(agents: AgentInfo[], slug: string): AgentInfo | undefined {
   return agents.find(a => a.slug === slug && (a.source ?? 'persona') === 'persona') ?? agents.find(a => a.slug === slug)
@@ -97,7 +122,25 @@ export function AgentsSkillsTab() {
   const [agents, setAgents] = useState<AgentInfo[]>([])
   const [skills, setSkills] = useState<SkillInfo[]>([])
   const [registry, setRegistry] = useState<SkillGraphData>({})
-  const [selected, setSelected] = useState<{ type: 'agent' | 'skill'; key: string } | null>(null)
+  const [params, setParams] = useSearchParams()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const selectedType = rosterSelection(params)?.type
+  const selectedKey = rosterSelection(params)?.key
+  const selected = useMemo<RosterSelection | null>(
+    () => (selectedType && selectedKey ? { type: selectedType, key: selectedKey } : null),
+    [selectedType, selectedKey],
+  )
+  // Opened from the list (which was the whole page below 1280px): Back pops that
+  // history entry, so our Back and the browser's agree. From a link: Back replaces.
+  const fromList = (location.state as { fromList?: boolean } | null)?.fromList === true
+  const [notice, setNotice] = useState<string | null>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const detailRef = useRef<HTMLDivElement>(null)
+  const savedScroll = useRef(0)
+  // The page's own scroller (the Bot setup page): its place is kept too.
+  const savedPageScroll = useRef(0)
+  const pageScroller = () => listRef.current?.closest<HTMLElement>('[data-testid="page-scroller"]') ?? null
   const [fileContent, setFileContent] = useState('')
   const [showFile, setShowFile] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -124,25 +167,90 @@ export function AgentsSkillsTab() {
     } catch {}
   }, [])
 
-  function selectAgent(id: string) {
-    setSelected({ type: 'agent', key: id })
-    setShowFile(false)
-    const a = agents.find(x => agentId(x) === id)
-    if (a?.definition) setFileContent(a.definition)
-    else if (a?.file_path) loadFile(a.file_path)
-    else if (a && a.source && a.source !== 'persona') setFileContent('There is no definition file for this bot on this install.')
-    else loadFile(`agents/${a?.slug ?? id}.md`)
+  /**
+   * Open a bot or skill file: its name goes in the URL. From the list it is a new
+   * history entry; a cross-link inside the detail replaces it, so Back still
+   * means "the list".
+   */
+  const open = useCallback((sel: RosterSelection, from: 'list' | 'link') => {
+    if (from === 'list') {
+      savedScroll.current = listRef.current?.querySelector<HTMLElement>('[data-roster-scroll]')?.scrollTop ?? 0
+      savedPageScroll.current = pageScroller()?.scrollTop ?? 0
+    }
+    setNotice(null)
+    setParams(p => {
+      const next = new URLSearchParams(p)
+      next.delete(ROSTER_BOT_PARAM)
+      next.delete(ROSTER_SKILL_PARAM)
+      next.set(sel.type === 'agent' ? ROSTER_BOT_PARAM : ROSTER_SKILL_PARAM, sel.key)
+      return next
+    }, from === 'list' ? { state: { fromList: !selected } } : { replace: true, state: location.state })
+  }, [setParams, selected, location.state])
+  const close = useCallback(() => {
+    if (fromList) {
+      navigate(-1)
+      return
+    }
+    setParams(p => {
+      const next = new URLSearchParams(p)
+      next.delete(ROSTER_BOT_PARAM)
+      next.delete(ROSTER_SKILL_PARAM)
+      return next
+    }, { replace: true })
+  }, [fromList, navigate, setParams])
+
+  function selectAgent(id: string, from: 'list' | 'link' = 'list') {
+    open({ type: 'agent', key: id }, from)
   }
   function selectAgentBySlug(slug: string) {
     const a = agentForSlug(agents, slug)
-    selectAgent(a ? agentId(a) : slug)
+    selectAgent(a ? agentId(a) : slug, 'link')
+  }
+  function selectSkill(name: string, from: 'list' | 'link' = 'list') {
+    open({ type: 'skill', key: name }, from)
   }
 
-  function selectSkill(name: string) {
-    setSelected({ type: 'skill', key: name })
+  // What is open comes from the URL: load its definition once the roster is in,
+  // and show its half of the list. A link to one that is gone: the list, with a note.
+  useEffect(() => {
+    if (loading || !selected) return
     setShowFile(false)
-    loadFile(`skills/${name}/SKILL.md`)
-  }
+    if (selected.type === 'agent') {
+      const a = agents.find(x => agentId(x) === selected.key)
+      if (!a) {
+        setNotice(ROSTER_MISSING_NOTE)
+        close()
+        return
+      }
+      setViewMode('agents')
+      if (a.definition) setFileContent(a.definition)
+      else if (a.file_path) void loadFile(a.file_path)
+      else if (a.source && a.source !== 'persona') setFileContent('There is no definition file for this bot on this install.')
+      else void loadFile(`agents/${a.slug}.md`)
+    } else {
+      if (!skills.some(sk => sk.dirname === selected.key) && !registry.skills?.[selected.key]) {
+        setNotice(ROSTER_MISSING_NOTE)
+        close()
+        return
+      }
+      setViewMode('skills')
+      void loadFile(`skills/${selected.key}/SKILL.md`)
+    }
+    // close() changes with the history state; re-running on it would refetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, selected, agents, skills, registry, loadFile])
+
+  // Below 1280px the list was hidden, not thrown away: put its scroll back on Back.
+  useLayoutEffect(() => {
+    if (selected) {
+      detailRef.current?.scrollIntoView?.({ block: 'nearest' })
+      return
+    }
+    const el = listRef.current?.querySelector<HTMLElement>('[data-roster-scroll]')
+    if (el && savedScroll.current > 0) el.scrollTop = savedScroll.current
+    const page = pageScroller()
+    if (page && savedPageScroll.current > 0) page.scrollTop = savedPageScroll.current
+  }, [selected])
 
   // ── Derived agent↔skill cross-links from the frontmatter layer graph ──
   const graph = registry.agents || {}
@@ -164,8 +272,8 @@ export function AgentsSkillsTab() {
 
   if (loading) {
     return (
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
-        <Card inset>
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
+        <Card inset className={selected ? 'hidden xl:block' : undefined}>
           <div className="flex border-b border-line">
             <Skeleton className="m-2 h-7 flex-1" />
             <Skeleton className="m-2 h-7 flex-1" />
@@ -176,7 +284,7 @@ export function AgentsSkillsTab() {
             ))}
           </div>
         </Card>
-        <Card>
+        <Card className={selected ? undefined : 'hidden xl:block'}>
           <Skeleton className="h-5 w-40" />
           <div className="mt-4 space-y-2">
             {Array.from({ length: 8 }).map((_, i) => (
@@ -205,9 +313,35 @@ export function AgentsSkillsTab() {
     return a ? a.label || formatName(a.name) : formatName(slug)
   }
 
+  // Back to the list, at the start of the detail header; hidden from 1280px, where the list is beside it.
+  const backButton = (
+    <Button
+      size="sm"
+      variant="ghost"
+      aria-label={viewMode === 'skills' ? 'Back to skill files' : 'Back to all bots'}
+      data-testid="roster-back"
+      onClick={close}
+      className="-ml-2 self-start xl:hidden"
+      leftIcon={<ChevronLeft aria-hidden="true" className="h-4 w-4" />}
+    >
+      Back
+    </Button>
+  )
+
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
-      {/* Browser column */}
+    <div data-testid="roster" data-open={selected ? 'true' : undefined} className="grid grid-cols-1 gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
+      {notice && (
+        <Alert
+          tone="verify"
+          className="xl:col-span-2"
+          data-testid="roster-notice"
+          action={<button type="button" className="rounded-sm px-1 text-label text-secondary hover:text-primary" onClick={() => setNotice(null)}>Dismiss</button>}
+        >
+          {notice}
+        </Alert>
+      )}
+      {/* Browser column. Below 1280px it is the page until a row is picked (obj 902414). */}
+      <div ref={listRef} data-testid="roster-list" className={cn('min-w-0', selected ? 'hidden xl:block' : 'block')}>
       <Card inset>
         {/* Agents / Skills filters this one list (obj 900807): the page's
             single tab row is above, so this is a SegmentedControl, not a
@@ -225,7 +359,7 @@ export function AgentsSkillsTab() {
             ]}
           />
         </div>
-        <div className="max-h-[60vh] space-y-0.5 overflow-y-auto p-2">
+        <div data-roster-scroll className="max-h-[60vh] space-y-0.5 overflow-y-auto p-2">
           {items.length === 0 && (
             <EmptyState
               compact
@@ -237,6 +371,7 @@ export function AgentsSkillsTab() {
           {viewMode === 'agents' && agents.map(agent => (
             <button
               key={agentId(agent)}
+              aria-current={selected?.type === 'agent' && selected.key === agentId(agent) ? 'true' : undefined}
               onClick={() => selectAgent(agentId(agent))}
               className={cn(
                 'w-full rounded-md px-3 py-2.5 text-left transition-colors',
@@ -271,6 +406,7 @@ export function AgentsSkillsTab() {
             return (
               <button
                 key={skill.dirname}
+                aria-current={selected?.type === 'skill' && selected.key === skill.dirname ? 'true' : undefined}
                 onClick={() => selectSkill(skill.dirname)}
                 className={cn(
                   'w-full rounded-md px-3 py-2.5 text-left transition-colors',
@@ -298,8 +434,11 @@ export function AgentsSkillsTab() {
           })}
         </div>
       </Card>
+      </div>
 
-      {/* Detail column — interactive metadata + cross-links (obj-2387) */}
+      {/* Detail column — interactive metadata + cross-links (obj-2387). Below
+          1280px it has the page while something is open, with Back. */}
+      <div ref={detailRef} data-testid="roster-detail" className={cn('min-w-0 scroll-mt-4', selected ? 'block' : 'hidden xl:block')}>
       <Card inset>
         {!selected ? (
           <EmptyState
@@ -312,7 +451,8 @@ export function AgentsSkillsTab() {
             const agent = agents.find(a => agentId(a) === selected.key)
             const agentSkills = skillsForAgent(agent?.slug ?? selected.key)
             return (
-              <div className="p-4 space-y-4">
+              <div className="flex flex-col p-4 space-y-4">
+                {backButton}
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone="info">Bot</Badge>
                   {agent?.source && agent.source !== 'persona' && (
@@ -361,8 +501,7 @@ export function AgentsSkillsTab() {
                       {agentSkills.map(s => (
                         <LinkChip key={s} label={formatName(s)} title={s} tone="accent" onClick={() => {
                           const match = skills.find(sk => sk.dirname === s || sk.name === s)
-                          selectSkill(match ? match.dirname : s)
-                          setViewMode('skills')
+                          selectSkill(match ? match.dirname : s, 'link')
                         }} />
                       ))}
                     </div>
@@ -377,7 +516,8 @@ export function AgentsSkillsTab() {
             const rs = regSkills[selected.key]
             const consumers = agentsForSkill(selected.key)
             return (
-              <div className="p-4 space-y-4">
+              <div className="flex flex-col p-4 space-y-4">
+                {backButton}
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone="accent">Skill</Badge>
                   {rs?.parent && <Badge tone="neutral">Sub-skill of {formatName(rs.parent)}</Badge>}
@@ -400,7 +540,7 @@ export function AgentsSkillsTab() {
                   ) : (
                     <div className="flex flex-wrap gap-1.5">
                       {consumers.map(a => (
-                        <LinkChip key={a} label={agentLabel(a)} title={a} tone="info" onClick={() => { selectAgentBySlug(a); setViewMode('agents') }} />
+                        <LinkChip key={a} label={agentLabel(a)} title={a} tone="info" onClick={() => selectAgentBySlug(a)} />
                       ))}
                     </div>
                   )}
@@ -430,7 +570,7 @@ export function AgentsSkillsTab() {
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {rs.subskills.map(s => (
-                        <LinkChip key={s} label={formatName(s)} title={s} tone="accent" onClick={() => selectSkill(s)} />
+                        <LinkChip key={s} label={formatName(s)} title={s} tone="accent" onClick={() => selectSkill(s, 'link')} />
                       ))}
                     </div>
                   </div>
@@ -441,6 +581,7 @@ export function AgentsSkillsTab() {
           })()
         )}
       </Card>
+      </div>
     </div>
   )
 }

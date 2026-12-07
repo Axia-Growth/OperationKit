@@ -17,9 +17,9 @@ import { writeDelegationAudit } from '../services/delegated-approvals.js'
 import { resolveBot } from '../services/bots/bot-registry.js'
 import { logObjectiveAudit } from '../services/objective-audit.js'
 import { broadcast } from '../ws/index.js'
-import { logActivity } from './feed.js'
-import { mapObjective, requireOwnership } from './objectives-helpers.js'
-import { runStatusChange } from './objectives-status.js'
+import { logActivity } from '../services/activity-log.js'
+import { mapObjective, requireOwnership } from '../services/objectives-helpers.js'
+import { runStatusChange } from '../services/objectives-status-service.js'
 
 function loadCard(id: string): (Objective & ApprovalCard) | undefined {
   return getDb().prepare('SELECT * FROM objectives WHERE id = ?').get(id) as (Objective & ApprovalCard) | undefined

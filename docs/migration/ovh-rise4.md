@@ -77,7 +77,7 @@ The **timezone must match** the droplet. Every cron in `scripts/install-*-cron.s
 | Packages | curl git jq rsync sqlite3 restic tmux mdadm smartmontools nvme-cli acl | `scripts/bootstrap.sh` + migration needs |
 | Docker | docker-ce + **compose plugin** + buildx, `operator` in `docker` group | `scripts/bootstrap.sh` §3; `cc-preview-spool.service` builds as operator |
 | Reverse proxy + TLS | **Caddy** (cloudsmith apt repo), auto-TLS via Let's Encrypt | `config/caddy/Caddyfile` |
-| Node | **22.x** (NodeSource). Host scripts like `cc-live.mjs` and `loop-closer-nudge.mjs` need it | `app/Dockerfile` `FROM node:22`, CI `node-version: 22` |
+| Node | **22.x** (NodeSource). Host scripts like `cc-live.mjs` need it | `app/Dockerfile` `FROM node:22`, CI `node-version: 22` |
 | Claude / Codex CLIs | **not on the host**. They are baked into the image (`npm i -g @anthropic-ai/claude-code`, `@openai/codex`) and run via `docker exec` | `app/Dockerfile`, `scripts/run-claude-host.sh` |
 | bun | **not used**: no script, Dockerfile or package.json references it | `grep -r bun scripts app/package.json` |
 | gh CLI | GitHub apt repo | sessions' `/etc/gh` mount |

@@ -15,6 +15,7 @@
 // classifyFollowup() is therefore the gate every D1 signal passes through.
 
 import { createHash } from 'crypto'
+import type { Database } from 'better-sqlite3'
 
 // ── Signal taxonomy (§C.2) ───────────────────────────────────────────────────
 
@@ -202,15 +203,58 @@ export function normalizeAnchor(text: string | null | undefined): string {
 }
 
 /**
- * `fingerprint = sha1(project | signal_type | anchor)` — the dedup identity.
+ * `fingerprint = sha256(project | signal_type | anchor)` — the dedup identity.
  * Every fingerprint ever PROPOSED is ledgered in `dsr_fingerprints` and never
  * re-proposed; a fingerprint dropped by the per-run cap is NOT ledgered, so it
  * resurfaces on the next run.
+ *
+ * obj 902541 (CodeQL js/weak-cryptographic-algorithm): this was sha1 (40 hex).
+ * Ledger rows written before then keep their sha1 value; `carryLegacyFingerprints`
+ * re-keys them from the candidate excerpts already stored, so an old proposal is
+ * still never re-proposed. No sha1 is computed anywhere.
  */
 export function fingerprint(project: string, signal: SignalType | string, anchor: string): string {
-  return createHash('sha1')
+  return createHash('sha256')
     .update(`${project}|${signal}|${normalizeAnchor(anchor)}`)
     .digest('hex')
+}
+
+/** A ledger value written by the old sha1 `fingerprint` (40 lowercase hex). */
+export const LEGACY_FINGERPRINT_RE = /^[0-9a-f]{40}$/
+
+/**
+ * Give every legacy (sha1) `dsr_fingerprints` row a twin under today's sha256
+ * fingerprint, so the "never re-proposed" ledger keeps holding across the hash
+ * change. The new key is rebuilt from the `dsr_candidates` row(s) that carried the
+ * legacy value (same signal type, the stored excerpt is the anchor `fingerprint`
+ * was called with). Idempotent (INSERT OR IGNORE), never deletes or rewrites a
+ * legacy row. Returns how many twins were added. Call it before the ledger check.
+ */
+export function carryLegacyFingerprints(db: Database, project: string): number {
+  const legacy = db.prepare(
+    `SELECT f.fingerprint, f.signal_type, f.first_seen_run, f.last_seen_at, f.times_seen, f.disposition,
+            c.excerpt
+       FROM dsr_fingerprints f
+       JOIN dsr_candidates c ON c.fingerprint = f.fingerprint AND c.signal_type = f.signal_type
+      WHERE length(f.fingerprint) = 40`,
+  ).all() as Array<{
+    fingerprint: string; signal_type: string; first_seen_run: number | null
+    last_seen_at: string; times_seen: number; disposition: string; excerpt: string
+  }>
+  const insert = db.prepare(
+    `INSERT OR IGNORE INTO dsr_fingerprints
+       (fingerprint, signal_type, first_seen_run, last_seen_at, times_seen, disposition)
+     VALUES (?,?,?,?,?,?)`,
+  )
+  let added = 0
+  db.transaction(() => {
+    for (const r of legacy) {
+      if (!LEGACY_FINGERPRINT_RE.test(r.fingerprint)) continue
+      const next = fingerprint(project, r.signal_type, r.excerpt ?? '')
+      added += insert.run(next, r.signal_type, r.first_seen_run, r.last_seen_at, r.times_seen, r.disposition).changes
+    }
+  })()
+  return added
 }
 
 // ── Scoring (§C.2 boosters / penalties) ──────────────────────────────────────

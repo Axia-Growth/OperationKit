@@ -45,22 +45,54 @@ export const SCRUBBED_TABLES = [
   // and the model's answers, so a key echoed or pasted into either is redacted.
   'decisions',
   'decision_messages',
+  // obj 902184: an unsorted call waiting for a workspace holds transcript text
+  // (already redacted by the event-log redactor; this is the second boundary).
+  'memory_call_inbox',
   // obj 901764: a proposed breakdown and a standing rule are bot/person-written text.
   'outcome_proposals',
   'outcome_rules',
   // obj 901771: a production signal is an outside monitor's payload or a pasted
   // log, the likeliest place for a connection string or token to arrive.
   'production_signals',
+  // obj 902217: a loop's goal, context and quoted request, and every timeline
+  // update / helper reply, are person- or bot-written text.
+  'loops',
+  'loop_events',
+  // obj 902225: an import proposal quotes lines of the bots' old open-loops files.
+  'loop_import_runs',
+  // obj 902476 (audit F12): free-text tables the scrubber used to skip. A card
+  // wake carries the bot's answer, a turn job its error text, a dev item and its
+  // notes person-typed text, a flow run / step its inputs, outputs and errors,
+  // a progress snapshot the worker's note, and the command audit the typed text.
+  'bot_card_wakes',
+  'agent_chat_turn_jobs',
+  'dev_items',
+  'dev_item_notes',
+  'flow_runs',
+  'flow_step_runs',
+  'objective_progress',
+  'session_command_audit',
 ] as const
 
-const WRITE_SQL_RE = new RegExp(
-  String.raw`^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?)\s+["\x60\[]?(${SCRUBBED_TABLES.join('|')})["\x60\]]?[\s(]`,
+/** A statement that can write: a plain INSERT / REPLACE / UPDATE, or a CTE (`WITH … INSERT/UPDATE`). */
+const WRITE_START_RE = /^\s*(?:WITH|INSERT|REPLACE|UPDATE)\b/i
+
+/**
+ * The write clause itself, anywhere in the statement, so `WITH x AS (…) INSERT
+ * INTO loops …` is matched as well as a statement that starts with it. `UPDATE
+ * SET` inside `ON CONFLICT DO UPDATE SET` does not match: SET is not a table.
+ */
+const WRITE_CLAUSE_RE = new RegExp(
+  String.raw`(?:^|[\s)])(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(?:\s+OR\s+\w+)?)\s+["\x60\[]?(${SCRUBBED_TABLES.join('|')})["\x60\]]?[\s(]`,
   'i',
 )
 
 export function isScrubbedWrite(sql: string): boolean {
-  return WRITE_SQL_RE.test(sql)
+  return WRITE_START_RE.test(sql) && WRITE_CLAUSE_RE.test(sql)
 }
+
+/** What a field becomes when the redactor throws: never the raw text (obj 902476). */
+export const REDACTION_ERROR = '[REDACTION_ERROR]'
 
 type Scrub = (s: string) => string
 
@@ -98,14 +130,21 @@ function wrapStatement(stmt: Database.Statement, scrub: Scrub): Database.Stateme
 
 const INSTALLED = Symbol.for('cc.writeScrubberInstalled')
 
-/** Idempotent: wraps `db.prepare` once. `scrub` must be pure and never throw. */
+/**
+ * Idempotent: wraps `db.prepare` once. `scrub` should be pure and never throw;
+ * if it does, the field is stored as `[REDACTION_ERROR]` (fail closed) and the
+ * failure is logged without the text.
+ */
 export function installWriteScrubber(db: Database.Database, scrub: Scrub): void {
   const anyDb = db as unknown as Record<symbol, boolean>
   if (anyDb[INSTALLED]) return
   anyDb[INSTALLED] = true
   const original = db.prepare.bind(db)
   const safeScrub: Scrub = s => {
-    try { return scrub(s) } catch { return s }
+    try { return scrub(s) } catch (err) {
+      console.error(`[write-scrubber] redactor failed; stored ${REDACTION_ERROR} instead of ${s.length} chars: ${err instanceof Error ? err.name : 'error'}`)
+      return REDACTION_ERROR
+    }
   }
   ;(db as { prepare: typeof db.prepare }).prepare = ((sql: string) => {
     const stmt = original(sql)

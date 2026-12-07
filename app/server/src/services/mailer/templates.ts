@@ -2,15 +2,15 @@
  * Transactional email templates (obj 900497): sign-in link, user invite, temp
  * password, test. Every template returns BOTH a plain-text body (always
  * complete on its own) and a simple HTML body. Brand name + logo come from the
- * branding config (routes/branding.ts); nothing here names a vendor or a
- * particular company.
+ * branding config (services/branding-config.ts, services/branding-assets.ts);
+ * nothing here names a vendor or a particular company.
  *
  * Every interpolated value is HTML-escaped. Email clients ignore CSS variables,
  * so the HTML uses a small inline palette. The button is the install's resolved
  * brand accent + its text-on-accent colour (resolveBrandTokens: env > config
  * file > shipped default, obj 900803) — the same pair the web UI paints.
  */
-import { brandName, findLogo } from '../../routes/branding.js'
+import { brandName, findLogo } from '../branding-assets.js'
 import { resolveBrandTokens } from '../branding-config.js'
 import type { MailMessage } from './types.js'
 

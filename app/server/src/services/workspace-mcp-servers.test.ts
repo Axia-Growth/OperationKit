@@ -277,7 +277,7 @@ describe('workspace isolation (sessions + chat bots)', () => {
   })
 
   it('relay mode (obj 901743): the session gets the broker relay URL and NO server credential', async () => {
-    const { a, b } = await twoWorkspaces()
+    const { b } = await twoWorkspaces()
     const env = svc.spawnEnvFor('ws-a', { relayBaseUrl: 'http://localhost:3002/api/session-broker/' })
     const desc = svc.parseSpawnDescriptor(env)
     expect(desc.map(s => s.key)).toEqual(['alpha-docs'])

@@ -12,7 +12,7 @@ Snapshot of `origin/main`. `boot` = `startX()` from `app/server/src/index.ts`. `
 4. Express + `trust proxy` + CORS + GitHub raw webhook + JSON
 5. Route mounts (below)
 6. `initWebSocket`
-7. Schedulers: `startPoller`, `startDreamCycleScheduler`, `startRoutineScheduler`, `startCanaryHarnessScheduler`, `startKitchenLoop`, `startBriefingNudgeScheduler`, `startCiFeedbackBridge`, `startDriftGuard`, `startObjectivesSafety`, `startPrHealthWatchdog`, `startHostBootDaemons`
+7. Schedulers: `startPoller`, `startDreamCycleScheduler`, `startRoutineScheduler`, `startCanaryHarnessScheduler`, `startKitchenLoop`, `startCiFeedbackBridge`, `startDriftGuard`, `startObjectivesSafety`, `startPrHealthWatchdog`, `startHostBootDaemons`
 8. `setQueueDrainCallback` → HTTP PATCH localhost internal status
 9. listen `:3002` then `requeueParsedSessions`, `backfillDailyUsage`
 
@@ -120,14 +120,13 @@ Boot also calls `startContactbookSibling` after listen (no-ops unless Telegram e
 | `routine-scheduler.ts` | `startRoutineScheduler` | cron → board objectives |
 | `canary-harness.ts` | `startCanaryHarnessScheduler` | anti-signal canary (flag) |
 | `kitchen-loop.ts` | `startKitchenLoop` | six-phase shadow loop (flag) |
-| `briefing-nudge.ts` | `startBriefingNudgeScheduler` | 07:00 ET Telegram digest |
 | `drift-guard.ts` | `startDriftGuard` | live checkout vs origin/main |
 | `objectives-safety.ts` | `startObjectivesSafety` | snapshot + drop-guard |
 | `host-boot-daemons.ts` | `startHostBootDaemons` | `host-boot.d/run-all.sh` watchdog |
 | `daily-retro.ts` | dream-cycle | DSR three-lens (flag) |
 | `strategy-governance.ts` | no | strategy stage gates |
 | `design-arena.ts` / `design-context.ts` / `arena-lifecycle.ts` | spawn | design variants |
-| `loops.ts` | no | vault loops files |
+| `loops/` | `startLoopSweep` (sweep only) | Loops: bot-owned projects a person signs off (`docs/wiki/Loops.md`). The old vault `loops.ts` and the Assistant nudge were removed in obj 902226 |
 | `granola-content.ts` / `granola-client.ts` | no | Granola content + API |
 | `contacts.ts` | no | vault CRM index |
 | `gmail-triage.ts` | internal route | inbox classify |
@@ -163,7 +162,7 @@ users, user_workspaces, objectives, schema_meta, objective_audit, external_check
 | `/agent-templates` | redirect → `/agents?tab=templates` | |
 | `/settings/agents` | redirect → `/agents?tab=registry` | |
 | `/settings/platform` | redirect → `/jobs#host-cron` | |
-| `/config` | `ConfigPage` | System |
+| `/config` | redirect → `/settings/workspaces` | |
 | `/settings/api-mcp` | `AccountSettings` | renamed from `/settings/you` (sprint 4b, obj 900496); old path redirects |
 | `/settings/integrations` | `SettingsConnectors` | renamed from `/settings/connectors`; old path redirects |
 | `/settings/models` | `SettingsSeats` | renamed from `/settings/seats`; old path redirects |
@@ -177,6 +176,6 @@ Unknown paths fall through to `KanbanBoard` (no 404).
 
 ## Host cron (not in-process)
 
-Installed by `scripts/fix-vps-cron.sh`: hourly `update-active-state.sh`, 23:00 ET `generate-daily-digest.sh`, 08:00 `campaign-audit.sh`, 02:30 ET `dream-cycle.sh` (overlaps in-process dream-cycle), 09:30 `cron-health-check.sh`. Granola/gmail wrappers exist; confirm crontab separately.
+Optional host cron jobs are installed by the `scripts/install-*-cron.sh` helpers (for example [install-dream-cycle-cron.sh](../../scripts/install-dream-cycle-cron.sh), which overlaps the in-process dream-cycle, and [install-disk-cleanup-cron.sh](../../scripts/install-disk-cleanup-cron.sh)). None is installed by default; confirm the crontab on the host.
 
-> **Removed in obj 900543:** the Notes (`/loops`), Feed, Strategies (`/strategies`, `/strategy/:id`), Development (`/development`, `/feedback`), Status and Contacts pages, plus the `/api/loops`, `/api/scratchpad`, `/api/dev-items` and `/api/status` routes. Old page URLs redirect to the board (`REMOVED_ROUTES` in `app/client/src/lib/routes.ts`). Services and DB tables behind them were kept — see `tests/smoke/ui-white-label/REMOVED-SURFACES.md`.
+> **Removed in obj 900543:** the Notes (`/loops`), Feed, Strategies (`/strategies`, `/strategy/:id`), Development (`/development`, `/feedback`), Status and Contacts pages, plus the `/api/loops`, `/api/scratchpad`, `/api/dev-items` and `/api/status` routes. Old page URLs redirect to the board (`REMOVED_ROUTES` in `app/client/src/lib/routes.ts`). Services and DB tables behind them were kept.

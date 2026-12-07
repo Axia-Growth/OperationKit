@@ -40,6 +40,31 @@ export function authenticatedViaCookie(req: Pick<AuthRequest, 'cookies' | 'authV
   return req.authVia === 'session' && typeof req.cookies?.token === 'string' && req.cookies.token.length > 0
 }
 
+/**
+ * True only when the caller is a human signed in to the web app via the
+ * httpOnly session cookie — never an agent API key, legacy API key, bearer
+ * JWT, card session token (`req.sessionFile`), or card browser (`req.cardBrowser`).
+ */
+export function isBrowserPerson(
+  req: Pick<AuthRequest, 'user' | 'cookies' | 'authVia' | 'agentKey' | 'sessionFile' | 'cardBrowser'>,
+): boolean {
+  return (
+    !!req.user &&
+    req.authVia === 'session' &&
+    !req.agentKey &&
+    !req.sessionFile &&
+    !req.cardBrowser &&
+    authenticatedViaCookie(req)
+  )
+}
+
+/** True only when the caller is an admin signed in via the browser session cookie. */
+export function isBrowserAdmin(
+  req: Pick<AuthRequest, 'user' | 'cookies' | 'authVia' | 'agentKey' | 'sessionFile' | 'cardBrowser'>,
+): boolean {
+  return isBrowserPerson(req) && req.user?.role === 'admin'
+}
+
 export function senderFromRequest(req: AuthRequest): MessageSender {
   const user = req.user
   if (req.agentKey) {

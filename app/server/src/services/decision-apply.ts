@@ -28,6 +28,15 @@
  *   failed     the restart threw (spend ceiling, disk…): the choice is kept and
  *              the error is stated
  *
+ * Loops (obj 902219, docs/design/LOOPS.md §7):
+ *   - a decision on a card runs the path above unchanged; when the card is in a
+ *     loop a `decision_answered` event is also written on the loop;
+ *   - a decision on a LOOP as a whole (no card) records the choice, writes
+ *     `decision_answered`, and goes to the loop's owner bot (`deliverToLoop`):
+ *     outcome `delivered`. A loop that is closed / dropped / gone = `recorded`.
+ *     Nothing is posted to a chat (owner-approved default: loop answers go to
+ *     the loop only), except the existing deploy / merge `to_chat` rule.
+ *
  * The follow-up is delivered under the deciding person's OWN server-stamped
  * sender (from how their request authenticated), so a cookie owner is VERIFIED
  * and nothing here mints an approval on anyone's behalf.
@@ -48,6 +57,7 @@ import {
 import type { MessageSender } from '../lib/message-provenance.js'
 import { isLockedStatus, runMachineStatusUpdate } from '../lib/status-lock.js'
 import { setOutcome } from './decisions.js'
+import { appendLoopEvent } from './loops/events.js'
 
 export interface ApplyDeps {
   getSessionState: (sessionId: string) => 'working' | 'review' | 'dead'
@@ -74,6 +84,21 @@ export interface ApplyDeps {
   deliverToChat?: (db: Database.Database, decision: DecisionView, action: ChatOnlyAction) => { name: string } | null
   /** obj 901151: a reopen applies a delivered answer itself, so the bot's copy is consumed. */
   consumeDelivery?: (db: Database.Database, decisionId: number, objectiveId: number) => void
+  /**
+   * obj 902219: hand a choice on a loop-only decision to the loop's owner bot.
+   * Returns the bot's display name, or null when it could not be handed over
+   * (the outcome is then `recorded`).
+   */
+  deliverToLoop?: (db: Database.Database, decision: DecisionView, loop: ApplyLoop) => { name: string } | null
+}
+
+/** The loop columns the apply path reads (obj 902219). */
+export interface ApplyLoop {
+  id: number
+  workspace: string
+  state: string
+  owner_bot: string
+  title: string
 }
 
 export interface ApplyResult {
@@ -95,8 +120,55 @@ export function chatOnlyActionFor(decision: DecisionView): ChatOnlyAction | null
   return acts[0] ?? null
 }
 
-function loadObjective(db: Database.Database, id: number): Objective | null {
+function loadObjective(db: Database.Database, id: number | null): Objective | null {
+  if (id == null) return null
   return (db.prepare('SELECT * FROM objectives WHERE id = ?').get(id) as Objective | undefined) ?? null
+}
+
+function loadLoop(db: Database.Database, id: number | null | undefined): ApplyLoop | null {
+  if (id == null) return null
+  try {
+    return (db.prepare('SELECT id, workspace, state, owner_bot, title FROM loops WHERE id = ?').get(id) as ApplyLoop | undefined) ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * obj 902336: an answer an assistant relayed with an agent key (board:decide).
+ * The loop timeline then says so, with the key and the quoted instruction.
+ * Absent on the browser path, whose line is unchanged.
+ */
+export interface ApplyViaKey {
+  keyId: number
+  keyLabel: string
+  /** The person's words that authorised the answer, quoted by the assistant. */
+  noteForAudit: string
+  /** The one line to add, e.g. `Answered by an assistant key, <label>. Authorised by: "…"`. */
+  line: string
+}
+
+/** The loop timeline line for an answered decision (card or loop-only). Best effort. */
+function noteAnsweredOnLoop(db: Database.Database, decision: DecisionView, outcome: DecisionOutcome, text: string, userId: number | null | undefined, via?: ApplyViaKey): void {
+  const loop = loadLoop(db, decision.loop_id)
+  if (!loop) return
+  try {
+    appendLoopEvent(db, {
+      loopId: loop.id,
+      actor: userId != null
+        ? (via ? { type: 'person', userId, keyId: via.keyId, keyLabel: via.keyLabel } : { type: 'person', userId })
+        : { type: 'system', job: 'decisions' },
+      kind: 'decision_answered',
+      body: via ? `${text}\n${via.line}` : text,
+      objectiveId: decision.objective_id,
+      decisionId: decision.id,
+      meta: via
+        ? { outcome, chosen: decision.chosen, scope: decision.objective_id == null ? 'loop' : 'card', note_for_audit: via.noteForAudit }
+        : { outcome, chosen: decision.chosen, scope: decision.objective_id == null ? 'loop' : 'card' },
+    })
+  } catch (err) {
+    console.warn(`[decisions] could not write decision ${decision.id} on loop ${loop.id}:`, err instanceof Error ? err.message : String(err))
+  }
 }
 
 /**
@@ -106,16 +178,18 @@ function loadObjective(db: Database.Database, id: number): Objective | null {
 export function applyDecision(
   db: Database.Database,
   decision: DecisionView,
-  p: { sender: MessageSender; actor: string; reopen: boolean },
+  p: { sender: MessageSender; actor: string; reopen: boolean; userId?: number | null; via?: ApplyViaKey },
   deps: ApplyDeps,
 ): ApplyResult {
   const chosen = decision.chosen as string
   const objective = loadObjective(db, decision.objective_id)
   const finish = (outcome: DecisionOutcome, error?: string | null, bot?: string | null, action?: string | null): ApplyResult => {
-    const text = decisionOutcomeText({ objectiveId: decision.objective_id, briefing: decision.briefing, chosen, outcome, error, note: decision.decision_note, bot, action })
+    const text = decisionOutcomeText({ objectiveId: decision.objective_id, loopId: decision.loop_id ?? null, briefing: decision.briefing, chosen, outcome, error, note: decision.decision_note, bot, action })
     const updated = setOutcome(db, decision.id, outcome, text)
+    if (decision.loop_id != null) noteAnsweredOnLoop(db, decision, outcome, text, p.userId, p.via)
     return { outcome, outcome_text: text, decision: updated, objective: objective ? loadObjective(db, objective.id) : null }
   }
+  if (decision.objective_id == null) return applyLoopOnly(db, decision, p, deps, finish)
   if (!objective) return finish('recorded')
 
   // obj 901453: a deploy / merge option on a decision a bot raised from chat goes
@@ -196,11 +270,44 @@ export function applyDecision(
         const reverted = loadObjective(db, fresh.id)
         if (reverted) deps.broadcast(reverted)
       } catch { /* best effort */ }
-      const failText = decisionOutcomeText({ objectiveId: decision.objective_id, briefing: decision.briefing, chosen, outcome: 'failed', error: msg, note: decision.decision_note })
+      const failText = decisionOutcomeText({ objectiveId: decision.objective_id, loopId: decision.loop_id ?? null, briefing: decision.briefing, chosen, outcome: 'failed', error: msg, note: decision.decision_note })
       try { setOutcome(db, decision.id, 'failed', failText) } catch { /* best effort */ }
     }
   })
   return result
+}
+
+/**
+ * obj 902219 — a decision on a loop as a whole. No card to restart: the choice
+ * goes to the loop's owner bot. A deploy / merge option still goes to the chat
+ * that raised it (obj 901453): only a typed message there can run it.
+ */
+function applyLoopOnly(
+  db: Database.Database,
+  decision: DecisionView,
+  p: { reopen: boolean },
+  deps: ApplyDeps,
+  finish: (outcome: DecisionOutcome, error?: string | null, bot?: string | null, action?: string | null) => ApplyResult,
+): ApplyResult {
+  const action = chatOnlyActionFor(decision)
+  if (action && deps.deliverToChat && !p.reopen) {
+    let to: { name: string } | null = null
+    try {
+      to = deps.deliverToChat(db, decision, action)
+    } catch (err) {
+      console.warn(`[decisions] could not post decision ${decision.id} to its bot's chat:`, err instanceof Error ? err.message : String(err))
+    }
+    if (to) return finish('to_chat', null, to.name, action)
+  }
+  const loop = loadLoop(db, decision.loop_id)
+  if (!loop || (loop.state !== 'open' && loop.state !== 'review') || !deps.deliverToLoop) return finish('recorded')
+  let to: { name: string } | null = null
+  try {
+    to = deps.deliverToLoop(db, decision, loop)
+  } catch (err) {
+    console.warn(`[decisions] could not deliver decision ${decision.id} to loop ${loop.id}:`, err instanceof Error ? err.message : String(err))
+  }
+  return to ? finish('delivered', null, to.name) : finish('recorded')
 }
 
 // ── the hold that waited for this answer (obj 901277) ──

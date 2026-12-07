@@ -55,6 +55,10 @@ describe('CardWakesSection', () => {
     expect(requests[0]).toMatchObject({ url: '/api/agent-chat/agents/example-cto/card-wakes', method: 'GET' })
     expect(sw().getAttribute('aria-checked')).toBe('true')
     expect(host.textContent).toContain('Card wakes')
+    expect(host.textContent).toContain('own-card tools plus its normal chat tools, including any Full Access or approval grants you gave it')
+    expect(host.textContent).toContain('external webhook if one is set up, and are dropped otherwise')
+    expect(host.textContent).not.toContain('no more')
+    expect(host.textContent).not.toContain('the webhook path')
     expect(host.textContent).toContain('Last: card #901, done')
   })
 
@@ -78,6 +82,8 @@ describe('CardWakesSection', () => {
     await act(async () => { await Promise.resolve() })
     expect(requests.at(-1)).toMatchObject({ method: 'PUT', body: { enabled: false } })
     expect(sw().getAttribute('aria-checked')).toBe('false')
+    expect(host.textContent).toContain('This agent is not woken in the app for its cards; alerts only go to an external webhook if one is set up, and are dropped otherwise.')
+    expect(host.textContent).not.toContain('the webhook path')
   })
 
   it('is read-only for a non-admin', async () => {

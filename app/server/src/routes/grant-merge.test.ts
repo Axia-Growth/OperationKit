@@ -53,6 +53,7 @@ interface FakePr {
   updatedHeadSha?: string
   /** obj 901455: commits by sha, as `gh api repos/:repo/commits/:sha` returns them. */
   commits?: Record<string, unknown>
+  labels?: string[]
 }
 const fake: { pr: FakePr; calls: string[][]; statusAtMerge: string | null } = {
   pr: { state: 'OPEN', mergeStateStatus: 'CLEAN', headSha: 'abc1234', rollup: [], required: [] },
@@ -89,7 +90,7 @@ async function fakeExec(file: string, args: string[]): Promise<string> {
     const fields = args[args.indexOf('--json') + 1]
     if (fields === 'state') return p.state
     if (fields === 'headRefOid') return JSON.stringify({ headRefOid: p.headSha })
-    if (fields === 'state,mergeStateStatus') return JSON.stringify({ state: p.state, mergeStateStatus: p.mergeStateStatus })
+    if (fields === 'state,mergeStateStatus,labels') return JSON.stringify({ state: p.state, mergeStateStatus: p.mergeStateStatus, labels: (p.labels ?? []).map(name => ({ name })) })
     if (fields === 'files') {
       if (p.files === 'unreadable') throw new Error('HTTP 502')
       return JSON.stringify({ files: (p.files ?? []).map(f => ({ path: f })) })
@@ -387,6 +388,18 @@ describe('3. CI not green → refused', () => {
   })
 })
 
+describe('3b. obj 902197: a PR labelled hold is never merged by a bot', () => {
+  it('hold label → 409 pr_on_hold, nothing merged, card not closed', async () => {
+    grant()
+    fake.pr.labels = ['On Hold']
+    const id = card()
+    const r = await expectRefused(id, 409, 'pr_on_hold')
+    expect(r.json.error).toContain('"On Hold" label')
+    expect(fake.calls.filter(c => c[1] === 'pr' && c[2] === 'merge')).toHaveLength(0)
+    expect(lastAudit(id)).toMatchObject({ event: 'approval_denied', reason: 'grant_merge:pr_on_hold' })
+  })
+})
+
 describe('4. no active grant → 403, no merge', () => {
   it('no grant at all', async () => {
     const id = card()
@@ -405,6 +418,38 @@ describe('4. no active grant → 403, no merge', () => {
     const g = grant()
     getDb().prepare("UPDATE delegation_grants SET expires_at = datetime('now', '-1 minute') WHERE id = ?").run(g.id)
     await expectRefused(card(), 403, 'no_active_grant')
+  })
+})
+
+describe('4b. obj 902378: an agent-key merge grant covers only the bot\'s OWN cards (same as chat and standing merge)', () => {
+  const ownerAudit = (id: number) => getDb().prepare("SELECT * FROM delegation_audit WHERE objective_id = ? AND reason = 'grant_merge:not_owned'").get(id) as Loose
+
+  it("another bot's card is refused: no merge, no GitHub call, not done, audited", async () => {
+    const g = grant()
+    const id = card()
+    getDb().prepare("UPDATE objectives SET owner_bot = 'Grok: CTO' WHERE id = ?").run(id)
+    const r = await expectRefused(id, 403, 'not_owned')
+    expect(r.json.error).toContain('own cards')
+    expect(fake.calls).toHaveLength(0)
+    expect(ownerAudit(id)).toMatchObject({ event: 'approval_denied', grant_id: g.id, action: 'merge', bot_name: BOT, agent_key_label: 'OpKit' })
+  })
+
+  it('a card no bot owns is refused too', async () => {
+    grant()
+    const id = card()
+    getDb().prepare("UPDATE objectives SET owner_bot = NULL WHERE id = ?").run(id)
+    await expectRefused(id, 403, 'not_owned')
+    expect(fake.calls).toHaveLength(0)
+  })
+
+  it("the bot's own card still merges (pass + green + clean)", async () => {
+    grant()
+    const id = card()
+    const r = await approve(id)
+    expect(r.status).toBe(200)
+    expect(r.json).toMatchObject({ merged: true, status: 'done' })
+    expect(merges()).toHaveLength(1)
+    expect(ownerAudit(id)).toBeUndefined()
   })
 })
 

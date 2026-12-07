@@ -1,7 +1,6 @@
 import { getTurnLimits, installTurnDefaults, longTurnsEnabled, recentTurnJobs, setTurnLimits, TURN_MINUTES_RANGE, TURN_STEPS_RANGE, TurnLimitsError } from '../services/agent-chat/long-turns.js'
 import { Router, type Response } from 'express'
-import { requireAuth, type AuthRequest } from '../middleware/auth.js'
-import { isOwnerBrowserSession } from './agent-chat-delegations.js'
+import { isBrowserAdmin, isBrowserPerson, requireAuth, type AuthRequest } from '../middleware/auth.js'
 import {
   ChatBusyError,
   ChatUnavailableError,
@@ -68,9 +67,10 @@ import {
 } from '../services/agent-chat/bot-workspaces.js'
 import { listWorkspaces } from '../services/workspaces.js'
 import fullAccessRouter, { fullAccessSummaries } from './agent-chat-full-access.js'
+import highAgencyKeysRouter from './agent-chat-high-agency-keys.js'
 import { dropFullAccessForRevokedWorkspaces } from '../services/agent-chat/bot-full-access.js'
 import { getUserWorkspaces } from '../middleware/workspace.js'
-import { logActivity } from './feed.js'
+import { logActivity } from '../services/activity-log.js'
 import { getAttachment, ImageRejected, parseIncomingImages, type IncomingImage } from '../services/agent-chat/attachments.js'
 import { getSandboxScreenshot } from '../services/agent-chat/sandbox-screenshots.js'
 import {
@@ -103,6 +103,10 @@ import { getDevOpsSwitch, setDevOpsSwitch } from '../services/dev-ops/switch.js'
 import { listRepoGrants, setRepoGrant } from '../services/dev-ops/repo-grant.js'
 import { REPO_RIGHTS_SECRET_NAME } from '../services/dev-ops/repo-merge.js'
 import { listDevOpsAudit, writeDevOpsAudit } from '../services/dev-ops/audit.js'
+import { recordSettingChange } from '../lib/setting-changes.js'
+import { readSetting } from '../lib/settings.js'
+import { voiceHardStop, voiceHardStopRefusal } from '../lib/voice-input.js'
+import { VOICE_HARD_STOP_CODE, VOICE_INPUT } from '@operationkit/shared'
 
 /**
  * Built-in agent chat (obj 719987) — /api/agent-chat
@@ -129,6 +133,9 @@ import { listDevOpsAudit, writeDevOpsAudit } from '../services/dev-ops/audit.js'
  *   GET    /agents/:slug/high-agency   this bot's High Agency setting, wake times and last wake (obj 900748)
  *   PUT    /agents/:slug/high-agency   admin: High Agency on/off, level 1-10 (obj 900794), workspace, permissions
  *   POST   /agents/:slug/high-agency/wake  admin: one wake now (works while off, to try it)
+ *   GET    /high-agency                bots with High Agency configured, one row each (obj 902337,
+ *                                      routes/agent-chat-high-agency-keys.ts, which also holds the
+ *                                      agent-key branch of GET/PUT /agents/:slug/high-agency)
  *   GET    /agents/:slug/card-wakes    needs_agent card wakes: on/off (default on) + recent wakes (obj 901328)
  *   PUT    /agents/:slug/card-wakes    admin: {enabled} — turn this bot's card wakes off / back on
  *   GET    /agents/:slug/secret-access       admin: this bot's secret grants in one workspace + suggested hosts (obj 901484)
@@ -188,6 +195,8 @@ router.use(fullAccessRouter)
 router.use(botWorkRouter)
 // obj 901764: outcome-first intake — proposed breakdowns the person approves, and standing outcome rules.
 router.use(outcomeIntakeRouter)
+// obj 902337: High Agency for named agent keys (connector read/set); every other caller falls through unchanged.
+router.use(highAgencyKeysRouter)
 
 /** What the bot list shows about a bot's workspace access; workspace names only where the caller may see them. */
 interface WorkspaceAccessSummary { mode: 'restricted' | 'unrestricted'; workspaces: string[]; count: number }
@@ -750,7 +759,7 @@ router.put('/agents/:slug/repo-rights', (req: AuthRequest, res) => {
   if (!adminSessionOr403(req, res)) return
   // Stricter than the other bot settings: the browser cookie itself must be there.
   // An admin's Bearer JWT (a script holding a token) may not hand the bot a repo.
-  if (!signedInBrowser(req)) {
+  if (!isBrowserPerson(req)) {
     res.status(403).json({ error: 'Only an admin signed in to the app in the browser can change GitHub repo rights.', code: 'admin_only' })
     return
   }
@@ -1160,6 +1169,20 @@ router.post('/agents/:slug/messages', async (req: AuthRequest, res) => {
     return
   }
   const clientMsgId = typeof rawId === 'string' ? rawId : undefined
+  // obj 901870: a dictated message. Voice is an input method, never an
+  // approval: one that names a hard stop (money, credentials, Cloudflare DNS /
+  // Access, a deploy) is refused here and nothing is stored or run.
+  const rawInput = req.body?.input
+  if (rawInput !== undefined && rawInput !== null && rawInput !== 'typed' && rawInput !== VOICE_INPUT) {
+    res.status(400).json({ error: 'input must be "voice" or "typed"' })
+    return
+  }
+  const voice = rawInput === VOICE_INPUT
+  const voiceStop = voice && !continueFrom ? voiceHardStop(text) : null
+  if (voiceStop) {
+    res.status(409).json({ error: voiceHardStopRefusal(voiceStop), code: VOICE_HARD_STOP_CODE, hard_stop: voiceStop.key })
+    return
+  }
   // obj 901329: a response that closes before we answer (tab closed, page
   // reloaded, network blip, the client's own 240s UI timeout, a proxy hanging
   // up) is NOT the person pressing Stop. The turn is never bound to this
@@ -1178,8 +1201,8 @@ router.post('/agents/:slug/messages', async (req: AuthRequest, res) => {
     // refusing it; the turn that follows the running one delivers it, in order.
     // obj 901393: the server's own stamp of "the owner typed this in the browser",
     // from how THIS request authenticated — never from the body.
-    const ownerBrowser = isOwnerBrowserSession(req)
-    const r = await submitMessage({ userId: req.user!.id, username: req.user!.username, agent: a, text, images, lane, clientMsgId, continueFrom, sendAgain: req.body?.send_again === true, ownerBrowser, responseGone: () => disconnectedAt !== null, browserSession: signedInBrowser(req) })
+    const ownerBrowser = isBrowserAdmin(req)
+    const r = await submitMessage({ userId: req.user!.id, username: req.user!.username, agent: a, text, images, lane, clientMsgId, continueFrom, sendAgain: req.body?.send_again === true, ownerBrowser, voice, responseGone: () => disconnectedAt !== null, browserSession: isBrowserPerson(req) })
     if (disconnectedAt !== null) {
       console.log(`[agent-chat] disconnect: turn finished ${Date.now() - disconnectedAt}ms after the response closed (${where}); ${r.messages.length} row(s) stored for the person to see on return`)
       return
@@ -1296,10 +1319,6 @@ function ownDraft(req: AuthRequest, res: Response): DraftRow | null {
   return d
 }
 
-function signedInBrowser(req: AuthRequest): boolean {
-  return !!req.cookies?.token && req.authVia !== 'agent_api_key' && req.authVia !== 'legacy_api_key'
-}
-
 router.put('/drafts/:id', (req: AuthRequest, res) => {
   const d = ownDraft(req, res)
   if (!d) return
@@ -1335,7 +1354,7 @@ const draftsInFlight = new Set<number>()
  * person's own account, and only if it is still the account it was made for.
  */
 router.post('/drafts/:id/send', async (req: AuthRequest, res) => {
-  if (!signedInBrowser(req)) {
+  if (!isBrowserPerson(req)) {
     res.status(403).json({ error: 'Only the person, signed in to the app, can send a draft' })
     return
   }
@@ -1381,7 +1400,7 @@ router.post('/drafts/:id/discard', async (req: AuthRequest, res) => {
   }
   // Also remove the copy in the Gmail Drafts folder. Best effort: the chat draft
   // is discarded either way, and a leftover Gmail draft never sends by itself.
-  if (d.kind === 'email' && (d.payload as EmailDraft).remote_id && signedInBrowser(req)) {
+  if (d.kind === 'email' && (d.payload as EmailDraft).remote_id && isBrowserPerson(req)) {
     try { await resolveDelivery(req.user!.id, d.connector)?.discardEmail(d.payload as EmailDraft) } catch { /* left in Gmail Drafts */ }
   }
   setDraftStatus(d.id, 'discarded')
@@ -1398,7 +1417,12 @@ router.put('/settings', (req: AuthRequest, res) => {
   const b = (req.body ?? {}) as { demo?: unknown; default_provider?: unknown }
   if (b.demo !== undefined) {
     const on = b.demo === true
+    const before = readSetting(getDb(), 'agent_chat_demo')
     setSetting('agent_chat_demo', on ? '1' : '0')
+    recordSettingChange(getDb(), {
+      key: 'agent_chat_demo', oldValue: before, newValue: on ? '1' : '0',
+      actor: `user:${req.user.id}`, actorUserId: req.user.id, via: 'PUT /api/agent-chat/settings',
+    })
     if (on) {
       try {
         seedDemoKnowledge()
@@ -1414,7 +1438,12 @@ router.put('/settings', (req: AuthRequest, res) => {
       res.status(400).json({ error: `default_provider must be one of ${CHAT_PROVIDERS.join(', ')} (or empty for automatic)` })
       return
     }
+    const before = readSetting(getDb(), 'agent_chat_default_provider')
     setSetting('agent_chat_default_provider', p)
+    recordSettingChange(getDb(), {
+      key: 'agent_chat_default_provider', oldValue: before, newValue: p,
+      actor: `user:${req.user.id}`, actorUserId: req.user.id, via: 'PUT /api/agent-chat/settings',
+    })
   }
   res.json({ demo: isDemoOn(), default_provider: installDefaultProvider() })
 })

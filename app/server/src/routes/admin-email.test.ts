@@ -25,8 +25,8 @@ vi.mock('../services/branding-config.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../services/branding-config.js')>()),
   isCustomized: () => false,
 }))
-vi.mock('./branding.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('./branding.js')>()),
+vi.mock('../services/branding-assets.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../services/branding-assets.js')>()),
   findLogo: () => null,
 }))
 

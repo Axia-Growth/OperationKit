@@ -25,6 +25,7 @@ import { decryptSecret } from './secrets-crypto.js'
 import { isServerOnlySecretKey, logAccess, touchLastUsed } from './secrets-store.js'
 import { MIN_SECRET_LEN, redactText } from './secret-redaction.js'
 import { isSeatSecretKey } from './secrets-store.js'
+import { allowlistedHost, BlockedUrlError, guardedFetch } from './outbound-guard.js'
 
 export interface BrokerPolicyEntry {
   hosts: string[]
@@ -411,11 +412,18 @@ export interface BrokerHttpOutcome {
 }
 
 type FetchLike = (url: string, init: RequestInit) => Promise<Response>
-let fetchImpl: FetchLike = (url, init) => fetch(url, init)
+/**
+ * The real transport (obj 902541): resolved-address check, then safe-fetch with
+ * loopback off, so an allowed host name that resolves to (or rebinds to) a
+ * private, loopback, link-local or metadata address is refused. Redirects are
+ * never followed (`redirect: 'manual'` below): a 3xx goes back to the caller.
+ */
+const guardedBrokerFetch = (): FetchLike => guardedFetch({ timeoutMs: timeoutMs(), maxBodyBytes: MAX_UPSTREAM_BODY, maxRedirects: 0 })
+let fetchImpl: FetchLike | null = null
 
-/** Test seam: route outbound requests to a fake. */
+/** Test seam: route outbound requests to a fake. `null` = the guarded transport. */
 export function setBrokerFetchForTests(f: FetchLike | null): void {
-  fetchImpl = f ?? ((url, init) => fetch(url, init))
+  fetchImpl = f
 }
 
 function collectNames(s: string, into: Set<string>): void {
@@ -441,6 +449,8 @@ function walkStrings(v: unknown, fn: (s: string) => string): unknown {
 }
 
 const MAX_REQUEST_BODY = 1024 * 1024
+/** Hard cap on an upstream body we will buffer at all (the reply is cut to maxResponseBytes after redaction). */
+const MAX_UPSTREAM_BODY = 64 * 1024 * 1024
 export const maxResponseBytes = () => Number(process.env.CC_SECRETS_BROKER_MAX_RESPONSE_BYTES) || 2 * 1024 * 1024
 const timeoutMs = () => Number(process.env.CC_SECRETS_BROKER_TIMEOUT_MS) || 30_000
 
@@ -518,6 +528,8 @@ export async function executeHttp(req: BrokerHttpRequest, caller: Caller): Promi
 
   // Policy + visibility per secret. IP literals only if listed exactly.
   const policy = getBrokerPolicy()
+  /** The allowlist entries that admitted this host (policy or grant). The request is rebuilt from one of them. */
+  const admitting: string[] = []
   const values = new Map<string, string>()
   const redactMap = new Map<string, string>()
   for (const name of names) {
@@ -534,6 +546,9 @@ export async function executeHttp(req: BrokerHttpRequest, caller: Caller): Promi
       if (!g || grantRefusal(name, host, method, g)) {
         return reject(403, (g && grantRefusal(name, host, method, g)) || refusal, audit)
       }
+      admitting.push(...g.hosts)
+    } else if (p) {
+      admitting.push(...p.hosts)
     }
     if (caller.bot && resolved.value.length < MIN_SECRET_LEN) {
       return reject(403, `secret '${name}' is too short to be redacted reliably, so bots cannot use it`, audit)
@@ -558,17 +573,25 @@ export async function executeHttp(req: BrokerHttpRequest, caller: Caller): Promi
     if (Buffer.byteLength(body) > MAX_REQUEST_BODY) return reject(413, 'request body too large', audit)
   }
   // Final guard: the substituted URL must still point at the validated host.
+  let substituted: URL
   try {
-    if (new URL(url).hostname.toLowerCase() !== host) return reject(400, 'url host changed after substitution', audit)
+    substituted = new URL(url)
+    if (substituted.hostname.toLowerCase() !== host) return reject(400, 'url host changed after substitution', audit)
   } catch {
     return reject(400, 'url is not valid after substitution', audit)
   }
+  // obj 902541: the request goes to the allowlist entry's host, never to the
+  // caller's text: https://<entry host>/<path + query>. Port is 443 (checked above).
+  const dialHost = allowlistedHost(host, admitting)
+  if (!dialHost) return reject(403, `destination host '${host}' is not allowed`, audit)
+  const outbound = `https://${dialHost}/${substituted.pathname.slice(1)}${substituted.search}`
 
   const scrub = (s: string) => redactText(s, redactMap)
   let upstream: Response
   try {
-    upstream = await fetchImpl(url, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs()) })
+    upstream = await (fetchImpl ?? guardedBrokerFetch())(outbound, { method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs()) })
   } catch (err) {
+    if (err instanceof BlockedUrlError) return reject(403, err.message, audit)
     const msg = err instanceof Error ? `${err.name}: ${err.message}` : 'unknown error'
     audit.status = 'upstream_error'
     return { httpStatus: 502, body: { error: 'upstream request failed', detail: scrub(msg).text }, audit }
@@ -592,7 +615,13 @@ export async function executeHttp(req: BrokerHttpRequest, caller: Caller): Promi
       omitted = 'binary response bodies are not returned (they cannot be redacted)'
       try { await upstream.body?.cancel() } catch { /* ignore */ }
     } else {
-      const buf = Buffer.from(await upstream.arrayBuffer())
+      let buf: Buffer
+      try {
+        buf = Buffer.from(await upstream.arrayBuffer())
+      } catch {
+        audit.status = 'upstream_error'
+        return { httpStatus: 502, body: { error: 'upstream response could not be read (or was larger than the broker accepts)' }, audit }
+      }
       const cap = maxResponseBytes()
       truncated = buf.length > cap
       // Redact the WHOLE body, then cut: cutting first could split a value at

@@ -6,6 +6,15 @@ obj 900270 / PR #649), a client that is still connected keeps showing the **old*
 reconnects. Only refresh or restart a client **after an approved release is live**. Refreshing
 before that changes nothing, and restarting a shared connector mid-release interrupts every bot on it.
 
+**Every release that adds a tool needs a refresh.** Clients must re-read `tools/list`; a tool the
+server added is invisible to a client until it does. Grok Bot: reconnect the connector (or toggle
+it off and on), or start a new chat. Example: obj 902335 added `update_loop`, `loop_summary`,
+`get_loop_timeline`, `loops_status` and `create_pr` on `update_objective`, and obj 902338 added
+`loop_feed` (the Feed page's order with cursor paging); a connector that connected before that
+release shows none of them. Quick check after a refresh: ask the client to
+call `loops_status` (it answers `{ enabled }` even while loops are switched off), and compare the
+tool count with the server's (`tools/list`, below; 71 tools with the full set of scopes).
+
 ## 1. Is the install actually on the release?
 
 A client can only show what the server it talks to serves. Check that server first (no key needed):
@@ -97,8 +106,40 @@ of that install, or an approved change to the URL the connector points at.
 Changing a shared connector's config, URL, key or wrapper package is an install change. It needs
 the owner's approval, the same as a deploy. A worker card documents it and stops there.
 
+## High Agency tools (obj 902337)
+
+The release that adds `get_high_agency`, `list_high_agency` and `set_high_agency` needs the same refresh. Check
+the server first:
+
+```bash
+curl -s -X POST "$BASE/api/mcp" \
+  -H "Authorization: Bearer $CC_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | jq -r '.result.tools[].name' | grep high_agency
+```
+
+A `board:read` key sees `get_high_agency` and `list_high_agency`. `set_high_agency` is listed only for a key
+holding `agents:admin`, which no existing key has: a connector without it calling `set_high_agency` gets
+`missing_scope: agents:admin`, which is correct, not a stale schema. There is no wake-now tool on purpose.
+
 ## Until the client is refreshed
 
 REST always reflects the running server: `POST /api/objectives {"owner_bot": "<your exact Grok
 bot name>"}` or `PUT /api/objectives/{id} {"owner_bot": …}`. Use it for anything the cached MCP
 schema cannot express yet.
+
+## Decisions (obj 902336)
+
+The decision tools are a typical "new tool after a release" case. After the release is live and the
+client reconnects, `tools/list` shows `list_decisions` and `get_decision` to any key with
+`board:read`. `answer_decision` appears only for a key that holds `board:decide`: `tools/list` hides
+a tool whose scope the key lacks, so a connector on an existing key (including a shared connector
+key) will not show it at all. That is expected, not a stale cache. Existing keys never gain the
+scope: the person mints a new key in Settings → You → Agent keys with `board:decide` ticked (it is
+unchecked by default and warns "lets this key answer decisions as you"), then the connector is
+pointed at that key, which is an install change needing the owner's approval like any key change.
+
+Decisions belong to the person. An assistant relays the person's choice with a `note_for_audit`
+that quotes what they said; it never guesses an answer. A check that changes nothing:
+`answer_decision {id, choice, note_for_audit, dry_run: true}`. Until the client is refreshed, the
+same calls work over REST: `GET /api/decisions/queue`, `GET /api/decisions/{id}`,
+`POST /api/decisions/{id}/decide`.

@@ -51,6 +51,7 @@ import {
   type FullAccessSwitch,
 } from '@operationkit/shared'
 import { getDb } from '../../db/index.js'
+import { highAgencyRoutineName } from '../../../../shared/high-agency.js'
 import { botGrantedWorkspace, getBotWorkspaceAccess, personaOwnershipBlocked, WORKSPACE_SLUG_RE } from './bot-workspaces.js'
 
 export class FullAccessError extends Error {
@@ -595,7 +596,7 @@ export function cardSessionFullAccess(cardId: number, targetWorkspace: string | 
     const slug = card.agent_context
     const ownWake =
       card.routine_id != null &&
-      (db.prepare('SELECT name FROM routines WHERE id = ?').get(card.routine_id) as { name?: string } | undefined)?.name === `high-agency:${slug}`
+      (db.prepare('SELECT name FROM routines WHERE id = ?').get(card.routine_id) as { name?: string } | undefined)?.name === highAgencyRoutineName(slug)
     if (ownWake) return slug
     const filed = db.prepare('SELECT user_id FROM agent_chat_cards WHERE objective_id = ? AND agent_slug = ?').get(cardId, slug) as { user_id: number } | undefined
     if (filed && isAdmin(filed.user_id)) return slug

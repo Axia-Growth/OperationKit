@@ -30,9 +30,10 @@
  */
 import fs from 'fs'
 import type { Database } from 'better-sqlite3'
-import type { Objective } from '@operationkit/shared'
+import { clip, type Objective } from '@operationkit/shared'
 import { sumResultEventsFromContent } from './session-usage.js'
 import { parseAgyResult } from './antigravity-engine.js'
+import { readSetting } from '../lib/settings.js'
 
 export const FRESH_SEEDED_REASON = 'fresh_seeded_after_cap'
 export const CHAIN_RESET_EVENT_TYPE = 'chain_reset'
@@ -46,16 +47,6 @@ export interface ResumeCapConfig {
   tokens: number
   /** Resumes in the chain at/above which the next respawn is fresh-seeded. 0 = trigger off. */
   rounds: number
-}
-
-function readSetting(db: Database | null, key: string): string | null {
-  if (!db) return null
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value ?? null
-  } catch {
-    return null
-  }
 }
 
 function nonNegInt(raw: string | null | undefined): number | null {
@@ -155,10 +146,8 @@ export function describeCapDetail(d: ResumeCapDecision, priorReason?: string | n
 const FIELD_CAP = 4000
 const MAX_TASK_ROWS = 25
 
-function clip(text: string | null | undefined, cap = FIELD_CAP): string {
-  const s = (text ?? '').trim()
-  if (s.length <= cap) return s
-  return s.slice(0, cap) + `\n…[truncated ${s.length - cap} chars]`
+function clipField(text: string | null | undefined, cap = FIELD_CAP): string {
+  return clip(text ?? '', cap, { trim: true, fitWithinMax: false, suffix: n => `\n…[truncated ${n} chars]` })
 }
 
 interface SummaryRow {
@@ -199,8 +188,8 @@ export function buildSeededSummary(db: Database, objective: Pick<Objective, 'id'
 
   const out: string[] = []
   out.push(`## Card goal\n\n#${row.id} — ${row.title}`)
-  if (row.description?.trim()) out.push(`### Description\n\n${clip(row.description)}`)
-  if (row.completion_goal?.trim()) out.push(`### Completion goal\n\n${clip(row.completion_goal)}`)
+  if (row.description?.trim()) out.push(`### Description\n\n${clipField(row.description)}`)
+  if (row.completion_goal?.trim()) out.push(`### Completion goal\n\n${clipField(row.completion_goal)}`)
 
   out.push(`## Current state\n\nStatus: ${row.status}`)
 
@@ -230,10 +219,10 @@ export function buildSeededSummary(db: Database, objective: Pick<Objective, 'id'
   if (row.ai_review_verdict || row.ai_review_findings) {
     out.push(
       `## Last review findings\n\nVerdict: ${row.ai_review_verdict ?? 'n/a'}` +
-        (row.ai_review_findings?.trim() ? `\n\n${clip(row.ai_review_findings)}` : ''),
+        (row.ai_review_findings?.trim() ? `\n\n${clipField(row.ai_review_findings)}` : ''),
     )
   }
-  if (row.last_session_summary?.trim()) out.push(`## Last session summary\n\n${clip(row.last_session_summary)}`)
+  if (row.last_session_summary?.trim()) out.push(`## Last session summary\n\n${clipField(row.last_session_summary)}`)
 
   if (children.length) {
     out.push(`## Task rows (child cards)\n\n${children.map((c) => `- #${c.id} [${c.status}] ${c.title}`).join('\n')}`)

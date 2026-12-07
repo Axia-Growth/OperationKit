@@ -24,7 +24,6 @@ vi.mock('../hooks/useWorkspaces', () => ({
 }))
 vi.mock('./CommandPalette', () => ({ CommandPalette: () => null }))
 vi.mock('./AlertBell', () => ({ AlertBell: () => null }))
-vi.mock('../lib/optional-pages', () => ({ HAS_CHAT_PAGE: true }))
 
 function Boom(): never {
   throw new Error('widget exploded')

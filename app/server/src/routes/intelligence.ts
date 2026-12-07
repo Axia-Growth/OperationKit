@@ -1,8 +1,6 @@
 import { Router } from 'express'
-import { getDb } from '../db/index.js'
 import { requireAuth, requireAdmin, type AuthRequest } from '../middleware/auth.js'
 import {
-  getIntelForObjective,
   getRecentIntel,
   getActiveBlockers,
   getFileConflicts,

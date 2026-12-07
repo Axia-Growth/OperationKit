@@ -51,6 +51,7 @@ import {
   type RunResult,
 } from './daily-retro-config.js'
 import { detectCandidates } from './daily-retro-scan.js'
+import { carryLegacyFingerprints } from './daily-retro.detect.js'
 import {
   anthropicLensRunner,
   buildObjectivePayload,
@@ -268,6 +269,8 @@ export async function runDailyRetro(opts: RunOptions = {}): Promise<RunResult> {
 
   // Ledger: a fingerprint EVER proposed is never re-proposed. Held candidates
   // are absent from the ledger by construction, so they do resurface.
+  // obj 902541: fingerprints moved from sha1 to sha256; re-key old ledger rows first.
+  carryLegacyFingerprints(db, DSR_PROJECT)
   const ledgerHas = db.prepare('SELECT 1 FROM dsr_fingerprints WHERE fingerprint = ?')
   const fresh = aboveFloor.filter(c => !ledgerHas.get(c.fingerprint))
   base.above_floor = fresh.length

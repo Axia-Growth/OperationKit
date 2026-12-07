@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
+import { NeedsYouBadge } from '../decisions/NeedsYouBadge'
+import { resetNeedsYouStoreForTests } from '../decisions/needsYouStore'
 
 /* obj 900798 — the Bots sidebar on the screen: pinned rail, sections,
    previews + unread dots, the left filter, and the per-bot context menu.
@@ -54,6 +56,8 @@ let sb: { sections: { id: number; name: string; position: number; collapsed: boo
 let problems: { slug: string; file: string; errors: string[]; status?: 'needs_fixing'; withheld?: 'builtin' | 'demo' }[] | undefined
 let calls: { url: string; method: string; body: unknown }[] = []
 let nextSection = 10
+let needsCount: { count: number; by_bot?: Record<string, number>; other?: number } = { count: 0, by_bot: {}, other: 0 }
+let mountWithBadge = false
 let root: Root
 let host: HTMLDivElement
 
@@ -64,17 +68,19 @@ function mount(path = '/chat') {
   return import('./AgentChatPage').then(({ AgentChatPage }) => {
     root.render(
       <MemoryRouter initialEntries={[path]}>
+        {mountWithBadge && <NeedsYouBadge />}
         <Routes>
-          <Route path="/chat" element={<AgentChatPage />} />
-          <Route path="/chat/:slug" element={<AgentChatPage />} />
+          <Route path="/chat" element={<AgentChatPage workspace="ws" />} />
+          <Route path="/chat/:slug" element={<AgentChatPage workspace="ws" />} />
+          <Route path="/needs-you" element={<p data-testid="needs-you-page">Needs you page</p>} />
         </Routes>
       </MemoryRouter>,
     )
   })
 }
 
-const nav = () => host.querySelector('nav[aria-label="Bots"]')!
-const rail = () => [...host.querySelectorAll('section[aria-label="Pinned bots"] button')].map(b => b.getAttribute('title'))
+const nav = () => host.querySelector('nav[aria-label="Agents"]')!
+const rail = () => [...host.querySelectorAll('section[aria-label="Pinned agents"] button')].map(b => b.getAttribute('title'))
 const sectionNames = (sel = 'section') => [...nav().querySelectorAll(sel)].map(s => s.getAttribute('aria-label'))
 const rowsIn = (title: string) =>
   [...(nav().querySelector(`section[aria-label="${title}"]`)?.querySelectorAll('li[data-bot]') ?? [])].map(li => li.getAttribute('data-bot'))
@@ -96,6 +102,9 @@ beforeEach(() => {
   problems = undefined
   calls = []
   nextSection = 10
+  needsCount = { count: 0, by_bot: {}, other: 0 }
+  mountWithBadge = false
+  resetNeedsYouStoreForTests()
   agents = [agent('dev-bot', 'Dev Bot'), agent('marketing-bot', 'Marketing Bot'), agent('ops-bot', 'Ops Bot'), agent('helper', 'Helper', 'builtin')]
   sb = {
     sections: [
@@ -158,6 +167,13 @@ beforeEach(() => {
       return json({ section: sb.sections.find(s => s.id === id), ...sb })
     }
     if (url === '/api/agent-chat/sidebar') return json(sb)
+    if (url === '/api/decisions/queue/count') return json(needsCount)
+    if (url.startsWith('/api/agent-chat/bot-status')) {
+      // Card-based counts that DISAGREE with the decisions on purpose: the rows must follow the decisions.
+      const entry = (slug: string, needs: number) => ({ slug, state: needs ? 'waiting' : 'idle', line: needs ? `${needs} need you` : 'Idle', focus_id: null, counts: { running: 0, review: 0, queued: 0, done: 0, needs_you: needs } })
+      return json({ bots: { 'dev-bot': entry('dev-bot', 4), 'marketing-bot': entry('marketing-bot', 3), 'ops-bot': entry('ops-bot', 0), helper: entry('helper', 0) }, needs_you_total: 7 })
+    }
+    if (url.startsWith('/api/sessions')) return json({ sessions: [{ key: 'card:1', kind: 'card' }] })
     const cfg = url.match(/^\/api\/agent-chat\/agents\/([^/]+)\/config$/)
     if (cfg && method === 'PUT') {
       const a = agents.find(x => x.slug === cfg[1])!
@@ -188,9 +204,9 @@ describe('layout', () => {
     await mount()
     await settle()
     expect(rail()).toEqual(['Ops Bot'])
-    expect(sectionNames('section[aria-label]:not([aria-label="Pinned bots"])')).toEqual(['Development', 'Marketing', 'Other bots'])
+    expect(sectionNames('section[aria-label]:not([aria-label="Pinned agents"])')).toEqual(['Development', 'Marketing', 'Other agents'])
     expect(rowsIn('Development')).toEqual(['dev-bot'])
-    expect(rowsIn('Other bots')).toEqual(['marketing-bot', 'helper'])
+    expect(rowsIn('Other agents')).toEqual(['marketing-bot', 'helper'])
     // A pinned bot is in the rail, not repeated as a row.
     expect(row('ops-bot')).toBeNull()
   })
@@ -375,7 +391,7 @@ describe('the per-bot context menu', () => {
     await openMenu('dev-bot')
     menuItem('Delete')!.click()
     await settle(4)
-    confirmBtn('Delete bot')!.click()
+    confirmBtn('Delete agent')!.click()
     await settle()
     expect(writes()).toContainEqual({ url: '/api/agent-chat/agents/dev-bot', method: 'DELETE', body: null })
     expect(row('dev-bot')).toBeNull()
@@ -404,7 +420,7 @@ describe('section management', () => {
     ok.click()
     await settle()
     expect(writes()).toContainEqual({ url: '/api/agent-chat/sidebar/sections/1', method: 'DELETE', body: null })
-    expect(rowsIn('Other bots')).toContain('dev-bot')
+    expect(rowsIn('Other agents')).toContain('dev-bot')
   })
 
   it('Move down reorders the sections', async () => {
@@ -415,14 +431,14 @@ describe('section management', () => {
     menuItem('Move down')!.click()
     await settle()
     expect(writes()).toContainEqual({ url: '/api/agent-chat/sidebar/sections/order', method: 'PUT', body: { ids: [2, 1] } })
-    expect(sectionNames('section[aria-label]:not([aria-label="Pinned bots"])')).toEqual(['Marketing', 'Development', 'Other bots'])
+    expect(sectionNames('section[aria-label]:not([aria-label="Pinned agents"])')).toEqual(['Marketing', 'Development', 'Other agents'])
   })
 })
 
 /* obj 900866 — the pending badge (count, live, clears on open) and the New bot button. */
 describe('pending badge (obj 900866)', () => {
   const badge = (slug: string) => row(slug)?.querySelector('[data-pending-badge]') as HTMLElement | null
-  const tile = (name: string) => host.querySelector(`section[aria-label="Pinned bots"] button[title="${name}"]`) as HTMLButtonElement | null
+  const tile = (name: string) => host.querySelector(`section[aria-label="Pinned agents"] button[title="${name}"]`) as HTMLButtonElement | null
   const ping = async (slug: string) => {
     const { dispatchServerMessage } = await import('../../hooks/useWebSocket')
     dispatchServerMessage({ type: 'agent_chat_unread', payload: { user_id: 2, agent_slug: slug } })
@@ -441,18 +457,17 @@ describe('pending badge (obj 900866)', () => {
     expect(badge('dev-bot')).toBeNull()
   })
 
-  it('says how many replies are waiting in the header, and that line opens the Unread filter', async () => {
+  it('obj 902547: the header has no "replies waiting" line; the row badges stay and Unread still filters', async () => {
     Object.assign(sb.bots['marketing-bot'], { unread: true, unread_count: 2 })
     Object.assign(sb.bots['dev-bot'], { unread: true, marked_unread: true, unread_count: 0 })
     await mount()
     await settle()
-    const line = [...host.querySelectorAll('button')].find(b => b.textContent === '3 replies waiting on you')!
-    expect(line).toBeDefined()
-    line.click()
+    expect(host.textContent).not.toMatch(/repl(y|ies) waiting on you/)
+    expect(badge('marketing-bot')!.textContent).toBe('2')
+    ;([...host.querySelectorAll('button[aria-pressed]')].find(b => b.textContent?.startsWith('Unread')) as HTMLButtonElement).click()
     await settle(4)
-    expect(host.querySelector('button[aria-pressed="true"]')!.textContent).toContain('Unread')
     expect(rowsIn('Development')).toEqual(['dev-bot'])
-    expect(rowsIn('Other bots')).toEqual(['marketing-bot'])
+    expect(rowsIn('Other agents')).toEqual(['marketing-bot'])
   })
 
   it('a collapsed section shows the count of waiting replies inside it', async () => {
@@ -530,8 +545,8 @@ describe('pending badge (obj 900866)', () => {
 })
 
 describe('New bot button (obj 900866)', () => {
-  const newBot = () => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'New bot') as HTMLButtonElement | undefined
-  const aside = () => host.querySelector('nav[aria-label="Bots"]')!.parentElement!
+  const newBot = () => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'New agent') as HTMLButtonElement | undefined
+  const aside = () => host.querySelector('nav[aria-label="Agents"]')!.parentElement!
 
   it('is a visible, filled primary in the Bots header for an admin, and the only one in the sidebar', async () => {
     role = 'admin'
@@ -539,7 +554,7 @@ describe('New bot button (obj 900866)', () => {
     await settle()
     const b = newBot()!
     expect(b).toBeDefined()
-    expect(b.closest('[aria-label="Pinned bots"], [role="menu"]')).toBeNull()
+    expect(b.closest('[aria-label="Pinned agents"], [role="menu"]')).toBeNull()
     expect(b.className).toContain('bg-accent')
     const filled = [...aside().querySelectorAll('button')].filter(x => /(^|\s)bg-accent(\s|$)/.test(x.className))
     expect(filled).toEqual([b])
@@ -561,7 +576,7 @@ describe('New bot button (obj 900866)', () => {
     newBot()!.click()
     await settle(4)
     const dialog = document.body.querySelector('[role="dialog"]')!
-    expect(dialog.textContent).toContain('New bot')
+    expect(dialog.textContent).toContain('New agent')
     const links = [...dialog.querySelectorAll('a[data-new-bot]')].map(a => [a.getAttribute('data-new-bot'), a.getAttribute('href')])
     const { devBotLink } = await import('../agents/CreateAgentGuide')
     expect(links).toEqual([
@@ -591,7 +606,8 @@ describe('New bot button (obj 900866)', () => {
     newBot()!.click()
     await settle(4)
     ;(document.body.querySelector('[role="dialog"] a[data-new-bot="dev"]') as HTMLAnchorElement).click()
-    await settle()
+    // Opening the Dev bot is a router navigation: wait for it, not a fixed tick count (see until()).
+    await until(() => !document.body.querySelector('[role="dialog"]') && !!host.querySelector('textarea')?.value)
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     const { CREATE_PROMPTS } = await import('../agents/CreateAgentGuide')
     const box = host.querySelector('textarea') as HTMLTextAreaElement
@@ -661,7 +677,7 @@ describe('Full access badge', () => {
 
 describe('bots that need fixing (obj 900954)', () => {
   const broken = { slug: 'kb-setup', file: '/data/agents/kb-setup', errors: ['agent.md must start with a --- front matter block'], status: 'needs_fixing' as const, withheld: 'builtin' as const }
-  const panel = () => host.querySelector('section[aria-label="Bots that need fixing"]')
+  const panel = () => host.querySelector('section[aria-label="Agents that need fixing"]')
 
   it('shows an admin the broken bot, why, and that the built-in was not loaded instead', async () => {
     role = 'admin'
@@ -673,7 +689,7 @@ describe('bots that need fixing (obj 900954)', () => {
     expect(rows[0].textContent).toContain('agent.md must start with a --- front matter block')
     expect(rows[0].textContent).toContain('The built-in version was not loaded in its place.')
     expect(rows[0].textContent).toContain('/data/agents/kb-setup')
-    expect(rows[1].textContent).toContain('This bot is off until its file is fixed.')
+    expect(rows[1].textContent).toContain('This agent is off until its file is fixed.')
     expect(rows[1].textContent).not.toContain('built-in')
     // A broken bot is not a chat row.
     expect(row('kb-setup')).toBeNull()
@@ -691,5 +707,70 @@ describe('bots that need fixing (obj 900954)', () => {
     await mount()
     await settle()
     expect(panel()).toBeNull()
+  })
+})
+
+/* obj 902547 — the Agents page cleanup: the page reads "Agents", the demo
+   switch, the Running work strip and the "replies waiting" line are gone, and
+   there is ONE Needs-you number: the header chip is the nav badge's number
+   (same shared source, GET /api/decisions/queue/count), the rows carry each
+   agent's share, and decisions about no listed agent show as "not tied to an
+   agent" so the parts add up. */
+describe('Agents page cleanup (obj 902547)', () => {
+  const chip = () => host.querySelector('[data-testid="bots-needs-you"]') as HTMLButtonElement | null
+
+  it('reads "Agents": heading, New agent, search box, list landmark', async () => {
+    role = 'admin'
+    await mount()
+    await settle()
+    expect(host.querySelector('h1')?.textContent).toBe('Agents')
+    expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === 'New agent')).toBe(true)
+    expect(host.querySelector('input[placeholder="Search agents"]')).not.toBeNull()
+    expect(host.querySelector('nav[aria-label="Agents"]')).not.toBeNull()
+    expect(host.querySelector('h1')?.textContent).not.toMatch(/\bbots?\b/i)
+  })
+
+  it('has no Demo bot panel, no Running work strip, even for an admin with a workspace picked', async () => {
+    role = 'admin'
+    await mount()
+    await settle()
+    expect(host.textContent).not.toMatch(/demo bot/i)
+    expect(host.textContent).not.toMatch(/Demo mode/)
+    expect(host.textContent).not.toMatch(/Running work/)
+    expect(host.querySelector('[aria-label="Running work"]')).toBeNull()
+    expect(calls.some(c => c.url.startsWith('/api/sessions'))).toBe(false)
+    expect(calls.some(c => c.url === '/api/agent-chat/settings')).toBe(false)
+  })
+
+  it('the header chip equals the nav badge for owned plus unowned decisions, and the rows add up with "other"', async () => {
+    // 5 decisions: 2 on Dev Bot, 1 on Ops Bot, 1 about an agent not in this list, 1 with no agent at all.
+    needsCount = { count: 5, by_bot: { 'dev-bot': 2, 'ops-bot': 1, 'outside-grok': 1 }, other: 1 }
+    mountWithBadge = true
+    await mount()
+    await settle()
+    const nav = host.querySelector('[data-testid="needs-you-badge"]')!
+    expect(nav.getAttribute('data-count')).toBe('5')
+    expect(chip()!.getAttribute('data-count')).toBe('5')
+    expect(chip()!.textContent).toContain('5')
+    expect(chip()!.textContent).toContain('Needs you')
+    expect(host.querySelector('[data-testid="bots-needs-you-other"]')!.textContent).toBe('2 not tied to an agent')
+    // Each row shows its own share on its live line; shares + other = the chip.
+    expect(row('dev-bot')!.textContent).toContain('2 need you')
+    expect(row('marketing-bot')!.textContent).not.toMatch(/need/)
+  })
+
+  it('clicking the header chip opens Needs you', async () => {
+    needsCount = { count: 1, by_bot: {}, other: 1 }
+    await mount()
+    await settle()
+    chip()!.click()
+    await until(() => !!host.querySelector('[data-testid="needs-you-page"]'))
+    expect(host.querySelector('[data-testid="needs-you-page"]')).not.toBeNull()
+  })
+
+  it('no chip when nothing needs the person', async () => {
+    await mount()
+    await settle()
+    expect(chip()).toBeNull()
   })
 })

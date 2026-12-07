@@ -125,7 +125,7 @@ describe('validateDecisionRequest', () => {
     expect(gov.validateDecisionRequest({ ...good, evidence: ['   '] }).ok).toBe(false)
   })
   it('rejects missing recommendation', () => {
-    const { recommendation, ...rest } = good
+    const { recommendation: _recommendation, ...rest } = good
     expect(gov.validateDecisionRequest(rest).ok).toBe(false)
   })
   it('rejects empty options', () => {

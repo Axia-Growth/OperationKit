@@ -196,7 +196,7 @@ export async function requestReReviewForStalePass(
   } catch { /* the activity line is best-effort */ }
   try {
     const { requestAiReview } = await import('./ai-review-backfill.js')
-    const d = deps ?? (await import('../routes/internal-ai-review.js')).defaultAiReviewDeps()
+    const d = deps ?? (await import('./ai-review-service.js')).defaultAiReviewDeps()
     const r = await requestAiReview(db, card.id, d, { requestedBy: 'grant-merge:review_stale' })
     return r.ok ? { cleared, reviewerSessionId: r.reviewer_session_id } : { cleared, reviewerSessionId: null, detail: r.code }
   } catch (err) {

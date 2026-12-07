@@ -5,6 +5,7 @@
  */
 import type Database from 'better-sqlite3'
 import { canonicalWorkspaceSlugIn } from '../../services/workspaces.js'
+import { loadOperatorSeed, type OperatorSeed } from '../operator-seed.js'
 
 /**
  * Phase-0 DDL for Universal Development (schema doc §2.1-§2.5).
@@ -65,7 +66,7 @@ export function initDevelopmentSchema(db: Database.Database): void {
 
       -- work linkage
       objective_id INTEGER REFERENCES objectives(id) ON DELETE SET NULL,
-      promoted_at TEXT,                   -- supersedes example2 bridged_at (D7)
+      promoted_at TEXT,                   -- supersedes the bridge's bridged_at (D7)
       changelog_entry_id INTEGER,         -- -> changelog_entries(id); see note below
 
       -- provenance / lossless migration (schema §1.3)
@@ -102,7 +103,7 @@ export function initDevelopmentSchema(db: Database.Database): void {
   // (it is the side that gets ON DELETE SET NULL).
 
   // ── dev_item_notes — threaded comments (schema §2.2) ────────────────────
-  // Generalises WS `feedback_notes`; example2 gains the capability for free.
+  // Generalises one platform's `feedback_notes`; every platform gains the capability for free.
   // visibility='submitter' is the mechanism for "we fixed your bug" replies
   // surfacing back through the platform embed (P3).
   db.exec(`
@@ -120,7 +121,7 @@ export function initDevelopmentSchema(db: Database.Database): void {
   `)
 
   // ── dev_item_attachments (schema §2.3) ──────────────────────────────────
-  // storage_provider is the zero-copy rule: existing WS/example2 screenshots stay
+  // storage_provider is the zero-copy rule: existing platform screenshots stay
   // in their platform's `feedback-attachments` bucket and are ADDRESSED here,
   // never re-uploaded. New CC-native uploads default to 'local' disk storage
   // under /app/data/dev-item-uploads/<item_id>/ (mentor.ts multer pattern).
@@ -235,48 +236,26 @@ export function initDevelopmentSchema(db: Database.Database): void {
 /**
  * Platform registry seed for Universal Development (migration doc §1.2).
  *
- * VERIFIED at design time: `workspace_repos` and `workspace_integrations` are
- * both count(*)=0 in prod even though `workspaces` has rows — the Config-page
- * UI that writes them has never been used. So this is a real seed, not a
- * verification no-op: without it `dev_items.project` resolves to nothing and
- * the GitHub webhook cannot map a repo back to a workspace.
+ * obj 902485 (audit F21): the rows are no longer hardcoded here. They come from
+ * the operator-only seed (`db/operator-seed.ts` → `app/server/seed.operator.json`,
+ * stripped from the public mirror), so a fresh install seeds NOTHING and this
+ * file names no customer platform. An install that already has rows keeps them:
+ * removing a seed never deletes a row.
  *
- * Idempotency discipline, and the ONE deliberate deviation from migration §1.2:
- * the spec's `ON CONFLICT(workspace,kind) DO UPDATE SET config = excluded.config`
- * would re-run on EVERY boot (initDb is called at every server start) and would
- * therefore WIPE the minted `ingest_token_hash` and any admin-edited
- * allowed_origins every time the process restarts. We use INSERT OR IGNORE
- * instead: the seed establishes the row once, and the row is thereafter owned
- * by the admin/mint path (scripts/mint-dev-ingest-token.ts). Seeding is
- * "create if absent", never "reset to defaults".
+ * Idempotency discipline (unchanged):
+ * - `workspace_repos` has NO unique constraint (only the `id` PK and a
+ *   NON-unique index on `workspace`), so `INSERT OR IGNORE` would append a
+ *   duplicate on every boot. Repos are existence-checked by (workspace, name).
+ * - Integrations are `INSERT OR IGNORE`, never `ON CONFLICT … DO UPDATE`: the row
+ *   is thereafter owned by the admin/mint path (scripts/mint-dev-ingest-token.ts),
+ *   and a boot must not wipe a minted `ingest_token_hash` or admin-edited
+ *   `allowed_origins`. Seed configs carry `ingest_token_hash: ''` — no raw token
+ *   is ever generated, stored or logged by initDb (an empty hash fails closed).
+ * - A row is only seeded into a workspace that already exists (white-label,
+ *   obj 900803), following `workspaces.merged_into` (obj 900667).
  */
-export function seedDevelopmentRegistry(db: Database.Database): void {
-  // obj 900803 (white-label): no workspace is CREATED here any more (this used
-  // to insert the author's `example2` workspace on every boot). The repo and
-  // integration rows below are only seeded into a workspace that already exists
-  // — on a fresh install none of them do, so nothing is seeded; an install that
-  // has these workspaces keeps every existing row untouched (INSERT OR IGNORE /
-  // existence-checked, as before).
+export function seedDevelopmentRegistry(db: Database.Database, seed: OperatorSeed = loadOperatorSeed()): void {
   const workspaceExists = db.prepare('SELECT 1 FROM workspaces WHERE slug = ? LIMIT 1')
-
-  // workspace_repos — the join key between changelog_entries.repo, GitHub
-  // webhook payloads (repository.full_name) and dev_items.project.
-  //
-  // `github` is CORRECTED against the live git remotes rather than copied from
-  // migration §1.2: that doc says `m1keluka/example-project-platform`, but
-  // `git remote get-url origin` in /home/operator/projects/example-project-platform
-  // is `Example-Project/example-project-platform`. This column is matched verbatim
-  // against the webhook's `repository.full_name`, so the doc's value would have
-  // silently failed EVERY repo->workspace resolution. example2's
-  // `EXAMPLE2/example3-platform` was verified the same way and does match.
-  //
-  // Idempotency note: `workspace_repos` has NO unique constraint (only the
-  // `id` PK and a NON-unique index on `workspace` at :1060-1071), so
-  // `INSERT OR IGNORE` — which migration §1.2 prescribes — has nothing to
-  // conflict on and appends a duplicate pair on EVERY boot. Verified: rows grew
-  // 2 -> 4 -> 6 across three initDb() calls. We therefore guard with an
-  // existence check instead of adding a UNIQUE index, which would be a
-  // constraint change to a pre-existing table (out of scope: additive only).
   const repoExists = db.prepare(
     'SELECT 1 FROM workspace_repos WHERE workspace = ? AND name = ? LIMIT 1',
   )
@@ -284,101 +263,19 @@ export function seedDevelopmentRegistry(db: Database.Database): void {
     `INSERT INTO workspace_repos (workspace, name, github, repo_path, stack)
      VALUES (?, ?, ?, ?, ?)`,
   )
-  const repos: Array<[string, string, string, string, string[]]> = [
-    [
-      'example',
-      'example-app',
-      'your-org/example-app',
-      '/home/operator/projects/example-app',
-      ['react', 'express', 'sqlite'],
-    ],
-    [
-      'example-project',
-      'example-project-platform',
-      'Example-Project/example-project-platform',
-      '/home/operator/projects/example-project-platform',
-      ['vite', 'react', 'supabase'],
-    ],
-    [
-      'example2',
-      'example3-platform',
-      'EXAMPLE2/example3-platform',
-      '/home/operator/projects/example3-platform',
-      ['next', 'react', 'supabase'],
-    ],
-  ]
-  for (const [workspace, name, github, repoPath, stack] of repos) {
-    // obj 900667: follow workspaces.merged_into, or the existence check misses
-    // a row the merge moved and re-seeds it into the retired workspace on boot.
-    const ws = canonicalWorkspaceSlugIn(db, workspace)
+  for (const r of seed.workspace_repos) {
+    const ws = canonicalWorkspaceSlugIn(db, r.workspace)
     if (!workspaceExists.get(ws)) continue
-    if (repoExists.get(ws, name)) continue
-    insertRepo.run(ws, name, github, repoPath, JSON.stringify(stack))
+    if (repoExists.get(ws, r.name)) continue
+    insertRepo.run(ws, r.name, r.github, r.repo_path, JSON.stringify(r.stack))
   }
 
-  // workspace_integrations kind='development' (schema §2.6 config shape).
-  //
-  // `ingest_token_hash` is seeded EMPTY on purpose — no raw token is ever
-  // generated, stored or logged by initDb. A token is minted out-of-band by
-  // scripts/mint-dev-ingest-token.ts, which prints the raw value ONCE and
-  // persists only sha256(token) into this config. An empty hash means the
-  // middleware rejects every presented token (401), which is the correct
-  // fail-closed default for a freshly seeded platform.
-  //
-  // `feed_public: false` for BOTH platforms is a deliberate decision for this
-  // wave (overriding migration §1.2's `feed_public: true` for WS): the public
-  // changelog feed is implemented and testable, but no platform's feed is
-  // world-readable until someone explicitly opts in.
   const insertIntegration = db.prepare(
     `INSERT OR IGNORE INTO workspace_integrations (workspace, kind, config, status)
      VALUES (?, 'development', ?, ?)`,
   )
-  const devConfigs: Array<[string, Record<string, unknown>, string]> = [
-    [
-      'example-project',
-      {
-        enabled: true,
-        display_name: 'Example Project',
-        repo: 'Example-Project/example-project-platform',
-        ingest_token_hash: '',
-        ingest_token_prefix: 'dvi_example-project_',
-        allowed_origins: ['https://app.example-project.com'],
-        allow_anonymous: false,
-        feed_public: false,
-        feed_categories: ['feature', 'improvement', 'fix'],
-        attachment_storage: {
-          provider: 'supabase',
-          bucket: 'feedback-attachments',
-          project_url: 'https://your-project-ref.supabase.co',
-        },
-        notify: { provider: 'resend', from: 'notifications@notify.example-project.com' },
-      },
-      'connected',
-    ],
-    [
-      'example2',
-      {
-        enabled: true,
-        display_name: 'Example3',
-        repo: 'EXAMPLE2/example3-platform',
-        ingest_token_hash: '',
-        ingest_token_prefix: 'dvi_example2_',
-        allowed_origins: [],
-        allow_anonymous: false,
-        feed_public: false,
-        feed_categories: ['feature', 'improvement', 'fix'],
-        attachment_storage: {
-          provider: 'supabase',
-          bucket: 'feedback-attachments',
-          project_url: 'https://your-second-project-ref.supabase.co',
-        },
-        notify: { provider: 'none' },
-      },
-      'connected',
-    ],
-  ]
-  for (const [workspace, config, status] of devConfigs) {
-    if (!workspaceExists.get(workspace)) continue
-    insertIntegration.run(workspace, JSON.stringify(config), status)
+  for (const r of seed.development_integrations) {
+    if (!workspaceExists.get(r.workspace)) continue
+    insertIntegration.run(r.workspace, JSON.stringify(r.config), r.status)
   }
 }

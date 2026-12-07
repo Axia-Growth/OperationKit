@@ -13,7 +13,7 @@
  *        master switch: each bot can be turned off on its own afterwards, and a
  *        bot added later starts off.
  *
- * Both writes: an admin signed in in the browser ONLY (isOwnerBrowserSession:
+ * Both writes: an admin signed in in the browser ONLY (isBrowserAdmin:
  * admin + session cookie, no agent key / bearer). Every call is audited
  * (full_auto_audit, one row per bot + one activity line).
  *
@@ -21,10 +21,9 @@
  * services/full-auto.ts.
  */
 import { Router, type Response } from 'express'
-import type { AuthRequest } from '../middleware/auth.js'
+import { isBrowserAdmin, type AuthRequest } from '../middleware/auth.js'
 import { getDb } from '../db/index.js'
-import { isOwnerBrowserSession } from './agent-chat-delegations.js'
-import { logActivity } from './feed.js'
+import { logActivity } from '../services/activity-log.js'
 import { getWorkspace, listWorkspaces } from '../services/workspaces.js'
 import { installedChatBots } from '../services/bots/card-owner.js'
 import { botMayUseWorkspace } from '../services/agent-chat/bot-workspaces.js'
@@ -62,7 +61,7 @@ function payload(req: AuthRequest) {
   return {
     label: FULL_AUTO_LABEL,
     workspaces: fullAutoStatus(db, workspaces, botsInWorkspace),
-    can_manage: isOwnerBrowserSession(req),
+    can_manage: isBrowserAdmin(req),
     hard_stops: FULL_AUTO_HARD_STOPS,
     copy: { not_full_access: FULL_AUTO_NOT_FULL_ACCESS, ships_off: FULL_AUTO_SHIPS_OFF },
   }
@@ -70,7 +69,7 @@ function payload(req: AuthRequest) {
 
 /** Shared checks for both writes. Returns the workspace slug + enabled, or null after answering. */
 function guard(req: AuthRequest, res: Response): { workspace: string; enabled: boolean } | null {
-  if (!isOwnerBrowserSession(req)) {
+  if (!isBrowserAdmin(req)) {
     res.status(403).json({ error: 'Only an admin signed in to the app in the browser can switch Full Auto on or off. A bot or an API key never can.', code: 'owner_only' })
     return null
   }

@@ -139,10 +139,16 @@ export function readArtifact(
 ): ArtifactRead {
   const abs = resolveArtifactPath(objectiveId, relPath)
   const st = fs.statSync(abs)
-  const max = Math.max(1, Math.min(opts.maxBytes ?? MAX_READ_BYTES, MAX_READ_BYTES))
-  let offset = Math.max(0, opts.offset ?? 0)
-  if (opts.tailBytes && opts.tailBytes > 0) offset = Math.max(0, st.size - Math.min(opts.tailBytes, MAX_READ_BYTES))
+  // NaN (a bad query value) falls back to the default instead of reaching
+  // Buffer.alloc as NaN; ±Infinity is clamped by the Math.min/max below as before.
+  const notNaN = (v: number | undefined): number | undefined => (typeof v === 'number' && !Number.isNaN(v) ? v : undefined)
+  const max = Math.max(1, Math.min(notNaN(opts.maxBytes) ?? MAX_READ_BYTES, MAX_READ_BYTES))
+  let offset = Math.max(0, notNaN(opts.offset) ?? 0)
+  const tailBytes = notNaN(opts.tailBytes)
+  if (tailBytes && tailBytes > 0) offset = Math.max(0, st.size - Math.min(tailBytes, MAX_READ_BYTES))
   const length = Math.max(0, Math.min(max, st.size - offset))
+  // Bounded by a constant before anything is allocated (CodeQL js/resource-exhaustion, obj 902541).
+  if (!(length <= MAX_READ_BYTES)) throw new ArtifactError('invalid read range', 400)
   const fd = fs.openSync(abs, 'r')
   let buf: Buffer
   try {

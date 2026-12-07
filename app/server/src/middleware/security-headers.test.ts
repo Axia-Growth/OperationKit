@@ -81,3 +81,41 @@ describe('index.html vs the app CSP', () => {
     expect(fs.existsSync(path.join(clientDir, 'public', 'theme-init.js'))).toBe(true)
   })
 })
+
+const CADDYFILE_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../config/caddy/Caddyfile')
+const HAS_CADDYFILE = fs.existsSync(CADDYFILE_PATH)
+
+function extractBlockCsp(caddyfile: string, blockHeader: RegExp): string | null {
+  const match = blockHeader.exec(caddyfile)
+  if (!match) return null
+  const openIdx = caddyfile.indexOf('{', match.index)
+  if (openIdx < 0) return null
+  let depth = 0
+  let endIdx = -1
+  for (let i = openIdx; i < caddyfile.length; i++) {
+    if (caddyfile[i] === '{') depth++
+    else if (caddyfile[i] === '}') {
+      depth--
+      if (depth === 0) {
+        endIdx = i
+        break
+      }
+    }
+  }
+  if (endIdx < 0) return null
+  const body = caddyfile.slice(openIdx, endIdx + 1)
+  const csp = body.match(/^\s*Content-Security-Policy\s+"([^"]+)"/m)
+  return csp ? csp[1] : null
+}
+
+// Skipped gracefully on OSS builds where config/ is stripped before publish.
+describe.skipIf(!HAS_CADDYFILE)('config/caddy/Caddyfile CSP sync', () => {
+  it('matches CONTENT_SECURITY_POLICY and DESIGN_FRAME_CSP byte-for-byte', () => {
+    const caddyfile = fs.readFileSync(CADDYFILE_PATH, 'utf-8')
+    const allCspLines = caddyfile.match(/^\s*Content-Security-Policy\s+"/gm) ?? []
+    expect(allCspLines).toHaveLength(2)
+
+    expect(extractBlockCsp(caddyfile, /^\s*handle\s+@design_frame\s*\{/m)).toBe(DESIGN_FRAME_CSP)
+    expect(extractBlockCsp(caddyfile, /^\s*handle\s*\{/m)).toBe(CONTENT_SECURITY_POLICY)
+  })
+})

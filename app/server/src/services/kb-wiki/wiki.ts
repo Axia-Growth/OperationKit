@@ -465,7 +465,10 @@ export function compileWiki(kbRoot: string, opts: { now?: Date } = {}): CompileR
   try { current = fs.readFileSync(indexAbs, 'utf8') } catch { /* first compile */ }
   // The `updated` stamp alone never forces a rewrite — only a changed page list does.
   const indexWritten = current === null || bodyOf(current) !== body
-  if (indexWritten) fs.writeFileSync(indexAbs, generatedFrontmatter('Wiki index', 'index', now.toISOString().slice(0, 10)) + body)
+  if (indexWritten) {
+    fs.writeFileSync(indexAbs, generatedFrontmatter('Wiki index', 'index', now.toISOString().slice(0, 10)) + body)
+    noteKbChanged(indexAbs)
+  }
   for (const fn of compileListeners) {
     try { fn(kbRoot) } catch (err) { console.warn(`[kb-wiki] after-compile step failed: ${(err as Error).message}`) }
   }
@@ -514,6 +517,7 @@ export function appendLog(kbRoot: string, entry: LogEntry): void {
   const head = ['# Wiki log', '', 'What changed in this knowledge base, newest first.', ''].join('\n')
   fs.mkdirSync(kbRoot, { recursive: true })
   fs.writeFileSync(abs, `${generatedFrontmatter('Wiki log', 'log', when.toISOString().slice(0, 10))}${head}\n${entries.join('\n\n')}\n`)
+  noteKbChanged(abs)
 }
 
 // ── Reading one page (for the routes) ────────────────────────────────────────

@@ -1,4 +1,4 @@
-import type { Request, Response, NextFunction } from 'express'
+import type { Request, Response, NextFunction, RequestHandler } from 'express'
 import jwt from 'jsonwebtoken'
 import type { User } from '@operationkit/shared'
 import { isApiKey, userFromApiKey } from '../lib/api-keys.js'
@@ -6,6 +6,7 @@ import { resolveAgentKey, touchAgentKey, type AgentKeyPrincipal } from '../lib/a
 import { cfAccessIdentifies } from '../lib/cf-access-identity.js'
 import { getDb } from '../db/index.js'
 import { sessionKbAccessEnabled } from '../lib/session-trust.js'
+import { isBrowserPerson, isBrowserAdmin } from '../lib/message-provenance.js'
 import {
   cardBrowserRequestVerdict,
   isCardBrowserSessionToken,
@@ -262,6 +263,67 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
   next()
 }
 
+export { isBrowserPerson, isBrowserAdmin }
+
+export interface BrowserGuardOptions {
+  error?: string
+  code?: string
+}
+
+/** Express middleware: requires a human signed in via the browser session cookie. */
+export function requireBrowserPerson(req: AuthRequest, res: Response, next: NextFunction): void
+export function requireBrowserPerson(opts: BrowserGuardOptions): RequestHandler
+export function requireBrowserPerson(
+  reqOrOpts: AuthRequest | BrowserGuardOptions,
+  res?: Response,
+  next?: NextFunction,
+): void | RequestHandler {
+  if (res && next) {
+    if (isBrowserPerson(reqOrOpts as AuthRequest)) { next(); return }
+    res.status(403).json({
+      error: 'Only a person signed in to the app in the browser can do this.',
+      code: 'browser_person_only',
+    })
+    return
+  }
+  const opts = reqOrOpts as BrowserGuardOptions
+  return (req: AuthRequest, r: Response, n: NextFunction) => {
+    if (isBrowserPerson(req)) { n(); return }
+    const body: Record<string, string> = {
+      error: opts.error ?? 'Only a person signed in to the app in the browser can do this.',
+    }
+    if (opts.code) body.code = opts.code
+    r.status(403).json(body)
+  }
+}
+
+/** Express middleware: requires an admin signed in via the browser session cookie. */
+export function requireBrowserAdmin(req: AuthRequest, res: Response, next: NextFunction): void
+export function requireBrowserAdmin(opts: BrowserGuardOptions): RequestHandler
+export function requireBrowserAdmin(
+  reqOrOpts: AuthRequest | BrowserGuardOptions,
+  res?: Response,
+  next?: NextFunction,
+): void | RequestHandler {
+  if (res && next) {
+    if (isBrowserAdmin(reqOrOpts as AuthRequest)) { next(); return }
+    res.status(403).json({
+      error: 'Only an admin signed in to the app in the browser can do this.',
+      code: 'admin_browser_only',
+    })
+    return
+  }
+  const opts = reqOrOpts as BrowserGuardOptions
+  return (req: AuthRequest, r: Response, n: NextFunction) => {
+    if (isBrowserAdmin(req)) { n(); return }
+    const body: Record<string, string> = {
+      error: opts.error ?? 'Only an admin signed in to the app in the browser can do this.',
+    }
+    if (opts.code) body.code = opts.code
+    r.status(403).json(body)
+  }
+}
+
 export function requireAdmin(req: AuthRequest, res: Response, next: NextFunction): void {
   // Defense in depth (obj 714090): an admin's scoped agent key never inherits
   // admin powers, even if a route slipped past the agent-key guard.
@@ -269,10 +331,9 @@ export function requireAdmin(req: AuthRequest, res: Response, next: NextFunction
     res.status(403).json({ error: 'Agent keys cannot call admin endpoints', missing_scope: null })
     return
   }
-  // Same defense for a card session's CC_SESSION_TOKEN (obj 900204). The
-  // principal is already de-escalated to 'member', so this is belt-and-braces:
-  // a card must never reach an admin endpoint even if the acting user is Operator.
-  if (req.sessionFile) {
+  // Same defense for a card session's CC_SESSION_TOKEN (obj 900204) and card
+  // browser sessions: a card must never reach an admin endpoint.
+  if (req.sessionFile || req.cardBrowser) {
     res.status(403).json({ error: 'Session tokens cannot call admin endpoints', missing_scope: null })
     return
   }

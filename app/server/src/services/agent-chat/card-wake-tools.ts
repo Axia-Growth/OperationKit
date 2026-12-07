@@ -25,14 +25,14 @@ import { getDb } from '../../db/index.js'
 import { internalApiHeaders } from '../../lib/internal-api-headers.js'
 import { botMayActOnOwnCard, WAKE_CARD_STATUSES } from '../../lib/high-agency-wake-scope.js'
 import { publicCardUrl } from '../../lib/public-url.js'
-import { logActivity } from '../../routes/feed.js'
+import { logActivity } from '../activity-log.js'
 import { cardIdsOwnedByBot } from '../bots/card-owner.js'
 import { classifyNeed } from '../agent-webhooks.js'
 import { listReviewItems } from '../review-items.js'
 import { SUPERVISOR_DEDUPE_PREFIX } from '../high-agency-supervisor.js'
 import { isProtectedCard } from './bot-full-access.js'
 import { hostFullAccessHost } from './full-access-tools.js'
-import { ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tools.js'
+import { ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tool-types.js'
 
 /** How a card-wake tool moves or messages a card. Tests pass a stub. */
 export interface CardWakeHost {
@@ -55,6 +55,11 @@ export interface CardWakeScope {
   toolScope?: 'chat' | 'own_cards'
   /** Every card this turn was woken for (a batch). The first is `objectiveId`. */
   objectiveIds?: number[]
+  /**
+   * obj 902221: the loop this wake is about (docs/design/LOOPS.md §8.3). A wake
+   * about the loop as a whole has `objectiveId = 0` and no cards.
+   */
+  loopId?: number | null
   host?: CardWakeHost
 }
 
@@ -194,6 +199,9 @@ function needOf(c: CardRow) {
   })
 }
 
+/** Most cards `my_cards` returns; `truncated` + `total` say when there were more. */
+export const MY_CARDS_LIMIT = 50
+
 export async function runCardWakeTool(ctx: ToolContext, fnName: string, args: Record<string, unknown>): Promise<ToolOutcome> {
   const scope = scopeOf(ctx)
   if (!CARD_WAKE_FNS.has(fnName)) {
@@ -210,11 +218,17 @@ export async function runCardWakeTool(ctx: ToolContext, fnName: string, args: Re
         .prepare(`SELECT ${CARD_COLS} FROM objectives WHERE workspace = ? AND deleted_at IS NULL ${closed ? '' : `AND status IN (${OPEN.map(() => '?').join(',')})`} ORDER BY updated_at DESC LIMIT 1000`)
         .all(scope.workspace, ...(closed ? [] : OPEN)) as CardRow[]
       const mine = new Set(cardIdsOwnedByBot(db, slug, rows))
-      const cards = rows.filter(r => mine.has(r.id)).slice(0, 50).map(r => {
+      // obj 902472 (F8): the list is capped, so say when it was cut and how many there are.
+      const owned = rows.filter(r => mine.has(r.id))
+      const cards = owned.slice(0, MY_CARDS_LIMIT).map(r => {
         const need = needOf(r)
         return { id: r.id, title: cut(r.title, 200), status: r.status, pr_url: r.pr_url, needs: need ? { kind: need.kind, why: need.why } : null, updated_at: r.updated_at, url: publicCardUrl(r.id) }
       })
-      return { result: { workspace: scope.workspace, count: cards.length, cards }, summary: `Listed my cards in ${scope.workspace} (${cards.length})` }
+      const truncated = owned.length > cards.length
+      return {
+        result: { workspace: scope.workspace, count: cards.length, total: owned.length, truncated, cards },
+        summary: `Listed my cards in ${scope.workspace} (${cards.length}${truncated ? ` of ${owned.length}` : ''})`,
+      }
     }
 
     case 'my_card_read': {

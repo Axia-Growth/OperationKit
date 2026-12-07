@@ -14,7 +14,7 @@ process.env.AGENT_FILES_DIR = AGENTS
 process.env.AGENT_CHAT_BUILTINS = '0'
 
 const { initDb, getDb } = await import('../db/index.js')
-const { resolveBotOwner, clearBotOwnerCache } = await import('./objectives-helpers.js')
+const { resolveBotOwner, clearBotOwnerCache } = await import('../services/objectives-helpers.js')
 const { buildBotWork } = await import('../services/agent-chat/bot-work.js')
 const { botIdFromToken } = await import('@operationkit/shared')
 

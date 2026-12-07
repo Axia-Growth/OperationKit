@@ -36,7 +36,7 @@
  * nothing merged, card not moved.
  */
 import type { ExecFn } from './ci-green-gate-decide.js'
-import { logActivity } from '../routes/feed.js'
+import { logActivity } from './activity-log.js'
 
 export const BRANCH_UPDATED_CODE = 'branch_updated_ci_pending' as const
 export const BRANCH_UPDATE_FAILED_CODE = 'branch_update_failed' as const

@@ -2,10 +2,9 @@
 # oss-wiki-genericize.sh — text-only identifier replacement for the wiki tree.
 #
 # Sibling of scripts/oss-genericize.sh, trimmed for a docs/wiki/-only tree.
-# scripts/oss-genericize.sh's first step (oss-blank-slate.py) asserts specific
-# PRODUCT-tree files exist (app/client/src/components/MeetingQueueDrawer.tsx,
-# the agent seed files, etc.) and fails closed when they're absent — correct
-# for the full OSS cut, wrong here: wiki pages are prose, not product source,
+# scripts/oss-genericize.sh's first step (oss-blank-slate.py) is a structural
+# pass over PRODUCT-tree files (hardcoded workspace-slug literals, the agent
+# seed files) — meant for the full OSS cut, not here: wiki pages are prose, not product source,
 # so there's no hardcoded workspace-slug literal or agent roster to
 # structurally de-seed. This script applies the SAME W3 string-replacement
 # table (kept in sync by hand with scripts/oss-genericize.sh's `apply` calls —

@@ -8,12 +8,18 @@ export interface TabItem {
   count?: number
   /** Optional lucide icon before the label (e.g. a pinned thread). */
   icon?: ReactNode
+  /** Drawn in text-disabled and skipped by the arrow keys. */
+  disabled?: boolean
 }
 
-/* Tabs — segmented track on the UI SDK tabs behavior (obj 900819): one Tab
-   stop, Left/Right/Home/End move and select, and `children` render in the
-   selected tab's panel (role=tabpanel, labelled by its tab). The selected
-   segment lifts to surface-2. Scrolls sideways on a phone, never the page.
+/* Tabs — the Calm tab row (Figma 31:188, obj 902310) on the UI SDK tabs
+   behavior (obj 900819): one Tab stop, Left/Right/Home/End move and select,
+   and `children` render in the selected tab's panel (role=tabpanel, labelled
+   by its tab). Plain labels on a line-default rule; text-secondary at rest,
+   text-primary on hover, and the selected tab gets text-primary plus a 2px
+   accent-solid underline (the accent drives selection). Focus = the
+   accent-focus ring; a disabled tab is text-disabled. Scrolls sideways on a
+   phone, never the page.
 
    For a choice that filters one view rather than switching panels (a date
    range, a run kind), use SegmentedControl instead. */
@@ -26,6 +32,7 @@ export function Tabs({
   className,
   rootClassName,
   panelClassName,
+  onTabIntent,
   children,
 }: {
   items: TabItem[]
@@ -40,6 +47,9 @@ export function Tabs({
       flex column so the panel can scroll inside a fixed-height popover. */
   rootClassName?: string
   panelClassName?: string
+  /** Called when a tab is hovered, focused or pressed, before it is chosen:
+      a chance to start loading its code or data (Settings, obj 902550). */
+  onTabIntent?: (key: string) => void
   /** Content of the selected tab. Without it the tabs still drive `value`. */
   children?: ReactNode
 }) {
@@ -68,8 +78,11 @@ export function Tabs({
       <TabsList
         ref={listRef}
         aria-label={label}
+        // Sideways scroll only, scrollbar hidden (obj 902550): `overflow-x-auto`
+        // alone makes the y axis scrollable too, and any 1px of overflow drew a
+        // vertical scrollbar at the right end of the row.
         className={cn(
-          'inline-flex max-w-full gap-0.5 overflow-x-auto rounded-md border border-line bg-surface-3 p-0.5',
+          'flex max-w-full gap-5 overflow-x-auto overflow-y-hidden border-b border-line-default [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
           className,
         )}
       >
@@ -77,16 +90,22 @@ export function Tabs({
           <TabsTab
             key={t.key}
             value={t.key}
+            disabled={t.disabled}
+            onPointerEnter={onTabIntent ? () => onTabIntent(t.key) : undefined}
+            onPointerDown={onTabIntent ? () => onTabIntent(t.key) : undefined}
+            onFocus={onTabIntent ? () => onTabIntent(t.key) : undefined}
             className={cn(
-              'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-3 text-sm font-medium tracking-tight text-fg-2 transition-colors duration-fast ease-out',
-              'hover:text-fg-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-              'data-[selected]:bg-surface-2 data-[selected]:text-fg-0 data-[selected]:shadow-pop data-[selected]:ring-1 data-[selected]:ring-line',
+              'relative inline-flex h-9 shrink-0 items-center gap-1.5 rounded-sm px-0.5 text-label text-secondary transition-colors duration-fast ease-out',
+              'after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:rounded-pill after:bg-transparent after:content-[""]',
+              'hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-focus',
+              'data-[selected]:text-primary data-[selected]:after:bg-accent-solid',
+              'disabled:cursor-not-allowed disabled:text-disabled data-[disabled]:cursor-not-allowed data-[disabled]:text-disabled',
             )}
           >
             {t.icon}
             {t.label}
             {typeof t.count === 'number' && (
-              <span className={cn('font-mono text-xs', t.key === value ? 'text-fg-1' : 'text-fg-3')}>{t.count}</span>
+              <span className={cn('text-caption tabular', t.key === value ? 'text-secondary' : 'text-tertiary')}>{t.count}</span>
             )}
           </TabsTab>
         ))}

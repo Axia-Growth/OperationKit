@@ -26,9 +26,24 @@ import { discoverAuthServerMetadata, exchangeAuthorizationCode } from '../connec
 import { getRegistration, getDecryptedClientSecret } from '../services/dcr-client-registrations.js'
 import { verifyDcrState } from '../services/dcr-state.js'
 import { appBaseUrl } from '../connectors/dcr-routes.js'
-import { DCR_GRANT_STORES } from '../connectors/dcr-grant-stores.js'
+import { DCR_GRANT_STORES, type DcrGrantTokens } from '../connectors/dcr-grant-stores.js'
+import { asyncHandler } from '../lib/async-handler.js'
+
+type DcrGrantStore = (userId: number, tokens: DcrGrantTokens) => void
 
 const router = Router()
+
+/**
+ * The grant store for a connector id, or undefined. `connectorId` comes from the
+ * URL, so only the map's OWN keys count: `constructor`, `__proto__`, `toString`
+ * and other inherited names never resolve to a callable (CodeQL
+ * js/unvalidated-dynamic-method-call, obj 902541).
+ */
+export function grantStoreFor(connectorId: string): DcrGrantStore | undefined {
+  if (!Object.hasOwn(DCR_GRANT_STORES, connectorId)) return undefined
+  const store = DCR_GRANT_STORES[connectorId]
+  return typeof store === 'function' ? store : undefined
+}
 
 /** Where to bounce the browser after the consent round-trip completes. */
 function settingsUrl(connectorId: string, status: string, detail?: string): string {
@@ -37,7 +52,7 @@ function settingsUrl(connectorId: string, status: string, detail?: string): stri
   return `${appBaseUrl()}/settings/connectors?${q.toString()}`
 }
 
-router.get('/:connectorId/callback', async (req: Request, res: Response) => {
+router.get('/:connectorId/callback', asyncHandler(async (req: Request, res: Response) => {
   const connectorId = String(req.params.connectorId)
   const code = typeof req.query.code === 'string' ? req.query.code : ''
   const state = typeof req.query.state === 'string' ? req.query.state : ''
@@ -68,7 +83,7 @@ router.get('/:connectorId/callback', async (req: Request, res: Response) => {
   })
   if (!result.ok) return res.redirect(settingsUrl(connectorId, 'error', result.error))
 
-  const storeGrant = DCR_GRANT_STORES[connectorId]
+  const storeGrant = grantStoreFor(connectorId)
   if (!storeGrant) return res.redirect(settingsUrl(connectorId, 'error', 'connector_not_wired'))
 
   const expiresAt = result.data.expires_in
@@ -82,6 +97,6 @@ router.get('/:connectorId/callback', async (req: Request, res: Response) => {
   })
 
   return res.redirect(settingsUrl(connectorId, 'connected'))
-})
+}))
 
 export default router

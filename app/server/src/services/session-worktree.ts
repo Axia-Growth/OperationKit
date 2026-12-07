@@ -2,7 +2,7 @@
  * Git worktree isolation — extracted from session-manager.ts (behavior frozen).
  * HARD RULE: project-scoped sessions edit /tmp/cc-worktree-{id}/, never the live checkout.
  */
-import { execSync, execFileSync } from 'child_process'
+import { execFileSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import type { Objective } from '@operationkit/shared'
@@ -14,6 +14,7 @@ import { bestEffortFetch, resolveGitFetchToken } from './repo-git-auth.js'
 import { resolveIsolationMode } from './session-jail.js'
 import { JAIL_UID, JAIL_GID } from './jail-workspace.js'
 import { repairWorktreePointer, resolveCommonDir, staleWorktreePath } from './worktree-gitdir.js'
+import { worktreePathForObjective } from '../lib/worktree-real-changes.js'
 
 export type WorktreeIsolation = { projectDir: string; worktreePath: string; sessionId: string }
 
@@ -37,7 +38,7 @@ export function computeIsolation(objective: Objective, sessionId: string): Workt
   }
   return {
     projectDir: projectDir.replace(/\/+$/, ''),
-    worktreePath: `/tmp/cc-worktree-${objective.id}`,
+    worktreePath: worktreePathForObjective(objective),
     sessionId,
   }
 }
@@ -73,7 +74,7 @@ export function resolveWorktreeBase(objective: Objective, projectDir: string): s
     }
   } catch {}
   try {
-    execSync(`git -C ${JSON.stringify(projectDir)} rev-parse --verify --quiet origin/main`, { timeout: 5000, stdio: 'pipe' })
+    execFileSync('git', ['-C', projectDir, 'rev-parse', '--verify', '--quiet', 'origin/main'], { timeout: 5000, stdio: 'pipe' })
     return 'origin/main'
   } catch {
     return 'HEAD'
@@ -128,6 +129,20 @@ export function resolveWorktreeChownTarget(env: NodeJS.ProcessEnv = process.env)
 }
 
 /**
+ * `chown -R <owner> <dir>` with no shell (obj 902541): the owner comes from env
+ * and the path from git, so neither is ever parsed by a shell. Best effort, like
+ * the old `2>/dev/null || true`: a failure returns false.
+ */
+export function chownTree(owner: string, dir: string): boolean {
+  try {
+    execFileSync('chown', ['-R', owner, dir], { timeout: 10000, stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * Whether `dir` is the working tree of a git repository. obj 1451: ensureWorktree
  * must refuse to run `git worktree` against a non-repo (e.g. the bare projects
  * root). Cheap `.git` check first (covers both a `.git` dir and a worktree's
@@ -137,7 +152,7 @@ export function isGitRepo(dir: string): boolean {
   try {
     if (fs.existsSync(path.join(dir, '.git'))) return true
     return (
-      execSync(`git -C ${JSON.stringify(dir)} rev-parse --is-inside-work-tree`, {
+      execFileSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], {
         timeout: 5000,
         stdio: ['pipe', 'pipe', 'pipe'],
       })
@@ -196,13 +211,63 @@ export function presetBranchUpstream(projectDir: string, branchName: string): vo
   }
 }
 
+export type GitConfigRunner = (args: string[]) => string
+
+const runGitConfig: GitConfigRunner = (args) =>
+  execFileSync('git', args, { timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).toString()
+
+/**
+ * Trust ONE project checkout for root's git (obj 902465). The server runs git
+ * as root on operator-owned repos, which git refuses as "dubious ownership"
+ * unless the path is listed in `safe.directory`. This used to append the
+ * wildcard `'*'` on every spawn, which also trusted every session-written
+ * worktree. Now: the exact project path, added once. Card worktrees are never
+ * listed — control-plane git there goes through session-git, which pins its
+ * git dir and ignores global config. Best-effort; returns false on failure.
+ */
+export function ensureProjectSafeDirectory(projectDir: string, git: GitConfigRunner = runGitConfig): boolean {
+  if (!projectDir || !path.isAbsolute(projectDir) || /[\n\r]/.test(projectDir)) return false
+  let current: string[] = []
+  try {
+    current = git(['config', '--global', '--get-all', 'safe.directory']).split('\n').map(l => l.trim())
+  } catch { /* exit 1 = no entries yet */ }
+  if (current.includes(projectDir)) return true
+  try {
+    git(['config', '--global', '--add', 'safe.directory', projectDir])
+    return true
+  } catch {
+    return false
+  }
+}
+
+// obj 902556 — the reason the most recent ensureWorktree() call for an
+// objective failed, keyed by objective id. ensureWorktree used to log the real
+// git error (a stale pointer, a branch already checked out in ANOTHER
+// worktree, a permission error, …) with console.error and return bare `null`;
+// every caller then threw a generic "ensureWorktree failed" message with no
+// hint of WHY, which is also what reaches the unanswered-followup give-up text
+// the owner actually reads. Read once by the caller right after a null return;
+// cleared at the top of every call so a stale reason never outlives the
+// objective's next (possibly successful) attempt.
+const worktreeFailureReasons = new Map<number, string>()
+
+/** The git/fs error from the most recent failed `ensureWorktree()` call for this
+ * objective, or null when the last call hasn't failed (or hasn't run). */
+export function ensureWorktreeFailureReason(objectiveId: number): string | null {
+  return worktreeFailureReasons.get(objectiveId) ?? null
+}
+
+/** Collapse to one line so the reason survives `noteRetryError`'s first-line-only cut. */
+function squashOneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
 export function ensureWorktree(objective: Objective, branchName: string): string | null {
-  // Guarantees git safe.directory is configured (root operating on operator-owned
-  // repos) before any `git -C` below — independent of spawn-path call ordering.
-  // ensureUser is guarded (userSetup), so this is a no-op after first run.
-  try { execSync(`git config --global --add safe.directory '*'`, { timeout: 5000 }) } catch {}
   const projectDir = resolveWorkdir(objective).replace(/\/+$/, '')
+  // Root operates on operator-owned repos below: trust THIS checkout (only).
+  ensureProjectSafeDirectory(projectDir)
   const worktreePath = `/tmp/cc-worktree-${objective.id}`
+  worktreeFailureReasons.delete(objective.id)
   try {
     // obj 1451 — refuse to operate on a non-repo. resolveWorkdir already fails
     // closed for a project-linked objective that maps to nothing, but if it ever
@@ -210,9 +275,11 @@ export function ensureWorktree(objective: Objective, branchName: string): string
     // here would fail and the caller would otherwise fall open into the live tree.
     // Bail with null → the caller fails closed (aborts the spawn).
     if (!isGitRepo(projectDir)) {
+      const reason = `resolved workdir "${projectDir}" is not a git repository`
       console.error(
-        `[session-manager] ensureWorktree: resolved workdir "${projectDir}" for objective ${objective.id} is not a git repository — refusing to create a worktree (fail-closed; no unguarded spawn).`,
+        `[session-manager] ensureWorktree: ${reason} for objective ${objective.id} — refusing to create a worktree (fail-closed; no unguarded spawn).`,
       )
+      worktreeFailureReasons.set(objective.id, reason)
       return null
     }
     // Already a worktree (resume / re-spawn) — reuse it, but ONLY if its `.git`
@@ -241,7 +308,7 @@ export function ensureWorktree(objective: Objective, branchName: string): string
     // from the git child's env — never argv, never the remote URL, never logged.
     // No token → the exact unauthenticated command as before. Never fatal.
     bestEffortFetch(projectDir, resolveGitFetchToken(objective), { helperDir: TMUX_SCRIPT_DIR })
-    execSync(`git -C ${JSON.stringify(projectDir)} worktree prune`, { timeout: 10000, stdio: 'pipe' })
+    execFileSync('git', ['-C', projectDir, 'worktree', 'prune'], { timeout: 10000, stdio: 'pipe' })
     const base = resolveWorktreeBase(objective, projectDir)
     // Does the branch already exist (PR reopened / prior spawn)? If so attach to
     // it; otherwise create it off the resolved base.
@@ -280,19 +347,19 @@ export function ensureWorktree(objective: Objective, branchName: string): string
     // state. isPrivateWorktreeGitDir guards (2) from ever hitting the shared dir.
     try {
       const chownTarget = resolveWorktreeChownTarget()
-      execSync(`chown -R ${chownTarget} ${JSON.stringify(worktreePath)} 2>/dev/null || true`, { timeout: 10000 })
-      const adminGitDir = execSync(
-        `git -C ${JSON.stringify(worktreePath)} rev-parse --absolute-git-dir`,
+      chownTree(chownTarget, worktreePath)
+      const adminGitDir = execFileSync(
+        'git', ['-C', worktreePath, 'rev-parse', '--absolute-git-dir'],
         { timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'] },
       ).toString().trim()
       if (isPrivateWorktreeGitDir(adminGitDir)) {
-        execSync(`chown -R ${chownTarget} ${JSON.stringify(adminGitDir)} 2>/dev/null || true`, { timeout: 10000 })
+        chownTree(chownTarget, adminGitDir)
       }
       // Shared common .git dir (its refs/heads + reflogs hold the branch the
       // session commits on). --git-common-dir resolves to the real <project>/.git
       // even from inside the worktree, whose own .git is just a pointer file.
-      const commonDir = execSync(
-        `git -C ${JSON.stringify(worktreePath)} rev-parse --git-common-dir`,
+      const commonDir = execFileSync(
+        'git', ['-C', worktreePath, 'rev-parse', '--git-common-dir'],
         { timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'] },
       ).toString().trim()
       const commonAbs = commonDir && !commonDir.startsWith('/') ? path.resolve(projectDir, commonDir) : commonDir
@@ -300,7 +367,7 @@ export function ensureWorktree(objective: Objective, branchName: string): string
         for (const sub of ['refs/heads', 'logs/refs/heads']) {
           const target = path.join(commonAbs, sub)
           if (fs.existsSync(target)) {
-            execSync(`chown -R ${chownTarget} ${JSON.stringify(target)} 2>/dev/null || true`, { timeout: 10000 })
+            chownTree(chownTarget, target)
           }
         }
       }
@@ -310,7 +377,16 @@ export function ensureWorktree(objective: Objective, branchName: string): string
     console.log(`[session-manager] Worktree ready for objective ${objective.id}: ${worktreePath} (branch ${branchName}, base ${base})`)
     return worktreePath
   } catch (err) {
-    console.error(`[session-manager] ensureWorktree FAILED for objective ${objective.id}: ${err instanceof Error ? err.message : err}`)
+    // obj 902556 — prefer the child process's actual stderr (where `git worktree
+    // add` puts "already checked out at <path>", "not a valid branch", …) over
+    // execFileSync's own wrapper message, which is often just "Command failed:
+    // git …" with no reason. Falls back to the error's message when there is no
+    // captured stderr (e.g. a plain fs error).
+    const execErr = err as NodeJS.ErrnoException & { stderr?: Buffer | string }
+    const stderrText = typeof execErr?.stderr === 'string' ? execErr.stderr : execErr?.stderr?.toString() ?? ''
+    const reason = squashOneLine(stderrText.trim() || (err instanceof Error ? err.message : String(err)))
+    console.error(`[session-manager] ensureWorktree FAILED for objective ${objective.id}: ${reason}`)
+    worktreeFailureReasons.set(objective.id, reason)
     return null
   }
 }

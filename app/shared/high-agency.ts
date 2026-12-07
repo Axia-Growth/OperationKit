@@ -47,6 +47,18 @@ export const DEFAULT_INSTALL_TIMEZONE = 'America/New_York'
  */
 export const MAX_NEW_PROJECTS_PER_WAKE = 1
 
+/**
+ * Name prefix of a bot's managed High Agency routine: `high-agency:<slug>`. The
+ * ONE spelling of it (obj 902483): server code builds and parses routine names
+ * through this constant, never a literal.
+ */
+export const HIGH_AGENCY_PREFIX = 'high-agency:'
+
+/** The managed routine name for one bot's High Agency wakes. */
+export function highAgencyRoutineName(slug: string): string {
+  return `${HIGH_AGENCY_PREFIX}${slug}`
+}
+
 export function isHighAgencyLevel(n: unknown): n is HighAgencyLevel {
   return typeof n === 'number' && (HIGH_AGENCY_LEVELS as readonly number[]).includes(n)
 }

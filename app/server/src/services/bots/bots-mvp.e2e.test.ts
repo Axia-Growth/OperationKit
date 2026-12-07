@@ -19,7 +19,7 @@
  * production code ever called either, so those gates proved nothing about the
  * running system.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -35,11 +35,11 @@ vi.mock('../../ws/index.js', () => ({ broadcast: vi.fn(), broadcastToObjective: 
 vi.mock('../notifier.js', () => ({ sendTelegram: vi.fn(), insertAlert: vi.fn() }))
 
 const { getDb, initDb } = await import('../../db/index.js')
-const { createBotJob, followUpBotJob, getJobOrigin, listThreadJobs, findJobByIdempotency, MVP_JOB_MODE } = await import('./bot-jobs.js')
+const { createBotJob, getJobOrigin, findJobByIdempotency, MVP_JOB_MODE } = await import('./bot-jobs.js')
 const { authorizeBotJob } = await import('./bot-authorization.js')
 const { resolveBot, botForAgentSlug } = await import('./bot-registry.js')
 const { decideBotJobStart } = await import('./bot-job-start.js')
-const { enqueueBotThreadDeliveries, deliverBotThreadMessages, runBotThreadDeliveryTick, buildThreadBody, threadDeliveryId } =
+const { enqueueBotThreadDeliveries, runBotThreadDeliveryTick, buildThreadBody, threadDeliveryId } =
   await import('./bot-thread-delivery.js')
 const { setObjectiveCeiling, resolveConfiguredCeiling, recordSpend, evaluateCeiling } = await import('../job-accounting.js')
 const { isInWorkspaceScope } = await import('../../lib/kb-workspace-scope.js')
@@ -120,7 +120,6 @@ describe('G1 — an owned, authorized job is filed and its start is a decision, 
     // The chat UI's own linkage is written too — one card, both views.
     const link = getDb().prepare('SELECT 1 AS ok FROM agent_chat_cards WHERE objective_id = ?').get(r.objectiveId)
     expect(link).toBeTruthy()
-    expect(listThreadJobs(getDb(), PERSON, AGENT).some(j => j.objective_id === r.objectiveId)).toBe(true)
   })
 
   it('a job with an explicit finite ceiling may auto-start; the same job without one may not', () => {
@@ -371,72 +370,6 @@ describe('G8 — the result lands in the SAME conversation that asked', () => {
       .prepare('SELECT * FROM bot_thread_deliveries WHERE objective_id = ?')
       .get(job.objectiveId) as { kind: string } | undefined
     expect(row?.kind).toBe('clarification')
-  })
-})
-
-describe('G9 — a follow-up continues the SAME job', () => {
-  it('a live worker is attached to; no second card, no second worker', () => {
-    const job = fileJob()
-    expect(job.ok).toBe(true)
-    if (!job.ok) return
-    const before = getDb().prepare('SELECT COUNT(*) AS n FROM objectives').get() as { n: number }
-    const first = followUpBotJob(getDb(), {
-      userId: PERSON, agentSlug: AGENT, objectiveId: job.objectiveId,
-      message: 'also do Q3', sessionId: 'cc-live-1', isAlive: () => true,
-    })
-    expect(first.ok).toBe(true)
-    const second = followUpBotJob(getDb(), {
-      userId: PERSON, agentSlug: AGENT, objectiveId: job.objectiveId,
-      message: 'and Q4', sessionId: 'cc-other-2', isAlive: () => true,
-    })
-    expect(second.ok).toBe(true)
-    if (!second.ok) return
-    expect(second.action).toBe('attach')
-    expect(second.sessionId).toBe('cc-live-1')
-    expect(second.objectiveId).toBe(job.objectiveId)
-    const after = getDb().prepare('SELECT COUNT(*) AS n FROM objectives').get() as { n: number }
-    expect(after.n).toBe(before.n)
-  })
-
-  it('a follow-up from a different conversation is refused', () => {
-    const job = fileJob()
-    expect(job.ok).toBe(true)
-    if (!job.ok) return
-    const r = followUpBotJob(getDb(), {
-      userId: OUTSIDER, agentSlug: AGENT, objectiveId: job.objectiveId,
-      message: 'show me', sessionId: 'cc-x', isAlive: () => true,
-    })
-    expect(r.ok).toBe(false)
-    if (r.ok) return
-    expect(r.code).toBe('not_your_thread')
-  })
-})
-
-describe('G11 — crash, cancel and resume leave exactly one worker', () => {
-  it('a dead holder\'s lease is taken over by the resuming session', () => {
-    const job = fileJob()
-    expect(job.ok).toBe(true)
-    if (!job.ok) return
-    followUpBotJob(getDb(), { userId: PERSON, agentSlug: AGENT, objectiveId: job.objectiveId, message: 'go', sessionId: 'cc-dead-1', isAlive: () => true })
-    const resumed = followUpBotJob(getDb(), {
-      userId: PERSON, agentSlug: AGENT, objectiveId: job.objectiveId,
-      message: 'still there?', sessionId: 'cc-new-2', isAlive: () => false, // the holder crashed
-    })
-    expect(resumed.ok).toBe(true)
-    if (!resumed.ok) return
-    expect(resumed.action).toBe('resume')
-    expect(resumed.sessionId).toBe('cc-new-2')
-  })
-
-  it('a cancelled job is not revived by a follow-up', () => {
-    const job = fileJob()
-    expect(job.ok).toBe(true)
-    if (!job.ok) return
-    getDb().prepare("UPDATE objectives SET status = 'cancelled' WHERE id = ?").run(job.objectiveId)
-    const r = followUpBotJob(getDb(), { userId: PERSON, agentSlug: AGENT, objectiveId: job.objectiveId, message: 'carry on', sessionId: 'cc-z', isAlive: () => false })
-    expect(r.ok).toBe(false)
-    if (r.ok) return
-    expect(r.code).toBe('terminal')
   })
 })
 

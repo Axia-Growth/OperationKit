@@ -19,7 +19,6 @@ import {
   normalizeAnchor,
   fingerprint,
   scoreSignal,
-  type SignalType,
 } from './daily-retro.detect.js'
 import {
   DSR_ORIGIN,
@@ -32,6 +31,7 @@ import {
   type RetroConfig,
   type RetroCandidate,
 } from './daily-retro-config.js'
+import { createTranscriptReadStream } from './jail-path-guard.js'
 
 // ── Tier 1: transcript structural scan ───────────────────────────────────────
 
@@ -126,7 +126,7 @@ export async function scanTranscript(filePath: string): Promise<TranscriptScan> 
 
   let stream: fs.ReadStream
   try {
-    stream = fs.createReadStream(filePath, { encoding: 'utf-8' })
+    stream = createTranscriptReadStream(filePath, 'utf-8')
   } catch {
     return { lines, followups, toolErrors, assistants, unclassified, hasEditAfter: () => false }
   }

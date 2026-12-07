@@ -63,4 +63,6 @@ export function initAgentKeysSchema(db: Database.Database): void {
   if (!cols.has('owner_bot')) {
     db.exec('ALTER TABLE objectives ADD COLUMN owner_bot TEXT')
   }
+  // obj 902488 (audit F24): cardOwnerBot / `?owned_by_bot=` filter on owner_bot.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_objectives_owner_bot ON objectives(owner_bot)')
 }

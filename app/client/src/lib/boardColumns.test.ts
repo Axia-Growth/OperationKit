@@ -1,25 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { OBJECTIVE_STATUSES, type ObjectiveStatus } from '@operationkit/shared'
-import { BOARD_COL_ORDER_MOBILE, boardColumnOf, needsYouCards, orderBoardColumns } from './boardColumns'
-
-describe('orderBoardColumns', () => {
-  it('desktop keeps pipeline order', () => {
-    expect(orderBoardColumns(OBJECTIVE_STATUSES, false)).toEqual(OBJECTIVE_STATUSES)
-  })
-
-  it('mobile puts Needs You, then Working, then Queue, then Done, then Retired', () => {
-    const mobile = orderBoardColumns(OBJECTIVE_STATUSES, true)
-    expect(mobile).toEqual(BOARD_COL_ORDER_MOBILE)
-    expect(mobile.filter(s => ['review', 'working', 'queue', 'done', 'cancelled'].includes(s)))
-      .toEqual(['review', 'working', 'queue', 'done', 'cancelled'])
-  })
-
-  it('preserves which columns were visible', () => {
-    const visible: typeof OBJECTIVE_STATUSES = ['queue', 'working', 'review', 'done']
-    expect(orderBoardColumns(visible, true)).toEqual(['review', 'working', 'queue', 'done'])
-    expect(orderBoardColumns(visible, false)).toEqual(['queue', 'working', 'review', 'done'])
-  })
-})
+import type { ObjectiveStatus } from '@operationkit/shared'
+import { BOARD_LANES, LANE_META, boardColumnOf, boardLaneOf, needsYouCards, orderBoardLanes, reviewNeedsPerson } from './boardColumns'
 
 describe('boardColumnOf', () => {
   const child = (status: ObjectiveStatus) => ({ status })
@@ -106,5 +87,60 @@ describe('Needs You = cards that genuinely need the human (obj 900669)', () => {
     ]
     const kids = new Map([[1, [child('working')]], [2, [child('review')]]])
     expect(needsYouCards(rows, kids).map(o => o.id)).toEqual([1])
+  })
+})
+
+// obj 902312 — the Calm board's five lanes (Figma 36:2923).
+describe('boardLaneOf', () => {
+  const o = (status: ObjectiveStatus, extra: Record<string, unknown> = {}) => ({ status, session_id: null, ...extra })
+
+  it('desktop order is Planning, Working, Needs you, Ready for review, Done', () => {
+    expect(orderBoardLanes(false)).toEqual(BOARD_LANES)
+    expect(BOARD_LANES.map(l => LANE_META[l].label)).toEqual(['Planning', 'Working', 'Needs you', 'Ready for review', 'Done'])
+  })
+
+  it('a phone keeps the desktop order in its tab row (Figma 38:395: Plan, Working, Needs you, Review, Done)', () => {
+    expect(orderBoardLanes(true)).toEqual(BOARD_LANES)
+    expect(orderBoardLanes(true).map(l => LANE_META[l].short)).toEqual(['Plan', 'Working', 'Needs you', 'Review', 'Done'])
+  })
+
+  it('Needs you is orange and Ready for review is violet', () => {
+    expect(LANE_META.needs.tone).toBe('needs')
+    expect(LANE_META.ready.tone).toBe('review')
+  })
+
+  it('maps each status to a lane', () => {
+    expect(boardLaneOf(o('planning'))).toBe('planning')
+    expect(boardLaneOf(o('queue'))).toBe('planning')
+    expect(boardLaneOf(o('working'))).toBe('working')
+    expect(boardLaneOf(o('ai_review'))).toBe('working')
+    expect(boardLaneOf(o('done'))).toBe('done')
+    expect(boardLaneOf(o('cancelled'))).toBeNull()
+  })
+
+  it('a review card with an agent on it stays in Working', () => {
+    expect(boardLaneOf(o('review', { session_id: 'cc-1', ai_review_verdict: 'fail' }))).toBe('working')
+  })
+
+  it('a review card a person must decide or unblock is Needs you; finished work is Ready for review', () => {
+    for (const extra of [
+      { ai_review_verdict: 'fail' },
+      { ai_review_verdict: 'blocked' },
+      { has_blockers: 1 },
+      { has_blockers: true },
+      { needs_secret: [{ name: 'ACME_KEY' }] },
+      { needs_secret: '[{"name":"ACME_KEY"}]' },
+      { job_disposition: 'needs_review' },
+    ]) {
+      expect(reviewNeedsPerson(o('review', extra))).toBe(true)
+      expect(boardLaneOf(o('review', extra))).toBe('needs')
+    }
+    for (const extra of [{}, { ai_review_verdict: 'pass' }, { needs_secret: [] }, { needs_secret: '[]' }, { has_blockers: 0 }]) {
+      expect(boardLaneOf(o('review', extra))).toBe('ready')
+    }
+  })
+
+  it('a delegator with workers in flight is in Working', () => {
+    expect(boardLaneOf(o('queue', { delegate_mode: 1 }), [{ status: 'working' }])).toBe('working')
   })
 })

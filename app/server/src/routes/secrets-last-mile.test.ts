@@ -55,7 +55,7 @@ let baseUrl: string
 let legacyAdminKey: string
 let useKey: string          // secrets:use, workspaces [example2], owner = admin
 let noScopeKey: string      // default scopes (no secrets:use)
-let allWsKey: string        // secrets:use, every workspace of the owner (member in example2 only)
+let _allWsKey: string        // secrets:use, every workspace of the owner (member in example2 only)
 
 interface Sent { url: string; init: RequestInit }
 let sent: Sent[] = []
@@ -114,7 +114,7 @@ beforeAll(async () => {
   legacyAdminKey = issueApiKey(ADMIN_ID).token
   useKey = mint({ id: ADMIN_ID, role: 'admin' }, 'Grok: Ops', ['board:read', 'secrets:use'], ['example2'])
   noScopeKey = mint({ id: ADMIN_ID, role: 'admin' }, 'Grok: Plain', undefined, ['example2'])
-  allWsKey = mint({ id: MEMBER_ID, role: 'member' }, 'Member bot', ['secrets:use'], null)
+  _allWsKey = mint({ id: MEMBER_ID, role: 'member' }, 'Member bot', ['secrets:use'], null)
 
   setBrokerFetchForTests(async (url, init) => {
     sent.push({ url, init })

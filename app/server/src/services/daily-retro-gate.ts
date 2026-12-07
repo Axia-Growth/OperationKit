@@ -18,7 +18,6 @@ import {
   type LensName,
   type LensRunner,
   type ObjectivePoster,
-  type GateOutcome,
   type GateResult,
 } from './daily-retro-config.js'
 

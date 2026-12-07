@@ -167,6 +167,6 @@ describe('WorkspaceAccessSection', () => {
     expect(rows()).toEqual(['ops'])
     expect(picker()).toBeNull()
     expect(button('Revoke ops')).toBeUndefined()
-    expect(host.textContent).toContain('Only an admin can change which workspaces a bot may use.')
+    expect(host.textContent).toContain('Only an admin can change which workspaces an agent may use.')
   })
 })

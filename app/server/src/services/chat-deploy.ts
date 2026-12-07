@@ -51,6 +51,7 @@ import { DEPLOY_DEBOUNCE_MS, deployLockAgeMs, SELF_DEPLOY_REPO_DIR, SELF_DEPLOY_
 import { collectDeployStatus, type DeployStatus, type WaitingEntry } from './deploy-waiting.js'
 import { runDriftCheck, type DriftResult } from './drift-guard.js'
 import { redactForStorage } from './secret-redaction.js'
+import { readSetting } from '../lib/settings.js'
 
 export const CHAT_DEPLOY_SETTING = 'chat_deploy_enabled'
 export const CHAT_DEPLOY_BOTS_SETTING = 'chat_deploy_bots'
@@ -185,15 +186,6 @@ function deps(): ChatDeployDeps {
 }
 
 // ── settings ──
-
-function readSetting(db: Database, key: string): string | null {
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value?: string } | undefined
-    return row?.value ?? null
-  } catch {
-    return null
-  }
-}
 
 /** The install switch. Default OFF; only '1' (or 'true') turns it on. Read at call time. */
 export function isChatDeployEnabled(db: Database): boolean {

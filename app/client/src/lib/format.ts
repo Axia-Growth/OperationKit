@@ -15,6 +15,14 @@
 
 type DateInput = string | number | Date | null | undefined
 
+/**
+ * Epoch ms for a server timestamp; null for a missing/bad value. A zone-less
+ * SQLite stamp ("2026-11-12 06:03:12") is read as UTC, never as local time.
+ */
+export function serverTimeMs(v: DateInput): number | null {
+  return toMs(v)
+}
+
 function toMs(v: DateInput): number | null {
   if (v == null || v === '') return null
   if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.getTime()
@@ -66,6 +74,25 @@ export function formatRelativeTime(v: DateInput, now: number = Date.now()): stri
   if (d === 1) return future ? 'tomorrow' : 'yesterday'
   if (d < 7) return unit(d, 'day')
   return formatDate(t)
+}
+
+/**
+ * The shortest relative time, for a one-line card footer (obj 902553):
+ * "now", "12m", "3h", "2d", and past a week the short date ("Nov 2").
+ * Pair it with formatAbsoluteTime in a `title`. Empty for a missing time.
+ */
+export function formatShortAgo(v: DateInput, now: number = Date.now()): string {
+  const t = toMs(v)
+  if (t == null) return ''
+  const s = Math.round(Math.abs(t - now) / 1000)
+  if (s < 45) return 'now'
+  const m = Math.round(s / 60)
+  if (m < 60) return `${Math.max(1, m)}m`
+  const h = Math.round(m / 60)
+  if (h < 24) return `${h}h`
+  const d = Math.round(h / 24)
+  if (d < 7) return `${d}d`
+  return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 }
 
 /**
@@ -214,6 +241,22 @@ const STATUS_SENTENCES: Record<number, string> = {
 /** The browser's own words for "the request never reached the server" (Chrome, Firefox, Safari). */
 const NETWORK_FAILURE = /failed to fetch|networkerror|network request failed|load failed/i
 export const NETWORK_ERROR_MESSAGE = 'Could not reach the server. Check your connection and try again.'
+
+/**
+ * Extract the best human-readable error message from a thrown value (ApiError,
+ * Error, or `{ body: { error } }`), falling back to `fallback` when empty.
+ */
+export function errText(err: unknown, fallback = 'Something went wrong'): string {
+  if (err && typeof err === 'object') {
+    const body = (err as { body?: unknown }).body
+    if (body && typeof body === 'object') {
+      const msg = (body as { error?: unknown }).error
+      if (typeof msg === 'string' && msg) return msg
+    }
+  }
+  if (err instanceof Error && err.message) return err.message
+  return fallback
+}
 
 /**
  * The message to show for a failed action: a network failure (the browser's raw

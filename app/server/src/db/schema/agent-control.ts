@@ -82,6 +82,17 @@ export function initAgentControlSchema(db: Database.Database): void {
       VALUES (NEW.id, NEW.workspace, 'status', OLD.status, NEW.status);
     END;
 
+    -- obj 902430: a reviewer-unverifiable handoff makes the card its owner bot's
+    -- (shared isUnverifiableReviewHandoff). Once the card goes back to work, that
+    -- reason is spent: clear it, so a LATER blocked verdict from any other path
+    -- (spend guard, runner failure, ...) is never mistaken for the bot's handoff.
+    CREATE TRIGGER IF NOT EXISTS trg_objectives_clear_unverifiable_handoff
+    AFTER UPDATE OF status ON objectives
+    WHEN NEW.blocked_reason = 'reviewer-unverifiable' AND NEW.status IN ('planning', 'queue', 'working', 'ai_review')
+    BEGIN
+      UPDATE objectives SET blocked_reason = NULL WHERE id = NEW.id;
+    END;
+
     CREATE TRIGGER IF NOT EXISTS trg_objective_events_verdict
     AFTER UPDATE OF ai_review_verdict ON objectives
     WHEN NEW.ai_review_verdict IS NOT NULL AND OLD.ai_review_verdict IS NOT NEW.ai_review_verdict

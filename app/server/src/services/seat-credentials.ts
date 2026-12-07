@@ -29,8 +29,7 @@ import {
   setSecret,
   type SecretScope,
 } from './secrets-store.js'
-import { credentialHint, expiryStatus, seatHealth, seatKind, SEAT_KINDS, type SeatHealth, type SeatKind } from './seat-pool.js'
-import type { SeatUsage } from './seat-usage.js'
+import { credentialHint, expiryStatus, seatHealth, seatKind, SEAT_KINDS } from './seat-pool.js'
 // Registers the operator's cool-down settings with the account router (obj 901395).
 import './seat-rotation-settings.js'
 
@@ -109,6 +108,13 @@ export function seatCredentialEnv(seat: AccountSlot): Record<string, string> {
 export interface SeatMount {
   source: string
   target: string
+  /**
+   * obj 902436: bind a per-card COPY owned by the jail uid instead of the live
+   * dir (`jail-seat-login.ts`). The live seat dir is owned by the app user and
+   * is 0700/0600, so the jail uid cannot read it. Only the Antigravity (Neon)
+   * seat sets this; Codex / Grok mounts are unchanged.
+   */
+  copyForJailUser?: boolean
 }
 
 /** The one extra bind a sandboxed Codex / Grok / Antigravity session gets: its seat's login dir. */
@@ -118,55 +124,16 @@ export function seatJailMount(seat: Pick<AccountSlot, 'homeDir' | 'kind' | 'cred
   if (kind === 'codex') return { source: path.join(seat.homeDir, '.codex'), target: `${JAIL_HOME_PATH}/.codex` }
   if (kind === 'grok') return { source: path.join(seat.homeDir, '.grok'), target: `${JAIL_HOME_PATH}/.grok` }
   // obj 901948: agy keeps its file-stored Google OAuth token + state under ~/.gemini.
-  if (kind === 'antigravity') return { source: path.join(seat.homeDir, '.gemini'), target: `${JAIL_HOME_PATH}/.gemini` }
+  // obj 902436: the jail (uid 1000) cannot read the live dir (app user, 0700/0600),
+  // so the session binds a copy handed to the jail uid at session start.
+  if (kind === 'antigravity') return { source: path.join(seat.homeDir, '.gemini'), target: `${JAIL_HOME_PATH}/.gemini`, copyForJailUser: true }
   return null
 }
 
 // ── Masked summary (the ONLY seat shape an API returns) ─────────────────────
 
-export interface SeatSummary {
-  id: string
-  label: string
-  kind: SeatKind
-  priority: number
-  enabled: boolean
-  health: SeatHealth
-  available: boolean
-  cooldownUntil: string | null
-  /** obj 901395: 'limit' = usage/rate limit, 'empty_turn' = a turn came back empty. Null unless cooling down. */
-  cooldownReason: 'limit' | 'empty_turn' | null
-  consecutiveFailures: number
-  credential: {
-    kind: 'setup_token' | 'cli_login'
-    /**
-     * How the credential got here: 'oauth' (in-app Sign in with Claude),
-     * 'pasted' (a pasted setup token, or an older record that predates this
-     * field) or 'cli_login' (CLI login files). Anything but 'oauth' on a
-     * Claude seat is offered "Reconnect with Sign in with Claude".
-     */
-    source: 'oauth' | 'pasted' | 'cli_login'
-    /** Last 4 characters at most; null when unknown or too short to show safely. */
-    last4: string | null
-    addedAt: string | null
-    expiresAt: string | null
-    expiry: 'expired' | 'expiring' | null
-    /** Can a session started now use this credential (jail rules included)? */
-    usable: boolean
-    /**
-     * A Claude seat on the CLI's own login files that sessions cannot use
-     * (the jail never sees the seat's HOME, or the login is gone). The fix is
-     * "Sign in with Claude", which converts the seat to a setup token in place.
-     */
-    needsClaudeSignIn: boolean
-  }
-  sessions: { active: number; today: number }
-  usageToday: { tokens: number; cost: number }
-  /**
-   * Rolling 24h / 7d usage + rate-limit state (seat-usage.ts). Attached by the
-   * Settings → Seats routes only; never carries a credential, key name or path.
-   */
-  usage?: SeatUsage
-}
+export type { SeatPoolView, SeatSummary } from '@operationkit/shared'
+import type { SeatPoolView, SeatSummary } from '@operationkit/shared'
 
 /**
  * Build the masked summary. Allowlist by construction: no homeDir (a machine
@@ -208,19 +175,6 @@ export function maskSeat(
 }
 
 // ── Read-only pool view (agent API + MCP get_seat_pool) ─────────────────────
-
-export interface SeatPoolView {
-  engines: Array<{
-    kind: SeatKind
-    seats: number
-    available: number
-    cooling_down: number
-    parked: number
-    /** Earliest cooldown end among this engine's seats; null when none is cooling. */
-    next_reset_at: string | null
-  }>
-  seats: Array<{ id: string; label: string; kind: SeatKind; health: SeatHealth; available: boolean; cooldown_until: string | null }>
-}
 
 /** Which seats can take work now and when the next one frees up. No credentials, no paths. */
 export function seatPoolView(rows: Array<AccountSlot & { available?: boolean }>, now = Date.now()): SeatPoolView {

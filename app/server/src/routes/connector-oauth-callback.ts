@@ -33,6 +33,7 @@ import {
   sharedAppHost,
   verifySharedAppState,
 } from '../services/shared-oauth-app.js'
+import { asyncHandler } from '../lib/async-handler.js'
 
 const router = Router()
 
@@ -43,7 +44,7 @@ function settingsUrl(status: string, detail?: string): string {
   return `${base}/settings/connectors?${q.toString()}`
 }
 
-router.get('/:id/callback', async (req: Request, res: Response) => {
+router.get('/:id/callback', asyncHandler(async (req: Request, res: Response) => {
   const connectorId = String(req.params.id)
   const code = typeof req.query.code === 'string' ? req.query.code : ''
   const state = typeof req.query.state === 'string' ? req.query.state : ''
@@ -94,6 +95,6 @@ router.get('/:id/callback', async (req: Request, res: Response) => {
     scopes: result.data.scopes,
   })
   return res.redirect(settingsUrl('connected'))
-})
+}))
 
 export default router

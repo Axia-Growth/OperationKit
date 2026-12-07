@@ -20,10 +20,10 @@ import { THIRTY_NODE_FLOW } from '../../../../shared/flow/__tests__/thirty-nodes
 
 vi.mock('@xyflow/react', async importOriginal => {
   const actual = await importOriginal<typeof import('@xyflow/react')>()
-  const ReactFlow = (props: { nodes: { id: string; data: { status?: string; change?: string } }[]; onNodeClick?: (e: unknown, n: unknown) => void }) => (
-    <div>
+  const ReactFlow = (props: { nodes: { id: string; type?: string; data: { status?: string; change?: string; step?: { status?: string } } }[]; onNodeClick?: (e: unknown, n: unknown) => void }) => (
+    <div data-testid={props.nodes.some(n => n.type?.startsWith('map')) ? 'rf-map' : 'rf-canvas'}>
       {props.nodes.map(n => (
-        <button key={n.id} data-testid={`rf-node-${n.id}`} data-status={n.data.status ?? ''} data-change={n.data.change ?? ''}
+        <button key={n.id} data-testid={`rf-node-${n.id}`} data-status={n.data.status ?? n.data.step?.status ?? ''} data-change={n.data.change ?? ''}
           onClick={() => props.onNodeClick?.({}, n)} />
       ))}
     </div>
@@ -119,11 +119,17 @@ async function until(cond: () => boolean, ms = 3000): Promise<number> {
 
 const status = (id: string) => container.querySelector(`[data-testid="rf-node-${id}"]`)?.getAttribute('data-status')
 
-async function mount(onRunLifecycle?: () => void) {
+async function mount(onRunLifecycle?: () => void, view: 'Map' | 'Canvas' = 'Canvas') {
   flushSync(() => root.render(
     <WorkflowsPanel flows={[FLOW]} flowsEnabled loading={false} labelOf={s => s} selectedId={12} onSelect={() => {}} onRunNow={async () => ({ ok: true })}
       onRunLifecycle={onRunLifecycle} />,
   ))
+  // obj 902548: the Map is the default view; these tests are about the Canvas unless told otherwise.
+  if (view !== 'Map') {
+    await until(() => !!container.querySelector('[role="radiogroup"][aria-label="Chart view"]'))
+    ;([...container.querySelectorAll<HTMLElement>('[role="radio"]')].find(r => r.textContent === view))!.click()
+    await until(() => !!container.querySelector('[data-testid="rf-canvas"]'))
+  }
   await until(() => status('accounts') === 'running')
   // the overlay first draws the detail's node_status, then the run it fetched
   await until(() => runFetches >= 1)
@@ -197,5 +203,33 @@ describe('Workflows viewer v2 — side panel + version tags', () => {
     expect(caption).toContain('1 removed (old_step)')
     // the version picker is there (2 versions)
     expect(container.querySelector('button[role="combobox"][aria-label="Version"]')).not.toBeNull()
+  })
+})
+
+describe('Workflows map (obj 902548) — the default view', () => {
+  it('opens on the read-only map with the run overlay; clicking a step opens the redacted server view', async () => {
+    await mount(undefined, 'Map')
+    expect(container.querySelector('[data-testid="rf-map"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="rf-canvas"]')).toBeNull()
+    const radios = [...container.querySelectorAll<HTMLElement>('[role="radiogroup"][aria-label="Chart view"] [role="radio"]')]
+    expect(radios.map(r => r.textContent)).toEqual(['Map', 'Steps', 'Canvas', 'Mermaid'])
+    ;(container.querySelector('[data-testid="rf-node-accounts"]') as HTMLButtonElement).click()
+    await until(() => !!container.querySelector('[data-testid="flow-inspector-config"]'))
+    const panel = container.querySelector('[data-testid="flow-node-inspector"]')!
+    expect(fetchMock).toHaveBeenCalledWith('/api/flows/12/runs/41/nodes/accounts', expect.anything())
+    expect(panel.textContent).toContain('[REDACTED:GITHUB_TOKEN]')
+    expect(container.textContent).not.toContain(SEEDED)
+  })
+
+  it('Steps lists the same steps in order; a row opens the same panel', async () => {
+    await mount(undefined, 'Map')
+    ;([...container.querySelectorAll<HTMLElement>('[role="radio"]')].find(r => r.textContent === 'Steps'))!.click()
+    await until(() => !!container.querySelector('[data-testid="workflow-step-list"]'))
+    const rows = [...container.querySelectorAll('[data-testid^="map-row-"]')].map(r => r.getAttribute('data-testid'))
+    expect(rows[0]).toBe('map-row-start')
+    expect(rows).toContain('map-row-accounts')
+    ;(container.querySelector('[data-testid="map-row-accounts"]') as HTMLButtonElement).click()
+    await until(() => !!container.querySelector('[data-testid="flow-inspector-config"]'))
+    expect(container.textContent).not.toContain(SEEDED)
   })
 })

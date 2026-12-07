@@ -93,7 +93,12 @@ export const CC_REPO_DIR = process.env.CC_REPO_DIR || `${PROJECTS_DIR}/operation
 // process. Dirtiness here = live-but-unbacked production. Untracked/dirty files
 // OUTSIDE these prefixes (e.g. scripts/*.mjs scratch files) are harmless and MUST
 // NOT trip the guard.
-export const CC_SERVED_PATHS = ['app/server/src', 'app/client/src', 'app/shared', 'app/client/dist']
+export const CC_SERVED_PATHS = ['app/server/src', 'app/client/src', 'app/shared', 'app/client/dist', 'config/caddy']
+// The vault folder name sessions see (`~/second-brain`, $SECOND_BRAIN_DIR). The
+// knowledge base itself — what every knowledge tool reads — is
+// `knowledgeBaseRoot()` (lib/knowledge-base-root.ts), which also honours
+// SECOND_BRAIN_ROOT / KNOWLEDGE_BASE_DIR / VAULT_PATH and the /app/data fallback.
+// New code that needs the knowledge base calls that, not this constant (obj 902485).
 export const SECOND_BRAIN_DIR = INSTALL_PATHS.SECOND_BRAIN_DIR
 export const TRANSCRIPT_DIR = INSTALL_PATHS.TRANSCRIPT_DIR
 export const ASSISTANT_DIR = INSTALL_PATHS.ASSISTANT_DIR
@@ -107,8 +112,6 @@ export const WORKSPACES_JSON = process.env.WORKSPACES_JSON_PATH || `${AI_WORKSPA
 export const MENTOR_WORKDIR = `${AI_WORKSPACE_DIR}/mentor-workspace`
 export const MINION_DIR = `${AI_WORKSPACE_DIR}/scripts/minions`
 export const SKILLS_REGISTRY = `${SKILLS_DIR}/registry.json`
-export const VAULT_ROOT = SECOND_BRAIN_DIR
-export const DOPPLER_TOKEN_PATH = `${PROJECTS_DIR}/.doppler-admin-token`
 // accept-new: record the host key on first connect, reject later MITM.
 // IdentitiesOnly: never offer extra keys from the agent / default files.
 export const GIT_SSH_COMMAND = `ssh -i ${HOME_DIR}/.ssh/id_ed25519 -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes`

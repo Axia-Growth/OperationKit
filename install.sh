@@ -105,7 +105,11 @@ run install -d -m 700 "$OK_SECRETS"
 # sandbox mount reaches it, so a compromised app cannot rewrite its own trail.
 run install -d -m 750 "$OK_DIR/logs/docker-proxy"
 # Sandboxes run as uid 1000 and write into session folders under these roots.
-for d in projects ai-workspace second-brain transcripts assistant; do run install -d -m 777 "$OK_STATE/home/$d"; done
+run chown 1000:1000 "$OK_STATE/home"
+for d in projects ai-workspace second-brain transcripts assistant; do
+  run install -d -m 0755 "$OK_STATE/home/$d"
+  run chown 1000:1000 "$OK_STATE/home/$d"
+done
 # Project registry the server resolves session workdirs from. Repos registered in
 # the app are added to it; never overwrite one that already exists.
 WS_JSON="$OK_STATE/home/ai-workspace/workspaces.json"

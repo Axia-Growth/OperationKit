@@ -9,7 +9,8 @@ import type { ChatAgentInfo } from './types'
    "Card wakes" thread and posts its short answer in the person's main chat. The
    turn has the tools and permissions of a normal chat turn, plus the bot's
    own-card tools. ON by default, nothing to set up: this switch is only for
-   turning a bot's card wakes off (its cards then go to the webhook path). */
+   turning a bot's card wakes off (its cards then only alert an external webhook if
+   one is set up, and are dropped otherwise). */
 
 export interface CardWakesResponse {
   card_wakes: {
@@ -86,19 +87,19 @@ export function CardWakesSection({ agent, isAdmin }: { agent: ChatAgentInfo; isA
         </span>
       </div>
       <p className="text-xs text-fg-2">
-        When a card this bot owns finishes or needs it (waiting in review, passed or failed review, blocked, stalled, needs a secret, a
-        decision asked or answered, signed off, pull request merged), the bot gets one turn in its pinned
+        When a card this agent owns finishes or needs it (waiting in review, passed or failed review, blocked, stalled, needs a secret, a
+        decision asked or answered, signed off, pull request merged), the agent gets one turn in its pinned
         &ldquo;{info?.card_wakes.thread_title ?? 'Card wakes'}&rdquo; thread to close the card out
         {limits?.posts_to_chat === false ? '.' : ', and its short answer is posted in your chat with it.'}{' '}
         {limits?.tools === 'own_cards'
           ? 'In that turn it can only list, read, start, hold, close and message its own cards.'
-          : 'The turn can do what the bot can do in a normal chat with you, no more. A wake is never an approval.'}{' '}
-        A change the bot made itself does not wake it. On by default.
+          : 'In that turn it has its own-card tools plus its normal chat tools, including any Full Access or approval grants you gave it. A wake is never an approval by itself.'}{' '}
+        A change the agent made itself does not wake it. On by default.
       </p>
       {limits && (
         <p className="text-xs text-fg-2" data-testid="card-wake-limits">
           Changes within {limits.debounce_seconds} seconds are answered in one turn. At most {limits.max_per_hour} wake turns an hour for
-          this bot, and one per card every {limits.window_minutes} minutes. Over the limit, the bot says so in chat.
+          this agent, and one per card every {limits.window_minutes} minutes. Over the limit, the agent says so in chat.
         </p>
       )}
       {error && <Alert tone="alarm">{error}</Alert>}
@@ -109,15 +110,15 @@ export function CardWakesSection({ agent, isAdmin }: { agent: ChatAgentInfo; isA
           disabled={!isAdmin || !info}
           busy={busy}
           aria-describedby={id('help')}
-          label={<span className="font-medium text-fg-0">Wake this bot for its cards</span>}
+          label={<span className="font-medium text-fg-0">Wake this agent for its cards</span>}
         />
       </div>
       <p id={id('help')} className="-mt-2 px-3 text-xs text-fg-2">
         {!isAdmin
           ? 'Only an admin can turn card wakes off.'
           : on
-            ? 'Off sends this bot’s card alerts to the webhook path instead, as for an outside bot.'
-            : 'This bot is not woken for its cards; their alerts go to the webhook path.'}
+            ? 'Turning this off stops in-app wakes for this agent’s cards; alerts only go to an external webhook if one is set up, and are dropped otherwise.'
+            : 'This agent is not woken in the app for its cards; alerts only go to an external webhook if one is set up, and are dropped otherwise.'}
         {last ? ` Last: card #${last.objective_id}, ${last.status}${last.skip_reason ? ` (${last.skip_reason.split(':')[0]})` : ''}.` : ''}
       </p>
     </section>

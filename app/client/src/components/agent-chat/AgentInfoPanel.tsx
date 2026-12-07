@@ -36,9 +36,9 @@ export function reachLines(a: ChatAgentInfo): string[] {
 
 /** Where the bot's instructions are changed — said plainly, since they cannot be changed here. */
 function instructionsHome(a: ChatAgentInfo): string {
-  if (a.source === 'builtin') return 'They ship with the app; an install can replace them with its own bot file.'
-  if (a.source === 'demo') return 'This is the built-in demo bot.'
-  return 'An admin changes them by editing the bot’s file.'
+  if (a.source === 'builtin') return 'They ship with the app; an install can replace them with its own agent file.'
+  if (a.source === 'demo') return 'This is the built-in demo agent.'
+  return 'An admin changes them by editing the agent’s file.'
 }
 
 const POLL_MS = 4000
@@ -69,10 +69,10 @@ function useAgentDetail(slug: string, onLoaded?: (a: ChatAgentInfo) => void) {
           onLoaded?.(r.agent)
           if (r.agent.about?.pending && ++polls < MAX_POLLS) timer = setTimeout(() => void load(), POLL_MS)
         } else {
-          setError('Could not load this bot’s instructions.')
+          setError('Could not load this agent’s instructions.')
         }
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load this bot’s instructions.')
+        if (!cancelled) setError(e instanceof Error ? e.message : 'Could not load this agent’s instructions.')
       }
     }
     void load()
@@ -87,7 +87,7 @@ function useAgentDetail(slug: string, onLoaded?: (a: ChatAgentInfo) => void) {
 }
 
 const GENERIC_HOW_TO =
-  'Write to this bot the way you would message a colleague. It keeps one ongoing conversation with you, so you can pick up where you left off.\n\n' +
+  'Write to this agent the way you would message a colleague. It keeps one ongoing conversation with you, so you can pick up where you left off.\n\n' +
   '- Be specific about what you want and what "done" looks like.\n' +
   '- Use + Side thread for a separate topic; it runs alongside this conversation.\n' +
   '- Never paste a password or API key. Store it in Settings → Secrets and refer to it by name.'
@@ -230,7 +230,7 @@ export function AgentInfoPanel({
           ) : error ? (
             <p className="text-sm text-fg-2">{error}</p>
           ) : detail ? (
-            <p className="text-sm text-fg-2">This bot has no instructions to show.</p>
+            <p className="text-sm text-fg-2">This agent has no instructions to show.</p>
           ) : (
             <SkeletonText lines={3} />
           )}
@@ -239,8 +239,8 @@ export function AgentInfoPanel({
         {generated && (
           <p className="text-xs text-fg-3" data-testid="about-generated-note">
             {about.pending
-              ? 'Parts of this About were written from the bot’s instructions and tools. An updated version is being written now.'
-              : 'Parts of this About were written automatically from the bot’s instructions and tools, and are rewritten whenever the bot changes.'}
+              ? 'Parts of this About were written from the agent’s instructions and tools. An updated version is being written now.'
+              : 'Parts of this About were written automatically from the agent’s instructions and tools, and are rewritten whenever the agent changes.'}
           </p>
         )}
       </div>

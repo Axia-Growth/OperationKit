@@ -46,9 +46,19 @@ import {
   type DecisionState,
   type DecisionThreadMessage,
   type DecisionView,
+  classifyPersonAsk,
+  isAnswerableDecision,
+  type BotsHandlingKind,
+  type PersonAskText,
+  type PersonAskVerdict,
 } from '@operationkit/shared'
 import { initDecisionSchema } from '../db/schema/decisions.js'
+import { initLoopsSchema } from '../db/schema/loops.js'
+import { appendLoopEvent } from './loops/events.js'
+import type { LoopActor } from './loops/core.js'
 import { redactForStorage } from './secret-redaction.js'
+import { kickDecisionPush } from './native-push.js'
+import { noteDecisionsChanged } from './decision-live.js'
 
 /**
  * Secret redaction for text that leaves the decision tables: the KB summary,
@@ -83,7 +93,8 @@ export class DecisionError extends Error {
 
 interface DecisionRow {
   id: number
-  objective_id: number
+  objective_id: number | null
+  loop_id?: number | null
   workspace: string
   agent_slug: string | null
   source: DecisionSource
@@ -112,7 +123,64 @@ const ready = new WeakSet<object>()
 function ensure(db: Database.Database): void {
   if (ready.has(db)) return
   initDecisionSchema(db)
+  // obj 902219: queue / stale / visibility reads LEFT JOIN loops (additive, idempotent).
+  initLoopsSchema(db)
+  ensurePersonAskSql(db)
   ready.add(db)
+}
+
+// ── obj 902432: Needs you is for real decisions only ───────────────────────
+
+/** The decision-row columns the ask rule reads. */
+type AskRow = Pick<DecisionRow, 'context' | 'question' | 'options' | 'recommended_why' | 'raw_note'>
+
+/** Is this stored decision a real decision for the person, or something the bots handle? */
+export function decisionAskVerdict(row: Partial<AskRow>): PersonAskVerdict {
+  const text: PersonAskText = {
+    context: row.context ?? null,
+    question: row.question ?? null,
+    options: row.options ?? null,
+    recommended_why: row.recommended_why ?? null,
+    raw_note: row.raw_note ?? null,
+  }
+  return classifyPersonAsk(text)
+}
+
+const askSqlReady = new WeakSet<object>()
+
+/**
+ * Registers `cc_person_ask(context, question, options, recommended_why, raw_note)`
+ * (1 = a real decision, 0 = bots handling) on this connection, so every SQL read
+ * that decides what stands in Needs you (the stack, its count, the Feed's pinned
+ * loops) runs the SAME JS rule as the rest — never a second copy in SQL.
+ * Idempotent per connection.
+ */
+export function ensurePersonAskSql(db: Database.Database): void {
+  if (askSqlReady.has(db)) return
+  db.function('cc_person_ask', { deterministic: true }, (context: unknown, question: unknown, options: unknown, why: unknown, note: unknown) => {
+    const str = (v: unknown) => (typeof v === 'string' ? v : null)
+    return decisionAskVerdict({ context: str(context) ?? '', question: str(question) ?? '', options: str(options) ?? '', recommended_why: str(why), raw_note: str(note) }).person ? 1 : 0
+  })
+  askSqlReady.add(db)
+}
+
+/** SQL: decision `alias` is a real decision (needs `ensurePersonAskSql` on the connection). */
+export function personAskSql(alias = 'd'): string {
+  return `cc_person_ask(${alias}.context, ${alias}.question, ${alias}.options, ${alias}.recommended_why, ${alias}.raw_note) = 1`
+}
+
+/**
+ * obj 902452: SQL twin of `isAnswerableDecision` (shared/person-ask.ts) for an
+ * OPEN row: a full briefing (not a flagged bare note) with a question and at
+ * least two options, so wherever it is listed the person can answer it there.
+ */
+export function answerableDecisionSql(alias = 'd'): string {
+  return `(COALESCE(${alias}.incomplete, 0) = 0 AND TRIM(COALESCE(${alias}.question, '')) <> '' AND json_valid(${alias}.options) AND json_array_length(${alias}.options) >= 2)`
+}
+
+/** A real decision the person can answer where it is shown (obj 902432 + 902452). */
+export function personAnswerableSql(alias = 'd'): string {
+  return `(${personAskSql(alias)} AND ${answerableDecisionSql(alias)})`
 }
 
 function parseJson<T>(raw: string | null, fallback: T): T {
@@ -144,7 +212,8 @@ function threadOf(db: Database.Database, decisionId: number): DecisionThreadMess
 function toView(db: Database.Database, row: DecisionRow): DecisionView {
   return {
     id: row.id,
-    objective_id: row.objective_id,
+    objective_id: row.objective_id ?? null,
+    loop_id: row.loop_id ?? null,
     workspace: row.workspace,
     agent_slug: row.agent_slug,
     source: row.source,
@@ -182,6 +251,15 @@ export function listDecisionsForCard(db: Database.Database, objectiveId: number,
   return rows.map(r => toView(db, r))
 }
 
+/** A loop's own decisions (loop-only AND those on its cards), newest first (obj 902219). */
+export function listDecisionsForLoop(db: Database.Database, loopId: number, limit = 20): DecisionView[] {
+  ensure(db)
+  const rows = db
+    .prepare('SELECT * FROM decisions WHERE loop_id = ? ORDER BY id DESC LIMIT ?')
+    .all(loopId, Math.max(1, Math.min(100, limit))) as DecisionRow[]
+  return rows.map(r => toView(db, r))
+}
+
 /** The open decision on a card, if any (there is at most one: a new raise supersedes). */
 export function openDecisionForCard(db: Database.Database, objectiveId: number): DecisionView | null {
   ensure(db)
@@ -191,19 +269,64 @@ export function openDecisionForCard(db: Database.Database, objectiveId: number):
   return row ? toView(db, row) : null
 }
 
-/** Card ids (of those given) that have an open decision — batched for board signals. */
-export function cardsWithOpenDecision(db: Database.Database, objectiveIds: number[]): Set<number> {
+/** obj 902432: card ids whose open decision is one the bots handle (and no real one is open), with its kind. */
+export function cardsWithOpenBotsAsk(db: Database.Database, objectiveIds: number[]): Map<number, BotsHandlingKind> {
+  const out = new Map<number, BotsHandlingKind>()
+  for (const [id, a] of openAsksByCard(db, objectiveIds)) if (!a.real && a.bots) out.set(id, a.bots)
+  return out
+}
+
+/**
+ * obj 902452: each card's open decisions the person can answer right where the
+ * card is listed (real + answerable), oldest first. A card with none is not in
+ * this map: it never shows as "Needs a decision".
+ */
+export function openAnswerableDecisionIdsByCard(db: Database.Database, objectiveIds: number[]): Map<number, number[]> {
+  const out = new Map<number, number[]>()
+  for (const [id, a] of openAsksByCard(db, objectiveIds)) if (a.real && a.ids.length) out.set(id, a.ids)
+  return out
+}
+
+/**
+ * A card's open asks. `real` = a real decision the person can answer
+ * (`classifyPersonAsk` + `isAnswerableDecision`). A real ask with no question
+ * or options (a flagged bare note) is the owner bot's to brief first
+ * (`briefing_pending`, obj 902452), never a Needs-you row with nothing to answer.
+ */
+function openAsksByCard(db: Database.Database, objectiveIds: number[]): Map<number, { real: boolean; ids: number[]; bots: BotsHandlingKind | null }> {
   ensure(db)
+  const out = new Map<number, { real: boolean; ids: number[]; bots: BotsHandlingKind | null }>()
   const ids = objectiveIds.filter(n => Number.isInteger(n))
-  if (!ids.length) return new Set()
-  const rows = db
-    .prepare(`SELECT DISTINCT objective_id FROM decisions WHERE state = 'open' AND objective_id IN (${ids.map(() => '?').join(',')})`)
-    .all(...ids) as { objective_id: number }[]
-  return new Set(rows.map(r => r.objective_id))
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = ids.slice(i, i + 500)
+    const rows = db
+      .prepare(`SELECT id, objective_id, incomplete, context, question, options, recommended_why, raw_note FROM decisions WHERE state = 'open' AND objective_id IN (${chunk.map(() => '?').join(',')}) ORDER BY id`)
+      .all(...chunk) as Array<AskRow & { id: number; objective_id: number; incomplete: number | null }>
+    for (const r of rows) {
+      const v = decisionAskVerdict(r)
+      const cur = out.get(r.objective_id) ?? { real: false, ids: [], bots: null }
+      if (v.person && isAnswerableDecision({ incomplete: r.incomplete, question: r.question, options: r.options })) {
+        cur.real = true
+        cur.ids.push(r.id)
+      } else {
+        cur.bots ??= v.person ? 'briefing_pending' : v.kind
+      }
+      out.set(r.objective_id, cur)
+    }
+  }
+  return out
 }
 
 export interface RaiseDecisionInput {
-  objective_id: number
+  /** The card. May be left out when `loop_id` is given: a decision on the loop as a whole (obj 902219). */
+  objective_id?: number | null
+  /**
+   * The loop (obj 902219, docs/design/LOOPS.md §7). For a card that is in a
+   * loop the server fills it from `loop_cards`; a caller-given value must match.
+   */
+  loop_id?: number | null
+  /** Who raised it, for the loop timeline. Default: the raising bot, else the system. */
+  actor?: LoopActor | null
   workspace: string
   source: DecisionSource
   agent_slug?: string | null
@@ -217,9 +340,70 @@ export interface RaiseDecisionInput {
   allowIncomplete?: boolean
 }
 
+/** Why a raise was refused before its briefing was read (obj 902219). */
+export type RaiseTargetError = 'no_target' | 'loop_not_found' | 'loop_not_active' | 'card_not_in_loop' | 'loop_workspace'
+
 export type RaiseDecisionResult =
   | { ok: true; decision: DecisionView; superseded: number[] }
-  | { ok: false; errors: string[] }
+  | { ok: false; errors: string[]; code?: RaiseTargetError }
+
+interface LoopLite {
+  id: number
+  workspace: string
+  state: string
+  owner_bot: string
+}
+
+function loopLite(db: Database.Database, id: number): LoopLite | null {
+  return (db.prepare('SELECT id, workspace, state, owner_bot FROM loops WHERE id = ?').get(id) as LoopLite | undefined) ?? null
+}
+
+function cardLoopId(db: Database.Database, objectiveId: number): number | null {
+  const r = db.prepare('SELECT loop_id FROM loop_cards WHERE objective_id = ?').get(objectiveId) as { loop_id: number } | undefined
+  return r?.loop_id ?? null
+}
+
+/**
+ * Where a decision attaches (obj 902219): its card, its loop, or both. A card
+ * in a loop always carries that loop; a loop-only decision needs a live loop.
+ */
+function resolveTarget(
+  db: Database.Database,
+  input: Pick<RaiseDecisionInput, 'objective_id' | 'loop_id' | 'workspace'>,
+): { ok: true; objectiveId: number | null; loop: LoopLite | null; workspace: string } | { ok: false; errors: string[]; code: RaiseTargetError } {
+  const hasCard = input.objective_id != null
+  const hasLoop = input.loop_id != null
+  if (hasCard && (!Number.isInteger(input.objective_id) || (input.objective_id as number) <= 0)) {
+    return { ok: false, errors: ['objective_id must be a positive integer'], code: 'no_target' }
+  }
+  if (hasLoop && (!Number.isInteger(input.loop_id) || (input.loop_id as number) <= 0)) {
+    return { ok: false, errors: ['loop_id must be a positive integer'], code: 'no_target' }
+  }
+  if (!hasCard && !hasLoop) return { ok: false, errors: ['objective_id or loop_id is required'], code: 'no_target' }
+  if (hasCard) {
+    const own = cardLoopId(db, input.objective_id as number)
+    if (hasLoop && own !== input.loop_id) {
+      return { ok: false, errors: [`card #${input.objective_id} is not in loop L-${input.loop_id}`], code: 'card_not_in_loop' }
+    }
+    const loop = own != null ? loopLite(db, own) : null
+    return { ok: true, objectiveId: input.objective_id as number, loop, workspace: input.workspace || '' }
+  }
+  const loop = loopLite(db, input.loop_id as number)
+  if (!loop) return { ok: false, errors: [`loop L-${input.loop_id} not found`], code: 'loop_not_found' }
+  if (input.workspace && input.workspace !== loop.workspace) {
+    return { ok: false, errors: [`loop L-${loop.id} is not in workspace ${input.workspace}`], code: 'loop_workspace' }
+  }
+  if (loop.state !== 'open' && loop.state !== 'review') {
+    return { ok: false, errors: [`loop L-${loop.id} is ${loop.state}; a person must reopen it before anything is decided on it`], code: 'loop_not_active' }
+  }
+  return { ok: true, objectiveId: null, loop, workspace: loop.workspace }
+}
+
+function raiseActor(input: RaiseDecisionInput): LoopActor {
+  if (input.actor) return input.actor
+  const slug = input.agent_slug?.trim()
+  return slug ? { type: 'bot', slug } : { type: 'system', job: 'decisions' }
+}
 
 /**
  * Raise a decision. Validates the briefing (refusing a request with no
@@ -229,7 +413,8 @@ export type RaiseDecisionResult =
  */
 export function raiseDecision(db: Database.Database, input: RaiseDecisionInput): RaiseDecisionResult {
   ensure(db)
-  if (!Number.isInteger(input.objective_id) || input.objective_id <= 0) return { ok: false, errors: ['objective_id must be a positive integer'] }
+  const target = resolveTarget(db, input)
+  if (!target.ok) return target
   const v = validateDecisionBriefing(input.briefing ?? null)
   let briefing: DecisionBriefing
   let flags: string[]
@@ -255,15 +440,20 @@ export function raiseDecision(db: Database.Database, input: RaiseDecisionInput):
   }
 
   const tx = db.transaction((): RaiseDecisionResult => {
-    const open = db.prepare("SELECT id FROM decisions WHERE objective_id = ? AND state = 'open'").all(input.objective_id) as { id: number }[]
+    // One live question per CARD. A loop-only decision supersedes nothing: a loop
+    // may carry several open questions at once (the loop page lists them all).
+    const open = target.objectiveId != null
+      ? db.prepare("SELECT id FROM decisions WHERE objective_id = ? AND state = 'open'").all(target.objectiveId) as { id: number }[]
+      : []
     const info = db
       .prepare(
-        `INSERT INTO decisions (objective_id, workspace, agent_slug, source, incomplete, flags, context, question, options, recommended, recommended_why, raw_note)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO decisions (objective_id, loop_id, workspace, agent_slug, source, incomplete, flags, context, question, options, recommended, recommended_why, raw_note)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
-        input.objective_id,
-        input.workspace || '',
+        target.objectiveId,
+        target.loop?.id ?? null,
+        target.workspace,
         input.agent_slug?.trim() || null,
         input.source,
         incomplete ? 1 : 0,
@@ -282,15 +472,35 @@ export function raiseDecision(db: Database.Database, input: RaiseDecisionInput):
         `UPDATE decisions SET state = 'withdrawn', withdrawn_reason = ?, updated_at = datetime('now') WHERE id IN (${superseded.map(() => '?').join(',')})`,
       ).run(`superseded by decision #${id}`, ...superseded)
     }
+    if (target.loop) {
+      // The loop's timeline shows every ask on it (docs/design/LOOPS.md §3 kinds).
+      appendLoopEvent(db, {
+        loopId: target.loop.id,
+        actor: raiseActor(input),
+        kind: 'decision_raised',
+        body: briefing.question || '(no question given)',
+        objectiveId: target.objectiveId,
+        decisionId: id,
+        meta: target.objectiveId == null ? { scope: 'loop' } : { scope: 'card' },
+      })
+    }
     return { ok: true, decision: getDecision(db, id) as DecisionView, superseded }
   })
-  return tx()
+  const result = tx()
+  // iPhone app push for the Needs you stack (obj 902334). Off unless switched on
+  // with an APNs key; returns at once when off. A decision with no briefing is
+  // not in the stack, so it is pushed when its briefing is written instead.
+  if (result.ok && !incomplete) kickDecisionPush(db, result.decision.id)
+  // obj 902546: open tabs re-read their Needs you counts (the new ask, and the ones it replaced).
+  if (result.ok) noteDecisionsChanged(db, [result.decision.id, ...result.superseded])
+  return result
 }
 
 export function withdrawDecision(db: Database.Database, id: number, reason: string): DecisionView | null {
   ensure(db)
   db.prepare("UPDATE decisions SET state = 'withdrawn', withdrawn_reason = ?, updated_at = datetime('now') WHERE id = ? AND state = 'open'")
     .run(reason.slice(0, 200), id)
+  noteDecisionsChanged(db, [id])
   return getDecision(db, id)
 }
 
@@ -372,6 +582,8 @@ export function recordChoice(
       409,
     )
   }
+  // obj 902546: every open tab drops it from its Needs you counts now, not on the next poll.
+  noteDecisionsChanged(db, [id])
   return getDecision(db, id) as DecisionView
 }
 
@@ -386,7 +598,9 @@ export function setOutcome(db: Database.Database, id: number, outcome: DecisionO
 
 export interface DecisionLogEntry {
   id: number
-  objective_id: number
+  /** Null for a loop-only decision (obj 902219). */
+  objective_id: number | null
+  loop_id: number | null
   workspace: string
   agent_slug: string | null
   source: DecisionSource
@@ -414,6 +628,8 @@ export interface DecisionLogQuery {
   /** Restrict to these workspaces (a member's view). null = no restriction. */
   workspaces?: string[] | null
   objective_id?: number | null
+  /** obj 902219: a loop's decisions (loop-only and those on its cards). */
+  loop_id?: number | null
   since?: string | null
   limit?: number
 }
@@ -436,6 +652,10 @@ export function decisionLog(db: Database.Database, q: DecisionLogQuery = {}): De
     where.push('objective_id = ?')
     args.push(q.objective_id)
   }
+  if (q.loop_id) {
+    where.push('loop_id = ?')
+    args.push(q.loop_id)
+  }
   if (q.since) {
     where.push('created_at >= ?')
     args.push(q.since)
@@ -457,7 +677,8 @@ export function decisionLog(db: Database.Database, q: DecisionLogQuery = {}): De
     const chosen = r.chosen
     return {
       id: r.id,
-      objective_id: r.objective_id,
+      objective_id: r.objective_id ?? null,
+      loop_id: r.loop_id ?? null,
       workspace: r.workspace,
       agent_slug: r.agent_slug,
       source: r.source,
@@ -564,7 +785,8 @@ export function renderDecisionLogMarkdown(workspace: string, entries: DecisionLo
   }
   lines.push('## Decisions', '')
   for (const e of entries) {
-    lines.push(`### #${e.id} · card #${e.objective_id} · ${e.created_at.slice(0, 10)}`)
+    const on = e.objective_id != null ? `card #${e.objective_id}${e.loop_id != null ? ` (loop L-${e.loop_id})` : ''}` : `loop L-${e.loop_id ?? '?'}`
+    lines.push(`### #${e.id} · ${on} · ${e.created_at.slice(0, 10)}`)
     lines.push('')
     lines.push(`**Question:** ${oneLine(e.question) || '_(no question given: the raise had no briefing)_'}`)
     if (e.context) lines.push(`**Context:** ${oneLine(e.context)}`)

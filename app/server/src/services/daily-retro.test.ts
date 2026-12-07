@@ -10,6 +10,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { createHash } from 'crypto'
 
 const TMP_DB = path.join(os.tmpdir(), `cc-daily-retro-${process.pid}-${Date.now()}.db`)
 const TMP_TRANSCRIPTS = path.join(os.tmpdir(), `cc-daily-retro-tx-${process.pid}-${Date.now()}`)
@@ -297,6 +298,22 @@ describe('safety brakes', () => {
     const second = await run()
     expect(second.result.above_floor).toBe(0)
     expect(second.lens.calls).toHaveLength(0)
+    expect(second.result.notes.some(n => n.startsWith('ledger_skipped:'))).toBe(true)
+  })
+
+  it('8b. ledger rows from before the sha256 fingerprint (sha1) still stop a re-proposal (obj 902541)', async () => {
+    seedSession({ objectiveId: 705011, sessionId: 'cc-705011-1', corrections: [CORRECTION] })
+    const first = await run()
+    expect(first.result.above_floor).toBeGreaterThanOrEqual(1)
+    // Turn every ledger + candidate row into what the old sha1 code wrote.
+    const db = getDb()
+    for (const r of db.prepare('SELECT DISTINCT fingerprint FROM dsr_fingerprints').all() as { fingerprint: string }[]) {
+      const legacy = createHash('sha1').update(r.fingerprint).digest('hex')
+      db.prepare('UPDATE dsr_fingerprints SET fingerprint = ? WHERE fingerprint = ?').run(legacy, r.fingerprint)
+      db.prepare('UPDATE dsr_candidates SET fingerprint = ? WHERE fingerprint = ?').run(legacy, r.fingerprint)
+    }
+    const second = await run()
+    expect(second.result.above_floor).toBe(0)
     expect(second.result.notes.some(n => n.startsWith('ledger_skipped:'))).toBe(true)
   })
 

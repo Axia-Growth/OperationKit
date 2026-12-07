@@ -26,10 +26,11 @@ import type {
 } from '@operationkit/shared'
 import { SECRET_REQUEST_SCOPES } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
+import { sqlTime } from '../lib/sqlite-util.js'
 import { setSecret, scopeLabel, type SecretScope } from './secrets-store.js'
-import { logActivity } from '../routes/feed.js'
+import { logActivity } from './activity-log.js'
 import { broadcast } from '../ws/index.js'
-import { mapObjective, parseNeedsSecret } from '../routes/objectives-helpers.js'
+import { mapObjective, parseNeedsSecret } from './objectives-helpers.js'
 import { visibilityClause, type ControlUser } from '../lib/agent-control.js'
 import { systemSender } from '../lib/message-provenance.js'
 import { resolveFollowUpSessionId } from './objective-sessions.js'
@@ -214,10 +215,6 @@ function wakeWithSecret(objective: Objective, name: string, label: string, actor
 
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex')
-}
-
-function sqlTime(d: Date): string {
-  return d.toISOString().replace('T', ' ').slice(0, 19)
 }
 
 export interface MintInput {

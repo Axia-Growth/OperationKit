@@ -11,7 +11,8 @@
  * key never needs Secrets", which is wrong. Keep the two ideas separate.
  */
 import { useEffect, useState } from 'react'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { useConfirm } from '../ui'
 // Direct module paths (not the '../ui' barrel) so suites that mock the barrel
 // with only useConfirm still render this card.
@@ -31,6 +32,8 @@ import { fmtDate } from './helpers'
 import {
   AGENT_SCOPES,
   AGENT_SCOPE_DESCRIPTIONS,
+  AGENT_SCOPE_WARNINGS,
+  BOT_CONTROL_SCOPES,
   DEFAULT_AGENT_SCOPES,
   INHERIT_OWNER_CONNECTORS,
   LEGACY_ALL_CONNECTORS,
@@ -69,7 +72,8 @@ function ModeButtons({ mode, setMode }: { mode: ConnectorMode; setMode: (m: Conn
   )
 }
 
-const HUMAN_SIGNATURE: AgentScope[] = ['board:done', 'board:delete']
+// obj 902336: board:decide answers the person's decisions as them — a human signature too.
+const HUMAN_SIGNATURE: AgentScope[] = ['board:done', 'board:delete', 'board:decide']
 
 /** A key predating the allow-list: it kept its old reach, and should be narrowed. */
 function isLegacyAll(connectors: string[] | null): boolean {
@@ -107,11 +111,6 @@ type CatalogueState =
   | { kind: 'ready'; options: ConnectorOption[] }
   | { kind: 'failed'; message: string }
 
-function errorText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return (err.body as { error?: string })?.error || err.message
-  return err instanceof Error ? err.message : fallback
-}
-
 export function AgentKeysSection() {
   const [keys, setKeys] = useState<AgentApiKeySummary[] | null>(null)
   const [error, setError] = useState('')
@@ -141,7 +140,7 @@ export function AgentKeysSection() {
       const res = await api.get<{ keys: AgentApiKeySummary[] }>('/auth/agent-keys')
       setKeys(res?.keys ?? [])
     } catch (err) {
-      setError(errorText(err, 'Failed to load agent keys'))
+      setError(errText(err, 'Failed to load agent keys'))
       setKeys([])
     }
   }
@@ -161,7 +160,7 @@ export function AgentKeysSection() {
       // can retry; an auth or server error says which it was.
       setCatalogue({
         kind: 'failed',
-        message: errorText(err, 'Could not load your connected accounts.'),
+        message: errText(err, 'Could not load your connected accounts.'),
       })
     }
   }
@@ -251,7 +250,7 @@ export function AgentKeysSection() {
       setEditing(null)
       await reload()
     } catch (err) {
-      setError(errorText(err, 'Could not update connectors'))
+      setError(errText(err, 'Could not update connectors'))
     } finally {
       setSaving(false)
     }
@@ -284,7 +283,7 @@ export function AgentKeysSection() {
       resetForm()
       await reload()
     } catch (err) {
-      setError(errorText(err, 'Create failed'))
+      setError(errText(err, 'Create failed'))
     } finally {
       setCreating(false)
     }
@@ -305,7 +304,7 @@ export function AgentKeysSection() {
       if (issued?.id === key.id) setIssued(null)
       await reload()
     } catch (err) {
-      setError(errorText(err, 'Revoke failed'))
+      setError(errText(err, 'Revoke failed'))
     } finally {
       setRevoking(null)
     }
@@ -412,6 +411,7 @@ export function AgentKeysSection() {
                       <span className="flex items-center gap-1.5 font-mono text-xs text-fg-0">
                         {s}
                         {HUMAN_SIGNATURE.includes(s) && <Badge tone="amber">human</Badge>}
+                        {BOT_CONTROL_SCOPES.includes(s) && <Badge tone="amber">bot control</Badge>}
                       </span>
                     }
                     description={AGENT_SCOPE_DESCRIPTIONS[s]}
@@ -419,6 +419,18 @@ export function AgentKeysSection() {
                 )
               })}
             </div>
+            {scopes.filter(s => AGENT_SCOPE_WARNINGS[s]).map(s => (
+              <p key={s} role="note" data-testid={`scope-warning-${s}`} className="mt-2 rounded-md border border-line-strong bg-surface-2 px-2.5 py-2 text-xs text-fg-0">
+                <Badge tone="amber">{s}</Badge> {AGENT_SCOPE_WARNINGS[s]}
+              </p>
+            ))}
+            {scopes.some(s => BOT_CONTROL_SCOPES.includes(s)) && (
+              <p role="note" className="mt-2 text-xs text-fg-1">
+                Warning: agents:admin lets this key turn bots' self-directed wakes on, off and change their level. It works only
+                when your own account is an admin. It cannot change a bot's workspace, permissions, secrets or Full access, and it
+                cannot wake a bot now.
+              </p>
+            )}
           </fieldset>
 
           <fieldset>

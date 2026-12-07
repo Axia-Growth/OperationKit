@@ -18,6 +18,7 @@ import { getPersistedSpawnStart, resolveSpawnStartMs } from './session-spawn-clo
 import { extractFinalUsage } from './session-usage.js'
 import { resolveSessionTranscript, tmuxSessionAlive } from './session-tmux.js'
 import { readJsonlTail, jsonlHasResult } from './session-jsonl.js'
+import { isAgyEvent, isAgyResultEvent } from './antigravity-engine.js'
 import { destroyJailSync, jailEnabled } from './session-jail.js'
 import { cleanupJailHome } from './jail-home.js'
 import { activeSessions, forgetSpawnClock } from './session-registry.js'
@@ -34,6 +35,7 @@ export function queueFollowUp(objectiveId: number, message: string): void {
 }
 
 /** Check stream-json stdout for rate_limit or error events indicating exhaustion */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- unused on purpose: copy-unchanged, see the header
 function checkStreamForRateLimit(data: Buffer, accountId: string): void {
   const text = data.toString()
   for (const line of text.split('\n')) {
@@ -253,8 +255,10 @@ export function getSessionState(sessionId: string): 'working' | 'review' | 'dead
         if (!trimmed) continue
         try {
           const event = JSON.parse(trimmed)
-          if (!event.type) continue
-          if (event.type !== 'result') return 'working'
+          const isAgy = isAgyEvent(event)
+          if (!event.type && !isAgy) continue
+          const isResult = event.type === 'result' || isAgyResultEvent(event)
+          if (!isResult) return 'working'
           // obj 712954 — the CLI writes `result` at the end of EVERY turn. A turn
           // that ended with a pending ScheduleWakeup / async Agent / Monitor is an
           // interim turn-end: the process is alive and will start another turn.

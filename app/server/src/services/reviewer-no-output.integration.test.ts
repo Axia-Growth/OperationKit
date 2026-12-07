@@ -34,7 +34,7 @@ vi.mock('./session-control.js', async (orig) => {
 
 const { getDb, initDb } = await import('../db/index.js')
 const { pollAIReviewSessions } = await import('./poller-ai-review.js')
-const { mapObjective } = await import('../routes/objectives-helpers.js')
+const { mapObjective } = await import('./objectives-helpers.js')
 
 beforeAll(() => { initDb() })
 afterAll(() => {

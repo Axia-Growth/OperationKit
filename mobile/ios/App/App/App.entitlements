@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Push for Needs-you decisions (obj 902334). Read only by a SIGNED build: the
+	     unsigned CI build runs with CODE_SIGNING_ALLOWED=NO and ignores it. With
+	     automatic signing the TestFlight job's App Store Connect key turns the Push
+	     capability on for the App ID; App Store export rewrites this to production. -->
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
+</plist>

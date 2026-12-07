@@ -28,6 +28,7 @@
  * a job nobody gave a budget must not quietly acquire an infinite one.
  */
 import type { Database } from 'better-sqlite3'
+import { readSetting } from '../lib/settings.js'
 
 export type AttemptKind =
   | 'noop_respawn'
@@ -92,17 +93,6 @@ export function parseFiniteCeiling(raw: string | null | undefined): number | nul
   if (!trimmed) return null
   const n = Number(trimmed)
   return isFiniteCeiling(n) ? n : null
-}
-
-function readSetting(db: Database, key: string): string | null {
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
-      | { value: string | null }
-      | undefined
-    return row?.value ?? null
-  } catch {
-    return null
-  }
 }
 
 /**

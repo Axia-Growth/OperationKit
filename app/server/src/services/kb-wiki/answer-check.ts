@@ -6,6 +6,7 @@ import { parseNote } from '../doc-ingest/notes.js'
 import { frameAndScan } from '../injection-telemetry.js'
 import { noteKbChanged } from '../kb-semantic/service.js'
 import { ANSWER_CHECK_FIELD, answerCheckStatus, isHeldAnswerText, type AnswerCheckStatus } from '../../lib/kb-answer-hold.js'
+import { parseModelJsonObject } from '../../lib/model-json.js'
 import { ANSWERS_DIR, kbPagePath } from './paths.js'
 import { fmField, isWikiPageRel, stripBacklinks, yamlValue } from './wiki.js'
 
@@ -211,10 +212,8 @@ export function buildVerifyPrompt(question: string, answer: string, pages: Array
 
 /** The AI's list of unsupported claims. Throws when the reply holds no readable JSON. */
 export function parseVerdict(reply: string, allowedPages: Set<string>): UnsupportedClaim[] {
-  const s = reply.indexOf('{')
-  const e = reply.lastIndexOf('}')
-  if (s < 0 || e <= s) throw new Error('no JSON in reply')
-  const v = JSON.parse(reply.slice(s, e + 1)) as { unsupported?: unknown }
+  const v = parseModelJsonObject(reply) as { unsupported?: unknown } | null
+  if (!v) throw new Error('no JSON in reply')
   if (!Array.isArray(v.unsupported)) throw new Error('reply has no "unsupported" list')
   const clean = (x: unknown, n: number) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim().slice(0, n) : '')
   return v.unsupported

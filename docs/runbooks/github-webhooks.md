@@ -56,11 +56,13 @@ A separate Access application, **not** the installer's "API (key auth)" app:
   is too much work; the HMAC check is the real lock either way.
 
 **Precondition, check BEFORE adding the bypass:** `GITHUB_WEBHOOK_SECRET` must be set on the live
-host and equal the hooks' secret. If it is unset, the route accepts **unsigned** requests ("dev
-mode", `verifySignature` in `github-webhook.ts`), and a bypassed path would let anyone post a fake
-merge. After the bypass, redeliver the last ping:
+host and equal the hooks' secret. Since obj 902230 the route fails closed: with the secret unset or
+empty, every delivery gets `503 {"ok":false,"error":"webhook secret not configured"}`
+(`verifySignature` in `github-webhook.ts`; the unsigned path exists only for `NODE_ENV=test|development`
+plus `GITHUB_WEBHOOK_ALLOW_UNSIGNED=1`, never production). After the bypass, redeliver the last ping:
 
 - `{"ok":true}` JSON → done.
+- `503 {"ok":false,"error":"webhook secret not configured"}` → the secret is missing on the host.
 - `401 {"ok":false,"error":"invalid signature"}` → secret mismatch. Rotating needs the owner's
   approval (set the same new value in the hooks AND in Settings → Secrets, then restart).
 

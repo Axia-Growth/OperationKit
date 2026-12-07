@@ -12,7 +12,17 @@ import { WikiSection } from './kb-wiki/WikiSection'
 import { PageGraph } from './kb-wiki/PageGraph'
 import { wikilinksToLinks, type WikiPageSummary } from '../lib/kbWiki'
 import { Select } from './ui/Select'
+import { api, ApiError } from '../lib/api'
 import { formatDateTime, friendlyError } from '../lib/format'
+
+/** Preserve HTTP status in the message so friendlyError() maps 403/404/5xx cleanly. */
+function kbError(e: unknown): string {
+  if (e instanceof ApiError) {
+    const body = e.body as { error?: string } | null
+    return `HTTP ${e.status}${body?.error ? `: ${body.error}` : ''}`
+  }
+  return e instanceof Error ? e.message : String(e)
+}
 
 /** A plain sentence for a failure, with the technical detail collapsed underneath. */
 function ErrorText({ error }: { error: string }) {
@@ -154,13 +164,11 @@ export function KnowledgeImportPanel({ workspace, onClose }: { workspace: string
   const load = useCallback(async () => {
     if (!ws) return
     try {
-      const r = await fetch(`/api/kb-ingest/status?${q}`, { credentials: 'include' })
-      const body = await r.json()
-      if (!r.ok) throw new Error(`HTTP ${r.status}${body.error ? `: ${body.error}` : ''}`)
+      const body = await api.get<ImportStatus>(`/kb-ingest/status?${q}`)
       setStatus(body)
       setLoadError(null)
     } catch (e) {
-      setLoadError((e as Error).message)
+      setLoadError(kbError(e))
     }
   }, [ws, q])
 
@@ -184,12 +192,10 @@ export function KnowledgeImportPanel({ workspace, onClose }: { workspace: string
     try {
       const fd = new FormData()
       for (const f of arr) fd.append('files', f)
-      const r = await fetch(`/api/kb-ingest/upload?${q}`, { method: 'POST', credentials: 'include', body: fd })
-      const body = await r.json().catch(() => ({}))
-      if (!r.ok) throw new Error(`HTTP ${r.status}${body.error ? `: ${body.error}` : ''}`)
+      await api.post(`/kb-ingest/upload?${q}`, fd)
       await load()
     } catch (e) {
-      setUploadError((e as Error).message)
+      setUploadError(kbError(e))
     } finally {
       setUploading(false)
       if (fileInput.current) fileInput.current.value = ''
@@ -200,20 +206,22 @@ export function KnowledgeImportPanel({ workspace, onClose }: { workspace: string
     setUploading(true)
     setUploadError(null)
     try {
-      const r = await fetch(`/api/kb-ingest/samples?${q}`, { method: 'POST', credentials: 'include' })
-      const body = await r.json().catch(() => ({}))
-      if (!r.ok) throw new Error(`HTTP ${r.status}${body.error ? `: ${body.error}` : ''}`)
+      await api.post(`/kb-ingest/samples?${q}`)
       await load()
     } catch (e) {
-      setUploadError((e as Error).message)
+      setUploadError(kbError(e))
     } finally {
       setUploading(false)
     }
   }
 
   const retry = async (id: string) => {
-    await fetch(`/api/kb-ingest/files/${encodeURIComponent(id)}/retry?${q}`, { method: 'POST', credentials: 'include' })
-    await load()
+    try {
+      await api.post(`/kb-ingest/files/${encodeURIComponent(id)}/retry?${q}`)
+      await load()
+    } catch (e) {
+      setLoadError(kbError(e))
+    }
   }
 
   const ask = async (e?: FormEvent, text?: string) => {
@@ -225,17 +233,10 @@ export function KnowledgeImportPanel({ workspace, onClose }: { workspace: string
     setAskError(null)
     setAnswer(null)
     try {
-      const r = await fetch('/api/kb-ingest/ask', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workspace: ws, question: qText }),
-      })
-      const body = await r.json().catch(() => ({}))
-      if (!r.ok) throw new Error(`HTTP ${r.status}${body.error ? `: ${body.error}` : ''}`)
+      const body = await api.post<AskResult>('/kb-ingest/ask', { workspace: ws, question: qText })
       setAnswer({ ...body, question: qText })
     } catch (err) {
-      setAskError((err as Error).message)
+      setAskError(kbError(err))
     } finally {
       setAsking(false)
     }
@@ -244,12 +245,10 @@ export function KnowledgeImportPanel({ workspace, onClose }: { workspace: string
   const viewNote = async (rel: string) => {
     setNoteError(null)
     try {
-      const r = await fetch(`/api/kb-ingest/note?${q}&path=${encodeURIComponent(rel)}`, { credentials: 'include' })
-      const body = await r.json()
-      if (!r.ok) throw new Error(`HTTP ${r.status}${body.error ? `: ${body.error}` : ''}`)
+      const body = await api.get<{ path: string; content: string }>(`/kb-ingest/note?${q}&path=${encodeURIComponent(rel)}`)
       setOpenNote(body)
     } catch (e) {
-      setNoteError((e as Error).message)
+      setNoteError(kbError(e))
     }
   }
 

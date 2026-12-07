@@ -8,6 +8,7 @@ import { HostCronJobs } from './jobs/HostCronJobs'
 import { QueueAutostartPanel } from './settings/QueueAutostartPanel'
 import { DeployWaitingPanel } from './settings/DeployWaitingPanel'
 import { KnowledgeIndexPanel } from './jobs/KnowledgeIndexPanel'
+import { MemoryHealthPanel } from './jobs/MemoryHealthPanel'
 import { useAuth } from '../context/AuthContext'
 import { ExecutionsPanel, type ExecutionsTarget } from './jobs/ExecutionsPanel'
 import { WorkflowsPanel, RunStatusBadge } from './jobs/WorkflowsPanel'
@@ -43,7 +44,7 @@ import {
 import { Select } from './ui/Select'
 import { toast } from './ui/Toaster'
 
-// Form field tokens (mirrors ConfigPage's input/select styling).
+// Form field tokens (mirrors config/config-form's input/select styling).
 const fieldCls =
   'w-full min-w-0 rounded-md border border-line bg-surface-1 px-3 py-2 text-sm text-fg-0 ' +
   'placeholder-fg-3 transition-colors focus:border-accent focus:outline-none'
@@ -129,7 +130,7 @@ export function JobsBoard(_props: JobsBoardProps) {
   // NOTE (obj 700082): the `scopeObjectives` render gate is INTENTIONALLY omitted
   // here — this surface is cross-workspace by design and filters via its own
   // `wsFilter` dropdown below. Do NOT add the gate; it would hide valid jobs.
-  const { objectives, loading, error, changeStatus, connectionState } = useObjectives('all')
+  const { objectives, loading, error, changeStatus } = useObjectives('all')
   const { routines, routinesEnabled, strategies, runNow, createStrategyJob, resume } = useRoutines()
   const { labelOf, workspaces } = useWorkspaces()
   const { flows, runs: flowRuns, flowsEnabled, loading: flowsLoading, runNow: runFlowNow, refresh: refreshFlows } = useFlows()
@@ -646,6 +647,9 @@ export function JobsBoard(_props: JobsBoardProps) {
       {/* ── Knowledge index for hybrid search (embedding backfill / re-embed jobs). Admin API. ── */}
       {kindFilter !== 'flow' && isAdmin && <KnowledgeIndexPanel />}
 
+      {/* ── Memory log health (obj 902191): event-log counts and freshness. Counts only, read-only. ── */}
+      {kindFilter !== 'flow' && isAdmin && <MemoryHealthPanel />}
+
       {/* ── Outcome lanes — Running / Needs Review / Complete. ── */}
       {LANE_ORDER.map(lane => {
         const meta = LANE_META[lane]
@@ -724,6 +728,7 @@ export function JobsBoard(_props: JobsBoardProps) {
       {executions && (
         <ExecutionsPanel
           target={executions}
+          routine={executions.type === 'routine' ? routines.find(r => r.id === executions.routineId) ?? null : null}
           onClose={() => setExecutions(null)}
           onOpenSession={id => { void openSessionById(id) }}
           onOpenDiagram={flowId => { setExecutions(null); openFlow(flowId) }}

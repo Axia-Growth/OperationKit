@@ -100,7 +100,7 @@ function mount(path: string) {
 const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'Content-Type': 'application/json' } })
 const msgGets = (slug: string) => calls.filter(c => c.method === 'GET' && c.url === `/api/agent-chat/agents/${slug}/messages`).length
 const rosterGets = () => calls.filter(c => c.url === '/api/agent-chat/agents').length
-const nav = () => host.querySelector('nav[aria-label="Bots"]') as HTMLElement
+const nav = () => host.querySelector('nav[aria-label="Agents"]') as HTMLElement
 const rowButton = (slug: string) => nav().querySelector(`li[data-bot="${slug}"] button`) as HTMLButtonElement
 const conversation = (name: string) => host.querySelector(`section[aria-label="Conversation with ${name}"]`)
 const main = () => host.querySelector('main') as HTMLElement
@@ -246,7 +246,7 @@ describe('switching bots (obj 900865)', () => {
     rosterHang = true
     await mount('/chat/alpha')
     await settle()
-    expect(host.querySelector('[aria-label="Loading bots"]')).not.toBeNull()
+    expect(host.querySelector('[aria-label="Loading agents"]')).not.toBeNull()
     expect(host.querySelector('[data-testid="conversation-skeleton"]')).not.toBeNull()
     expect(main()).toBeNull()
   })

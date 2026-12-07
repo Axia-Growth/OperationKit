@@ -31,7 +31,7 @@ import {
 } from '../services/session-manager.js'
 import { logObjectiveAudit } from '../services/objective-audit.js'
 import { broadcast } from '../ws/index.js'
-import { mapObjective } from './objectives-helpers.js'
+import { mapObjective } from '../services/objectives-helpers.js'
 import { sessionCapReached, SESSION_CAP_ERROR } from '../lib/session-cap.js'
 import { markAutoStartRequested } from '../lib/queue-autostart.js'
 

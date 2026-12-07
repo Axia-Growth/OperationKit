@@ -18,27 +18,81 @@
  *
  * The move is a server action (`humanTerminal: false`), acted as the first
  * admin so the ownership check passes. Never throws.
+ *
+ * A PR whose card's latest AI review is `fail` (obj 901975, audit P5: #901277,
+ * #901494, #901499, #901519 merged over a failed review) is NOT closed: the
+ * merge is not a sign-off over a fail. The card stays where it is, a
+ * high-severity alert is raised and a `failed_review_merged` card line is
+ * written, whatever the card's status, so the gap is visible to a person.
  */
 import type { Objective, User } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
 import type { AuthRequest } from '../middleware/auth.js'
-import { runStatusChange } from '../routes/objectives-status.js'
-import { logActivity } from '../routes/feed.js'
+import { runStatusChange } from './objectives-status-service.js'
+import { logActivity } from './activity-log.js'
 import { repoFromPrUrl } from './ci-green-gate-run.js'
 import { loadReservedPrs, reservedPrMatch, type ReservedPr } from './grant-merge.js'
+import { insertAlert } from './notifier.js'
+
+type AlertFn = (a: Parameters<typeof insertAlert>[0]) => unknown
+type Db = ReturnType<typeof getDb>
+
+/**
+ * The card's latest AI review verdict: the card column when set, else the
+ * newest `objective_reviews` row (the column is cleared when a card goes back
+ * to work, but the PR can still merge from there).
+ */
+export function latestReviewVerdict(db: Db, card: Pick<Objective, 'id' | 'ai_review_verdict'>): string | null {
+  if (card.ai_review_verdict) return card.ai_review_verdict
+  try {
+    const row = db
+      .prepare('SELECT verdict FROM objective_reviews WHERE objective_id = ? ORDER BY iteration DESC LIMIT 1')
+      .get(card.id) as { verdict: string } | undefined
+    return row?.verdict ?? null
+  } catch {
+    return null
+  }
+}
+
+function flagFailedReviewMerge(card: Objective, repo: string, prNumber: number, alert: AlertFn): void {
+  const message =
+    `PR #${prNumber} (${repo}) was merged while card #${card.id}'s latest AI review was FAIL. ` +
+    `The card was left in ${card.status}, not closed. A person should check the merged code against the review findings.`
+  console.warn('[merged-pr-close] %s', message)
+  try {
+    alert({
+      severity: 'high',
+      title: `PR #${prNumber} merged over a failed AI review (card #${card.id})`,
+      message,
+      source: 'github-webhook',
+      dedup_key: `failed-review-merged:${card.id}:${repo}#${prNumber}`,
+    })
+  } catch { /* alert delivery is best-effort */ }
+  try {
+    logActivity({
+      project: card.project || 'operationkit',
+      workspace: card.workspace ?? undefined,
+      objective_id: card.id,
+      event_type: 'error',
+      title: `PR #${prNumber} (${repo}) was merged over a failed AI review; card #${card.id} not closed`,
+      detail: message,
+      metadata: { kind: 'failed_review_merged', repo, pr_number: prNumber },
+    })
+  } catch { /* the feed never decides the move */ }
+}
 
 export const MERGED_PR_CLOSE_PATHWAY = 'github-webhook:pr-merged'
 const CLOSABLE = new Set(['review', 'ai_review'])
 
 export interface MergedPrCloseResult {
   objectiveId: number
-  outcome: 'closed' | 'skipped' | 'refused'
+  outcome: 'closed' | 'skipped' | 'refused' | 'held'
   reason: string
 }
 
 export async function closeCardsForMergedPr(
   input: { repo: string; prNumber: number },
-  deps: { reserved?: readonly ReservedPr[] } = {},
+  deps: { reserved?: readonly ReservedPr[]; alert?: AlertFn } = {},
 ): Promise<MergedPrCloseResult[]> {
   const out: MergedPrCloseResult[] = []
   const repo = String(input.repo || '').toLowerCase()
@@ -54,7 +108,12 @@ export async function closeCardsForMergedPr(
     const reserved = deps.reserved ?? loadReservedPrs()
     let admin: User | undefined
     for (const card of cards) {
-      const skip = (outcome: 'skipped' | 'refused', reason: string) => out.push({ objectiveId: card.id, outcome, reason })
+      const skip = (outcome: 'skipped' | 'refused' | 'held', reason: string) => out.push({ objectiveId: card.id, outcome, reason })
+      if (latestReviewVerdict(db, card) === 'fail') {
+        flagFailedReviewMerge(card, repo, prNumber, deps.alert ?? insertAlert)
+        skip('held', 'latest AI review is fail')
+        continue
+      }
       if (!CLOSABLE.has(String(card.status))) { skip('skipped', `card is ${card.status}`); continue }
       if (card.is_strategy) { skip('skipped', 'strategy'); continue }
       if (reservedPrMatch(card, reserved)) { skip('skipped', 'reserved PR'); continue }

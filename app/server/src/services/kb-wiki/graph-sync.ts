@@ -3,7 +3,16 @@ import path from 'path'
 import { getDb } from '../../db/index.js'
 import { getWorkspaceSlugs } from '../workspaces.js'
 import { workspaceKbRoot } from '../doc-ingest/kb-paths.js'
-import { reindexGraphFile, syncGraph, type FileReindexResult, type GraphSyncResult } from './graph.js'
+import {
+  ensureGraphSchema,
+  graphCacheGeneration,
+  graphCounts,
+  graphExcludes,
+  reindexGraphFile,
+  syncGraph,
+  type FileReindexResult,
+  type GraphSyncResult,
+} from './graph.js'
 import type { VaultScanOptions } from './vault-scan.js'
 
 /**
@@ -45,9 +54,98 @@ export function graphScanOptions(workspace: string): VaultScanOptions {
   return skipAbs.length ? { skipAbs } : {}
 }
 
-/** Bring one workspace's graph tables up to date with its files (re-reads only what changed). */
+interface SyncedWorkspaceState {
+  root: string
+  excludesKey: string
+  skipKey: string
+  cacheGen: number
+  dirtyGen: number
+}
+
+const syncedState = new Map<string, SyncedWorkspaceState>()
+const workspaceDirtyGen = new Map<string, number>()
+
+function dirtyGenOf(workspace: string): number {
+  return workspaceDirtyGen.get(workspace) ?? 0
+}
+
+/**
+ * Mark one workspace (or all workspaces) stale so the next read re-checks disk.
+ * Called by `noteKbChanged` on writes and by the 15-minute reconcile tick so
+ * read endpoints do not re-stat the whole vault on every request.
+ */
+export function invalidateGraphSync(workspace?: string): void {
+  if (workspace) {
+    workspaceDirtyGen.set(workspace, dirtyGenOf(workspace) + 1)
+    syncedState.delete(workspace)
+  } else {
+    for (const ws of new Set([...syncedState.keys(), ...workspaceDirtyGen.keys()])) {
+      workspaceDirtyGen.set(ws, dirtyGenOf(ws) + 1)
+    }
+    syncedState.clear()
+  }
+}
+
+/** Mark the workspace(s) owning any of `absPaths` stale immediately on write. Never throws. */
+export function invalidateGraphSyncForPaths(absPaths: readonly string[]): void {
+  try {
+    const roots = kbRoots().map(r => ({ ...r, real: real(r.root) }))
+    const hit = new Set<string>()
+    for (const p of absPaths) {
+      if (!p) continue
+      const abs = path.join(real(path.dirname(path.resolve(p))), path.basename(p))
+      const owner = roots
+        .filter(r => abs === r.real || inside(abs, r.real))
+        .sort((a, b) => b.real.length - a.real.length)[0]
+      if (owner) hit.add(owner.workspace)
+    }
+    for (const ws of hit) invalidateGraphSync(ws)
+  } catch { /* DB not initialized or workspace lookup unavailable */ }
+}
+
+/** Diagnostics / tests: true when `workspace` is currently marked fresh in memory. */
+export function isWorkspaceGraphFresh(workspace: string): boolean {
+  return syncedState.has(workspace)
+}
+
+/**
+ * Bring one workspace's graph tables up to date with its files. Skips the
+ * filesystem walk when the workspace is already synced and has not been
+ * invalidated since (unless `force: true`).
+ */
 export function syncWorkspaceGraph(workspace: string, opts: { force?: boolean } = {}): GraphSyncResult {
-  return syncGraph(getDb(), workspace, workspaceKbRoot(workspace), { ...graphScanOptions(workspace), ...opts })
+  const db = getDb()
+  const root = path.resolve(workspaceKbRoot(workspace))
+  const scan = graphScanOptions(workspace)
+  const excludes = graphExcludes(db)
+  const excludesKey = excludes.join(',')
+  const skipKey = [...(scan.skipAbs ?? [])].sort().join(',')
+  const cacheGen = graphCacheGeneration()
+  const dirtyGen = dirtyGenOf(workspace)
+
+  if (!opts.force) {
+    const prev = syncedState.get(workspace)
+    if (
+      prev &&
+      prev.root === root &&
+      prev.excludesKey === excludesKey &&
+      prev.skipKey === skipKey &&
+      prev.cacheGen === cacheGen &&
+      prev.dirtyGen === dirtyGen
+    ) {
+      ensureGraphSchema(db)
+      const row = db.prepare('SELECT kb_root FROM kb_graph_state WHERE workspace = ?').get(workspace) as { kb_root: string } | undefined
+      if (row && row.kb_root === root) {
+        return { rebuilt: false, ...graphCounts(db, workspace), reread: 0 }
+      }
+    }
+  }
+
+  const res = syncGraph(db, workspace, root, { ...scan, excludes, ...opts })
+  if (dirtyGenOf(workspace) === dirtyGen) {
+    syncedState.set(workspace, { root, excludesKey, skipKey, cacheGen, dirtyGen })
+  }
+  return res
 }
 
 /**
@@ -68,7 +166,20 @@ export function noteKbFileWritten(absPath: string): (FileReindexResult & { works
       .sort((a, b) => b.real.length - a.real.length)[0]
     if (!owner) return null
     const rel = path.relative(owner.real, abs).split(path.sep).join('/')
-    const r = reindexGraphFile(getDb(), owner.workspace, owner.root, rel, graphScanOptions(owner.workspace))
+    const db = getDb()
+    const scan = graphScanOptions(owner.workspace)
+    const excludes = graphExcludes(db)
+    const dirtyGen = dirtyGenOf(owner.workspace)
+    const r = reindexGraphFile(db, owner.workspace, owner.root, rel, { ...scan, excludes })
+    if (r.mode !== 'skipped' && dirtyGenOf(owner.workspace) === dirtyGen) {
+      syncedState.set(owner.workspace, {
+        root: path.resolve(owner.root),
+        excludesKey: excludes.join(','),
+        skipKey: [...(scan.skipAbs ?? [])].sort().join(','),
+        cacheGen: graphCacheGeneration(),
+        dirtyGen,
+      })
+    }
     return { ...r, workspace: owner.workspace }
   } catch (err) {
     console.warn(`[kb-graph] reindex after write failed: ${(err as Error).message}`)

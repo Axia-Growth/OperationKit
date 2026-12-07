@@ -49,6 +49,7 @@ import { initJobAccountingSchema } from '../db/schema/job-accounting.js'
 import { initSupervisorSchema } from '../db/schema/supervisor.js'
 import { classifyAccountability } from '../lib/accountability.js'
 import { normalizeTitle } from '../lib/title-normalize.js'
+import { HIGH_AGENCY_PREFIX } from '../../../shared/high-agency.js'
 import { stalledWindowMinutes } from './accountability.js'
 import { cardOwnerResolver, type ChatBotRef } from './bots/card-owner.js'
 import { evaluateCeiling } from './job-accounting.js'
@@ -178,7 +179,7 @@ export function loadSupervisedBots(db: Database.Database, knownBots?: string[]):
   const hasUsers = tableCols(db, 'users').size > 0
   const autoPaused = hasRoutines.has('auto_paused_at') ? 'r.auto_paused_at' : 'NULL'
   const routineJoin = hasRoutines.size
-    ? `LEFT JOIN routines r ON r.id = COALESCE(h.routine_id, (SELECT id FROM routines WHERE name = 'high-agency:' || h.slug))`
+    ? `LEFT JOIN routines r ON r.id = COALESCE(h.routine_id, (SELECT id FROM routines WHERE name = ? || h.slug))`
     : ''
   const rows = db.prepare(
     `SELECT h.slug, h.enabled, h.routine_id AS ha_routine_id,
@@ -190,7 +191,7 @@ export function loadSupervisedBots(db: Database.Database, knownBots?: string[]):
        ${routineJoin}
        ${hasUsers ? 'LEFT JOIN users u ON u.id = h.run_as_user_id' : ''}
       ORDER BY h.slug`,
-  ).all() as {
+  ).all(...(hasRoutines.size ? [HIGH_AGENCY_PREFIX] : [])) as {
     slug: string; enabled: number; routine_id: number | null; routine_enabled: number | null
     auto_paused_at: string | null; username: string | null
   }[]
@@ -259,8 +260,8 @@ export function reviewHighAgencyWork(db: Database.Database, opts: SupervisorOpti
   const routineSlug = new Map<number, string>()
   for (const b of bots) if (b.routine_id != null) routineSlug.set(b.routine_id, b.slug)
   if (tableCols(db, 'routines').size) {
-    for (const r of db.prepare("SELECT id, name FROM routines WHERE name LIKE 'high-agency:%'").all() as { id: number; name: string }[]) {
-      routineSlug.set(r.id, r.name.slice('high-agency:'.length))
+    for (const r of db.prepare("SELECT id, name FROM routines WHERE name LIKE ?").all(`${HIGH_AGENCY_PREFIX}%`) as { id: number; name: string }[]) {
+      routineSlug.set(r.id, r.name.slice(HIGH_AGENCY_PREFIX.length))
     }
   }
   const wakeBot = new Map<number, string>()

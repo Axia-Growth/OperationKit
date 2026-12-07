@@ -22,6 +22,7 @@ Run it on Claude today. Point a workload at an open-weight model on your own GPU
 | Understand subscription seats vs. your own identity | [Accounts, Subscriptions & Seats](./Accounts-Subscriptions-and-Seats) |
 | See what's shipped vs. in progress, right now | [Project Status](./Project-Status) |
 | Lock down (or widen) the browser review sessions drive | [Card Browser Lockdown](./Card-Browser-Lockdown) |
+| Stop agents merging past branch protection (`gh pr merge --admin`) | [Agent Admin-Merge Guard](./Agent-Admin-Merge-Guard) |
 | Find a quick answer | [FAQ](./FAQ) |
 
 ## Elsewhere

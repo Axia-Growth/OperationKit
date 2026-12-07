@@ -45,8 +45,8 @@ const MAX_ROWS = 60
 
 const SOURCE_TEXT: Record<Suggestion['source'], string> = {
   confirmed: 'confirmed for this workspace',
-  bot_access: 'from Bot access in Settings → Secrets',
-  other_bot: 'given to another bot',
+  bot_access: 'from Agent access in Settings → Secrets',
+  other_bot: 'given to another agent',
   url_secret: 'from the address saved as',
   known_vendor: 'the vendor’s usual API host',
 }
@@ -125,7 +125,7 @@ export function SecretAccessSection({ agent, isAdmin, version = 0, onSaved }: {
     return (
       <section aria-labelledby={id('title')} className="flex flex-col gap-2 border-t border-line pt-4">
         {title}
-        <p className="text-xs text-fg-2">Only an admin can see or change which secrets a bot may use.</p>
+        <p className="text-xs text-fg-2">Only an admin can see or change which secrets an agent may use.</p>
       </section>
     )
   }
@@ -223,15 +223,15 @@ export function SecretAccessSection({ agent, isAdmin, version = 0, onSaved }: {
         )}
       </div>
       <p className="text-xs text-fg-2">
-        Choose which secrets {agent.name} may use{workspace ? ` in ${workspace}` : ''}. The bot never sees a value: it names a secret and the
-        server adds the value to the request, only to the host listed here. This is for this bot only; other bots in the workspace get
-        nothing from it. Saving also switches on this bot&rsquo;s &ldquo;Use secrets by name&rdquo; tool.
+        Choose which secrets {agent.name} may use{workspace ? ` in ${workspace}` : ''}. The agent never sees a value: it names a secret and the
+        server adds the value to the request, only to the host listed here. This is for this agent only; other agents in the workspace get
+        nothing from it. Saving also switches on this agent&rsquo;s &ldquo;Use secrets by name&rdquo; tool.
       </p>
       {error && <Alert tone="alarm">{error}</Alert>}
       {!panel && !error && <p className="text-xs text-fg-2">Loading…</p>}
-      {panel && !workspace && <p className="text-xs text-fg-2">Give this bot a workspace under Workspace access first.</p>}
+      {panel && !workspace && <p className="text-xs text-fg-2">Give this agent a workspace under Workspace access first.</p>}
       {blocked && (
-        <Alert tone="amber">{agent.name} has Full access in {workspace}. A bot with Full access can never use a secret there, so nothing can be given here.</Alert>
+        <Alert tone="amber">{agent.name} has Full access in {workspace}. An agent with Full access can never use a secret there, so nothing can be given here.</Alert>
       )}
 
       {panel && workspace && !blocked && (
@@ -255,7 +255,7 @@ export function SecretAccessSection({ agent, isAdmin, version = 0, onSaved }: {
             </label>
             {all.enabled && (
               <>
-                <div role="radiogroup" aria-label="What the bot may do with every secret" className="flex flex-wrap gap-4 pl-6 text-xs text-fg-1">
+                <div role="radiogroup" aria-label="What the agent may do with every secret" className="flex flex-wrap gap-4 pl-6 text-xs text-fg-1">
                   <label className="flex items-center gap-1.5">
                     <input type="radio" name={id('all-mode')} checked={all.mode === 'read'} onChange={() => setAll({ enabled: true, mode: 'read' })} />
                     Read only (GET, HEAD)
@@ -275,7 +275,7 @@ export function SecretAccessSection({ agent, isAdmin, version = 0, onSaved }: {
                   <div className="flex flex-col gap-2 pl-6" data-testid="needs-host">
                     <p className="text-xs text-fg-1">
                       {needHost.length > 0
-                        ? `${needHost.length} key${needHost.length === 1 ? ' has' : 's have'} no host yet. Check each host, then confirm them in one go. This is once per key, for every bot with All secrets.`
+                        ? `${needHost.length} key${needHost.length === 1 ? ' has' : 's have'} no host yet. Check each host, then confirm them in one go. This is once per key, for every agent with All secrets.`
                         : 'Hosts confirmed. Press Save to keep them.'}
                     </p>
                     {needHost.slice(0, MAX_ROWS).map(n => {
@@ -313,7 +313,7 @@ export function SecretAccessSection({ agent, isAdmin, version = 0, onSaved }: {
 
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs font-medium text-fg-1">
-              {all.enabled ? 'Or set one key differently' : 'Tick the secrets this bot may use'} ({tickCount} ticked)
+              {all.enabled ? 'Or set one key differently' : 'Tick the secrets this agent may use'} ({tickCount} ticked)
             </p>
             {rows.length > 8 && (
               <input
@@ -356,7 +356,7 @@ export function SecretAccessSection({ agent, isAdmin, version = 0, onSaved }: {
                       />
                       <select
                         className={cn(INPUT_CLS, 'h-8 w-auto py-0 text-xs')}
-                        aria-label={`What the bot may do with ${r.name}`}
+                        aria-label={`What the agent may do with ${r.name}`}
                         value={t.mode}
                         onChange={e => edit(r.name, { mode: e.target.value as Mode })}
                       >
@@ -370,7 +370,7 @@ export function SecretAccessSection({ agent, isAdmin, version = 0, onSaved }: {
                   )}
                   {r.workspace_wide && (
                     <p className="pl-6 text-xs text-fg-2">
-                      Already open to every bot in {workspace} that has the secrets tool ({r.workspace_wide.hosts.join(', ')}), set in Settings → Secrets.
+                      Already open to every agent in {workspace} that has the secrets tool ({r.workspace_wide.hosts.join(', ')}), set in Settings → Secrets.
                     </p>
                   )}
                   {!t && r.covered_by_all && panel.all_secrets.enabled && (
@@ -392,9 +392,9 @@ export function SecretAccessSection({ agent, isAdmin, version = 0, onSaved }: {
             <div className="flex flex-col gap-1 rounded-md border border-line bg-surface-0 px-3 py-2" data-testid="secret-access-test">
               <p className="text-xs font-medium text-fg-1">
                 Test of what is saved now. Nothing was sent to any vendor.
-                {!test.tool_on ? ' The “Use secrets by name” tool is off for this bot, so nothing is usable.' : ''}
+                {!test.tool_on ? ' The “Use secrets by name” tool is off for this agent, so nothing is usable.' : ''}
               </p>
-              {test.results.length === 0 && <p className="text-xs text-fg-2">This bot has not been given any secret here.</p>}
+              {test.results.length === 0 && <p className="text-xs text-fg-2">This agent has not been given any secret here.</p>}
               {test.results.slice(0, MAX_ROWS).map(s => (
                 <p key={s.name} className="text-xs text-fg-1">
                   <span className={s.usable ? 'text-accent-hover' : 'text-fg-2'}>{s.usable ? 'Yes' : 'No'}</span>{' '}

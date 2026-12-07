@@ -66,10 +66,10 @@ import { ArtifactError, listArtifacts, readArtifact } from '../live-artifacts.js
 import { redactLive } from '../live-redaction.js'
 import { deriveTranscriptProgress, listProgress } from '../objective-progress.js'
 import { buildJailSandboxExecArgv, jailEnabled } from '../session-jail.js'
+import { cardOwnerBot, cardOwnerResolver, ownerHasSlug } from '../bots/card-owner.js'
 import { protectedCardRefusal, fullAccessActive } from './bot-full-access.js'
 import { botMayUseWorkspace } from './bot-workspaces.js'
-import { ownerBotName } from './full-access-tools.js'
-import { agentHasTool, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tools.js'
+import { agentHasTool, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tool-types.js'
 
 /** Fails closed: a read error (or a missing user) is "not an admin". */
 export function sandboxActorIsAdmin(userId: number): boolean {
@@ -81,9 +81,12 @@ export function sandboxActorIsAdmin(userId: number): boolean {
   }
 }
 
-/** The jail's seat-login mount (obj 901027 security review): never readable through sandbox_run, whatever redaction might otherwise catch. */
+/**
+ * The jail's seat-login mount (obj 901027 security review): never readable through sandbox_run, whatever redaction might otherwise catch.
+ * obj 902436: `~/.gemini` too — the Neon seat's Google sign-in is now a copy the jail user can read.
+ */
 export function targetsSeatLogin(command: string): boolean {
-  return /\.codex\b|\.grok\b/i.test(command)
+  return /\.codex\b|\.grok\b|\.gemini\b/i.test(command)
 }
 
 function obj(props: Record<string, unknown>, required: string[] = []): Record<string, unknown> {
@@ -178,7 +181,7 @@ function botLabel(ctx: Pick<ToolContext, 'agent'>): string {
  * workspace A chatting with a bot must not reach that bot's cards in
  * workspace B just because the bot owns them.
  */
-export function sandboxCardAccess(ctx: Pick<ToolContext, 'agent' | 'now' | 'userId'>, card: Pick<CardRow, 'agent_context' | 'workspace'> & { owner_bot?: string | null }): boolean {
+export function sandboxCardAccess(ctx: Pick<ToolContext, 'agent' | 'now' | 'userId'>, card: Pick<CardRow, 'agent_context' | 'workspace'> & { id?: number | null; owner_bot?: string | null }): boolean {
   if (!card.workspace) return false
   if (!botMayUseWorkspace(ctx.agent.slug, card.workspace)) return false
   const admin = sandboxActorIsAdmin(ctx.userId)
@@ -191,9 +194,9 @@ export function sandboxCardAccess(ctx: Pick<ToolContext, 'agent' | 'now' | 'user
   // bot must stay limited to cards the bot itself owns.
   const now = ctx.now?.() ?? new Date()
   if (admin && fullAccessActive(ctx.agent.slug, card.workspace, now)) return true
-  if (card.agent_context === ctx.agent.slug) return true
-  const owner = ownerBotName(ctx.agent)
-  return !!owner && card.owner_bot === owner
+  // Ownership is the shared rule (services/bots/card-owner.ts): owner_bot when
+  // set (id, name, alias or slug), else agent_context — never a local copy.
+  return ownerHasSlug(cardOwnerBot(card, getDb(), { actingBot: ctx.agent }), ctx.agent.slug)
 }
 
 /**
@@ -275,7 +278,7 @@ export async function runCardSandboxTool(
 
   if (fnName === 'sandbox_list') {
     const limit = Math.min(50, Math.max(1, Math.trunc(Number(args.limit) || 20)))
-    const owner = ownerBotName(ctx.agent)
+    const owner = cardOwnerResolver(db, { actingBot: ctx.agent })
     const admin = sandboxActorIsAdmin(ctx.userId)
     // Overfetch, then scope to workspaces the bot may use AND the chatting
     // person is a member of (or admin) — the same obj 901027 review fix as
@@ -283,18 +286,19 @@ export async function runCardSandboxTool(
     // workspace the bot owns cards in, not one card at a time.
     const rows = db
       .prepare(
-        `SELECT id, title, status, workspace, session_id, updated_at FROM objectives
-          WHERE deleted_at IS NULL AND (agent_context = ? OR (owner_bot IS NOT NULL AND owner_bot = ?))
+        `SELECT id, title, status, workspace, session_id, updated_at, agent_context, owner_bot FROM objectives
+          WHERE deleted_at IS NULL AND (agent_context = ? OR (owner_bot IS NOT NULL AND owner_bot != ''))
           ORDER BY updated_at DESC, id DESC LIMIT ?`,
       )
-      .all(ctx.agent.slug, owner, Math.min(200, limit * 5)) as { id: number; title: string; status: string; workspace: string; session_id: string | null; updated_at: string }[]
-    const scoped = rows.filter(r => botMayUseWorkspace(ctx.agent.slug, r.workspace) && (admin || userHasWorkspace(ctx.userId, r.workspace)))
+      .all(ctx.agent.slug, Math.min(200, limit * 5)) as { id: number; title: string; status: string; workspace: string; session_id: string | null; updated_at: string; agent_context: string | null; owner_bot: string | null }[]
+    const scoped = rows.filter(r => ownerHasSlug(owner(r), ctx.agent.slug) && botMayUseWorkspace(ctx.agent.slug, r.workspace) && (admin || userHasWorkspace(ctx.userId, r.workspace)))
     const cards = scoped.slice(0, limit).map(r => ({
       id: r.id, title: r.title, status: r.status, workspace: r.workspace, updated_at: r.updated_at,
       running: !!r.session_id && ['working', 'ai_review', 'queue'].includes(r.status),
     }))
     writeSandboxAudit({ event: 'ability_used', slug: ctx.agent.slug, workspace: null, actor_user_id: ctx.userId, ability: fnName, objective_id: null, detail: `listed ${cards.length} of ${rows.length} candidate card(s)` })
-    return { result: { cards }, summary: `Listed ${cards.length} of your card sandboxes` }
+    const truncated = scoped.length > cards.length
+    return { result: { cards, truncated }, summary: `Listed ${cards.length} of your card sandboxes${truncated ? ' (more exist; raise limit to see them)' : ''}` }
   }
 
   if (fnName === 'sandbox_list_files') {
@@ -344,8 +348,8 @@ export async function runCardSandboxTool(
   }
   const command = str(args, 'command', true)
   if (targetsSeatLogin(command)) {
-    writeSandboxAudit({ event: 'ability_refused', slug: ctx.agent.slug, workspace: card.workspace, actor_user_id: ctx.userId, ability: fnName, objective_id: card.id, detail: 'command referenced the jail\'s seat-login mount (~/.codex or ~/.grok)' })
-    throw new ToolUseError('Refused: that command reaches the jail\'s seat-login mount (~/.codex or ~/.grok), which sandbox_run never reads. This refusal was logged.')
+    writeSandboxAudit({ event: 'ability_refused', slug: ctx.agent.slug, workspace: card.workspace, actor_user_id: ctx.userId, ability: fnName, objective_id: card.id, detail: 'command referenced the jail\'s seat-login mount (~/.codex, ~/.grok or ~/.gemini)' })
+    throw new ToolUseError('Refused: that command reaches the jail\'s seat-login mount (~/.codex, ~/.grok or ~/.gemini), which sandbox_run never reads. This refusal was logged.')
   }
   const timeoutMs = Math.min(60_000, Math.max(1000, Math.trunc(Number(args.timeout_ms)) || 20_000))
   const r = await runner(card.id, command, timeoutMs)

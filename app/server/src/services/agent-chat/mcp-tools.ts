@@ -7,8 +7,8 @@
 // workspace (services/workspace-mcp-servers.ts `callServerTool`), so a model
 // that invents a tool name cannot reach another workspace's server.
 import type { ChatAgent } from './agent-defs.js'
-import type { ToolSpec, ToolOutcome } from './tools.js'
-import { agentHasTool, ToolUseError } from './tools.js'
+import type { ToolSpec, ToolOutcome } from './tool-types.js'
+import { agentHasTool, ToolUseError } from './tool-types.js'
 import { callServerTool, enabledToolsOf, listServerRows } from '../workspace-mcp-servers.js'
 import { exclusionGate } from './full-access-exclusions.js'
 

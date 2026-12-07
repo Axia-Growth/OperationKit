@@ -18,6 +18,7 @@ import { cfAccessIdentifies } from '../lib/cf-access-identity.js'
 import type { LoginRequest, TokenResponse, User } from '@operationkit/shared'
 import { resolveBrandName } from '../services/branding-config.js'
 import emailLinkRouter from './auth-email-link.js'
+import { asyncHandler } from '../lib/async-handler.js'
 
 const TOKEN_EXPIRES_IN_SEC = 7 * 24 * 60 * 60
 
@@ -96,7 +97,7 @@ async function authenticatePassword(
   }
 }
 
-router.post('/login', async (req, res) => {
+router.post('/login', asyncHandler(async (req, res) => {
   const { username, password } = req.body as LoginRequest
   const result = await authenticatePassword(req, username, password)
   if (!result.ok) {
@@ -115,12 +116,12 @@ router.post('/login', async (req, res) => {
   })
 
   res.json({ user: result.user })
-})
+}))
 
 // POST /api/auth/token — same credentials as /login, but returns a Bearer JWT
 // in the JSON body and does NOT set a cookie. This is the agent/script path:
 // Claude, Grok, ChatGPT Actions, cron, etc. cannot read an httpOnly cookie.
-router.post('/token', async (req, res) => {
+router.post('/token', asyncHandler(async (req, res) => {
   const { username, password } = req.body as LoginRequest
   const result = await authenticatePassword(req, username, password)
   if (!result.ok) {
@@ -142,12 +143,12 @@ router.post('/token', async (req, res) => {
     user: result.user,
   }
   res.json(body)
-})
+}))
 
 // POST /api/auth/change-password { current_password, new_password } (obj 719935).
 // The only way out of a one-time setup password; also usable any time after.
 // Re-issues the session cookie so the `pwc` restriction drops immediately.
-router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
+router.post('/change-password', requireAuth, asyncHandler(async (req: AuthRequest, res) => {
   if (req.authVia !== 'session') {
     res.status(403).json({ error: 'Change your password from the website.' })
     return
@@ -200,7 +201,7 @@ router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
     maxAge: TOKEN_EXPIRES_IN_SEC * 1000,
   })
   res.json({ user })
-})
+}))
 
 // POST /api/auth/cloudflare-access — one login behind Cloudflare Access (obj 720332).
 // Called by the client when it has no app session. Verifies the
@@ -209,7 +210,7 @@ router.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
 // user, mints the normal session cookie. Never creates a user. Off (404) unless
 // OK_CF_ACCESS_TEAM + OK_CF_ACCESS_AUD are set; the password login stays as the
 // break-glass path either way.
-router.post('/cloudflare-access', async (req, res) => {
+router.post('/cloudflare-access', asyncHandler(async (req, res) => {
   const verifier = getCfAccessVerifier()
   if (!verifier) {
     res.status(404).json({ error: 'Cloudflare Access sign-in is not set up on this install.', code: 'cf_access_off' })
@@ -260,7 +261,7 @@ router.post('/cloudflare-access', async (req, res) => {
     maxAge: TOKEN_EXPIRES_IN_SEC * 1000,
   })
   res.json({ user, via: 'cloudflare_access' })
-})
+}))
 
 // Logout clears the app session. Behind Cloudflare Access the client must also
 // end the Access session, or the next page load signs straight back in.
@@ -359,7 +360,7 @@ router.delete('/agent-keys/:id', requireAuth, (req: AuthRequest, res) => {
   res.json({ ok: true })
 })
 
-router.get('/me', requireAuth, async (req: AuthRequest, res) => {
+router.get('/me', requireAuth, asyncHandler(async (req: AuthRequest, res) => {
   // obj 901106: a card browser session reports what it really is — the card's
   // bot, a read-only member of the card's ONE workspace. Its id is synthetic
   // (no users row), and the acting user's row is never read or returned.
@@ -413,13 +414,15 @@ router.get('/me', requireAuth, async (req: AuthRequest, res) => {
       kind: 'legacy',
       id: null,
       label: 'Legacy API key (full access)',
-      scopes: [...AGENT_SCOPES],
+      // obj 902337: agents:admin is named-key only; the legacy key cannot change High Agency.
+      // obj 902336: the legacy key can never answer a decision (named key + board:decide only).
+      scopes: AGENT_SCOPES.filter(s => s !== 'agents:admin' && s !== 'board:decide'),
       workspaces: null,
       connectors: [LEGACY_ALL_CONNECTORS],
     }
   }
   res.json(api_key ? { ...user, api_key } : user)
-})
+}))
 
 // GET /api/auth/users?workspace=<slug> — list users the current user can
 // assign objectives to. When `workspace` is given, the list is constrained to

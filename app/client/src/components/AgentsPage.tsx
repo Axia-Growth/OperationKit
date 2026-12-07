@@ -1,7 +1,7 @@
-import { useState, useMemo, useCallback, useEffect, type ReactNode } from 'react'
+import { useState, useMemo, useCallback, useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { agentsTabRoute } from '../lib/routes'
-import { useSearchParams } from 'react-router-dom'
-import { AlertTriangle, Check, ChevronRight, Copy, FileWarning, Network, List, Users } from 'lucide-react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, Copy, FileWarning, Network, List, Users } from 'lucide-react'
 import type { Workspace } from '@operationkit/shared'
 import { useProjects } from '../hooks/useProjects'
 import { useWorkspaces } from '../hooks/useWorkspaces'
@@ -67,6 +67,28 @@ interface AgentsPageProps {
 
 type NodeKind = LayerFileKind
 
+/* Drill-in (obj 902414, the Bots / Needs you / Feed pattern of obj 902375):
+   below 1280px the list (or graph) OR the open file, never both. At 1024px the
+   two halves were about 370px each. Picking a node opens its file full-width
+   with Back; the URL names it (`?node=<kind>:<slug>`), so a link opens it and
+   the browser's Back returns to the list. From 1280px (`xl:`) they sit side by
+   side as before. */
+export const LAYER_NODE_PARAM = 'node'
+const NODE_KINDS: readonly NodeKind[] = ['agent', 'overlay', 'skill', 'tool']
+
+/** `?node=skill:outreach` → { kind, slug }; missing → null; malformed → 'bad'. */
+export function layerNodeParam(params: URLSearchParams): { kind: NodeKind; slug: string } | null | 'bad' {
+  const raw = params.get(LAYER_NODE_PARAM)
+  if (!raw) return null
+  const at = raw.indexOf(':')
+  const kind = raw.slice(0, at) as NodeKind
+  const slug = raw.slice(at + 1)
+  return at > 0 && slug && NODE_KINDS.includes(kind) ? { kind, slug } : 'bad'
+}
+
+/** The note shown when a linked bot or file is not in this workspace's layer. */
+export const LAYER_MISSING_NOTE = 'That bot or file is not in this workspace any more.'
+
 interface Selection {
   kind: NodeKind
   slug: string
@@ -122,14 +144,20 @@ export function AgentsPage({ workspace, fixture, loadFile, embedded = false }: A
   const error = fixture ? null : live.error
 
   const [view, setView] = useState('list')
-  const [selected, setSelected] = useState<Selection | null>(null)
+  const navigate = useNavigate()
+  const location = useLocation()
+  const node = layerNodeParam(params)
+  // Opened from the list (the whole page below 1280px): Back pops that history
+  // entry, so ours and the browser's agree. From a link: Back replaces.
+  const fromList = (location.state as { fromList?: boolean } | null)?.fromList === true
+  const [notice, setNotice] = useState<string | null>(null)
 
   const setScope = useCallback((next: string) => {
     const p = new URLSearchParams(params)
     if (next === ALL) p.delete('project')
     else p.set('project', next)
+    p.delete(LAYER_NODE_PARAM)
     setParams(p, { replace: true })
-    setSelected(null)
   }, [params, setParams])
 
   // Index by slug so a graph click can resolve the node's declared path.
@@ -146,28 +174,67 @@ export function AgentsPage({ workspace, fixture, loadFile, embedded = false }: A
     [data],
   )
 
-  const openNode = useCallback((kind: NodeKind, slug: string) => {
-    if (kind === 'agent') {
+  // What is open comes from the URL (?node=<kind>:<slug>).
+  const nodeKind = node && node !== 'bad' ? node.kind : null
+  const nodeSlug = node && node !== 'bad' ? node.slug : null
+  const selected = useMemo<Selection | null>(() => {
+    if (!nodeKind || !nodeSlug || !data) return null
+    const kind = nodeKind
+    const slug = nodeSlug
+    if (kind === 'agent' || kind === 'overlay') {
       const a = agentBySlug.get(slug)
-      setSelected({ kind, slug, path: a?.persona_file ?? '', exists: a?.persona_exists ?? false, label: a?.label })
-      return
-    }
-    if (kind === 'overlay') {
-      const a = agentBySlug.get(slug)
-      setSelected({ kind, slug, path: a?.overlay_file ?? '', exists: a?.overlay_exists ?? false, label: a?.label })
-      return
+      if (!a) return null
+      return kind === 'agent'
+        ? { kind, slug, path: a.persona_file ?? '', exists: a.persona_exists ?? false, label: a.label }
+        : { kind, slug, path: a.overlay_file ?? '', exists: a.overlay_exists ?? false, label: a.label }
     }
     if (kind === 'skill') {
       const s = skillBySlug.get(slug)
       // A declared-but-unregistered skill has no row at all — that is exactly
       // the dangling edge case, and it must still open (as missing) rather
       // than being unclickable.
-      setSelected({ kind, slug, path: s?.file ?? '', exists: s?.exists ?? false })
-      return
+      return { kind, slug, path: s?.file ?? '', exists: s?.exists ?? false }
     }
     const t = toolBySlug.get(slug)
-    setSelected({ kind, slug, path: t?.file ?? '', exists: t?.exists ?? false })
-  }, [agentBySlug, skillBySlug, toolBySlug])
+    return { kind, slug, path: t?.file ?? '', exists: t?.exists ?? false }
+  }, [nodeKind, nodeSlug, data, agentBySlug, skillBySlug, toolBySlug])
+
+  // Back finds the list where it was: the page's scroll is kept across the drill-in.
+  const splitRef = useRef<HTMLDivElement>(null)
+  const savedPageScroll = useRef(0)
+  const pageScroller = () => splitRef.current?.closest<HTMLElement>('[data-testid="page-scroller"]') ?? null
+  useLayoutEffect(() => {
+    if (selected) return
+    const page = pageScroller()
+    if (page && savedPageScroll.current > 0) page.scrollTop = savedPageScroll.current
+  }, [selected])
+
+  const openNode = useCallback((kind: NodeKind, slug: string) => {
+    if (!selected) savedPageScroll.current = pageScroller()?.scrollTop ?? 0
+    setNotice(null)
+    const p = new URLSearchParams(params)
+    p.set(LAYER_NODE_PARAM, `${kind}:${slug}`)
+    setParams(p, { state: { fromList: !selected } })
+  }, [params, setParams, selected])
+  const closeNode = useCallback(() => {
+    if (fromList) {
+      navigate(-1)
+      return
+    }
+    const p = new URLSearchParams(params)
+    p.delete(LAYER_NODE_PARAM)
+    setParams(p, { replace: true })
+  }, [fromList, navigate, params, setParams])
+
+  // A link to a bot that is gone (or a malformed one): the list, with a note.
+  useEffect(() => {
+    const gone = node === 'bad' || (!!data && !!nodeKind && !selected)
+    if (!gone) return
+    setNotice(LAYER_MISSING_NOTE)
+    const p = new URLSearchParams(params)
+    p.delete(LAYER_NODE_PARAM)
+    setParams(p, { replace: true })
+  }, [node, data, nodeKind, selected, params, setParams])
 
   const orphans = orphanCount(data?.orphans)
   const missingFiles = useMemo(() => {
@@ -195,8 +262,8 @@ export function AgentsPage({ workspace, fixture, loadFile, embedded = false }: A
         </p>
       ) : (
         <PageHeader
-          title="Bot setup"
-          breadcrumbs={[{ label: 'Bot setup', href: '/agents' }, { label: 'By project' }]}
+          title="Agent setup"
+          breadcrumbs={[{ label: 'Agent setup', href: '/agents' }, { label: 'By project' }]}
           description="The bot, skill and tool files a project's cards actually run on. Read-only — the roster and assignments live on the Bots and Assignments tabs."
           actions={
             <Button variant="ghost" size="sm" onClick={() => { window.location.assign(agentsTabRoute('registry')) }}>
@@ -290,8 +357,19 @@ export function AgentsPage({ workspace, fixture, loadFile, embedded = false }: A
             </Alert>
           )}
 
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-            <div className="min-w-0">
+          {notice && (
+            <Alert
+              tone="verify"
+              className="mb-4"
+              data-testid="layer-notice"
+              action={<button type="button" className="rounded-sm px-1 text-label text-secondary hover:text-primary" onClick={() => setNotice(null)}>Dismiss</button>}
+            >
+              {notice}
+            </Alert>
+          )}
+          {/* Below 1280px the list OR the open file has the page (obj 902414). */}
+          <div ref={splitRef} data-testid="layer-split" className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+            <div data-testid="layer-list-pane" className={cn('min-w-0', selected ? 'hidden xl:block' : 'block')}>
               {view === 'list' ? (
                 <LayerList data={data} onOpen={openNode} selected={selected} />
               ) : (
@@ -304,8 +382,8 @@ export function AgentsPage({ workspace, fixture, loadFile, embedded = false }: A
                 </Card>
               )}
             </div>
-            <div className="min-w-0">
-              <FileViewer selection={selected} workspace={workspace} loadFile={loadFile} />
+            <div data-testid="layer-file-pane" className={cn('min-w-0', selected ? 'block' : 'hidden xl:block')}>
+              <FileViewer selection={selected} workspace={workspace} loadFile={loadFile} onBack={closeNode} />
             </div>
           </div>
         </>
@@ -326,7 +404,7 @@ function EmbeddedShell({ children }: { children: ReactNode }) {
 
 function LoadingState() {
   return (
-    <div className="grid gap-4 lg:grid-cols-2" aria-busy="true" aria-label="Loading bots and skills">
+    <div className="grid gap-4 xl:grid-cols-2" aria-busy="true" aria-label="Loading bots and skills">
       <Card>
         <div className="space-y-3 p-4">
           {[0, 1, 2].map(i => (
@@ -527,11 +605,13 @@ function LayerList({
  * become an accidental write surface.
  */
 function FileViewer({
-  selection, workspace, loadFile,
+  selection, workspace, loadFile, onBack,
 }: {
   selection: Selection | null
   workspace: string
   loadFile?: (kind: LayerFileKind, slug: string, workspace?: string) => Promise<LayerFile>
+  /** Below 1280px (drill-in): Back to the list, at the start of the header. */
+  onBack?: () => void
 }) {
   const [file, setFile] = useState<LayerFile | null>(null)
   const [loading, setLoading] = useState(false)
@@ -579,8 +659,21 @@ function FileViewer({
   const missing = file ? !file.exists : !selection.exists
 
   return (
-    <Card className="lg:sticky lg:top-4">
+    <Card className="xl:sticky xl:top-4">
       <div key={`hdr:${selection.kind}:${selection.slug}`} className="cc-land border-b border-line p-4">
+        {onBack && (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label="Back to the list"
+            data-testid="layer-back"
+            onClick={onBack}
+            className="-ml-2 mb-2 xl:hidden"
+            leftIcon={<ChevronLeft aria-hidden="true" className="h-4 w-4" />}
+          >
+            Back
+          </Button>
+        )}
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge tone={KIND_TONE[selection.kind]}>{KIND_LABEL[selection.kind]}</Badge>
           <span className={cn('text-sm font-medium text-fg-0', !selection.label && 'font-mono')} title={selection.slug}>{selection.label ?? selection.slug}</span>

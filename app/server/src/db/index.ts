@@ -5,9 +5,11 @@ import { fileURLToPath } from 'url'
 import { backfillAllDepths } from '../lib/objective-depth.js'
 import { SEED_DEFAULT_MODEL_ID } from '../lib/claude-model-catalog.js'
 import { initDevelopmentSchema, seedDevelopmentRegistry } from './schema/development.js'
+import { loadOperatorSeed } from './operator-seed.js'
 import { initCoreSchema } from './schema/core.js'
 import { initAgentsSchema } from './schema/agents.js'
 import { rebuildObjectivesTable } from './schema/objectives-rebuild.js'
+import { checkInLiterals, ensureSchemaMigrations, rebuildTable, rebuildTableWithOverrides, runOnce, storedSql } from './table-rebuild.js'
 import { initKitchenLoopSchema } from './schema/kitchen.js'
 import { initSecretsSchema } from './schema/secrets.js'
 import { initDsrSchema } from './schema/dsr.js'
@@ -23,7 +25,7 @@ import { initJobAccountingSchema } from './schema/job-accounting.js'
 import { initSpendGuardSchema } from './schema/spend-guard.js'
 import { initLiveProgressSchema } from './schema/live-progress.js'
 import { initFollowUpQueueSchema } from './schema/followup-queue.js'
-import { initModelsSchema } from './schema/models.js'
+import { initModelsSchema, type BootAlert } from './schema/models.js'
 import { initTokensSchema } from './schema/tokens.js'
 import { initGenericConnectorsSchema } from './schema/generic-connectors.js'
 import { initContentSchema } from './schema/content.js'
@@ -40,6 +42,11 @@ import { initChatTurnJobsSchema } from './schema/chat-turn-jobs.js'
 import { initBotFollowupsSchema } from './schema/bot-followups.js'
 import { initExternalSessionsSchema } from './schema/external-sessions.js'
 import { initSessionCommandAuditSchema } from './schema/session-command-audit.js'
+import { initHomeScreenAppSchema } from './schema/home-screen-app.js'
+import { initNativePushSchema } from './schema/native-push.js'
+import { initMemoryQueryLogSchema } from './schema/memory-query-log.js'
+import { initMemoryPurgeLedgerSchema } from './schema/memory-purge-ledger.js'
+import { initMemoryCallsSchema } from './schema/memory-calls.js'
 import { initOutcomeIntakeSchema } from './schema/outcome-intake.js'
 import { initDevOpsSchema } from './schema/dev-ops.js'
 import { initAgentWebhooksSchema } from './schema/agent-webhooks.js'
@@ -51,15 +58,20 @@ import { initStallWatchdogSchema } from './schema/stall-watchdog.js'
 import { initMcpServersSchema } from './schema/mcp-servers.js'
 import { initQueueAutostartSchema } from './schema/queue-autostart.js'
 import { initFlowSchema, enableFlowsOnce } from './schema/flow.js'
+import { retireLoopCloserRoutineOnce } from './retire-loop-closer.js'
 import { initRoutineRunsSchema } from './schema/routine-runs.js'
 import { initKbEmbeddingsSchema } from './schema/kb-embeddings.js'
 import { initDelegationGrantsSchema } from './schema/delegation-grants.js'
 import { initFullAutoSchema } from './schema/full-auto.js'
 import { initChatDeploysSchema } from './schema/chat-deploys.js'
+import { initMemoryIngestSchema } from './schema/memory-ingest.js'
+import { initMemorySyncSchema } from './schema/memory-sync.js'
 import { initBotAttentionSchema } from './schema/bot-attention.js'
 import { initDecisionSchema } from './schema/decisions.js'
 import { initBoardTriageSchema } from './schema/board-triage.js'
 import { initProductionIntakeSchema } from './schema/production-intake.js'
+import { initLoopsSchema } from './schema/loops.js'
+import { initLoopImportSchema } from './schema/loops-import.js'
 import { installWriteScrubber } from './write-scrubber.js'
 import { redactForStorage } from '../services/secret-redaction.js'
 import { carryLegacyInstallDefaults, dbHadObjectivesTable } from '../lib/install-defaults.js'
@@ -78,6 +90,19 @@ export function getDb(): Database.Database {
 
 /** Canonical production database file (mounted in the container). */
 const PROD_DB_PATH = '/app/data/command-center.db'
+
+/**
+ * Alerts raised by the schema pass (obj 902473, audit F9). The db layer does not
+ * import the notifier (that pulled ws/index + node-pty into every DB import), so
+ * initDb() queues them here and the server raises them after boot through
+ * `services/boot-alerts.ts` (`publishBootAlerts(takeBootAlerts())`).
+ */
+const pendingBootAlerts: BootAlert[] = []
+export type { BootAlert }
+/** Returns and clears the alerts queued by initDb(). */
+export function takeBootAlerts(): BootAlert[] {
+  return pendingBootAlerts.splice(0)
+}
 
 export function initDb(): Database.Database {
   // HARD SAFETY (incident 2026-06-30): never let a test runner open the production
@@ -105,6 +130,8 @@ export function initDb(): Database.Database {
   const preExistingInstall = dbHadObjectivesTable(db)
 
   initCoreSchema(db)
+  // One-time boot backfills and index rebuilds record a marker here (obj 902488).
+  ensureSchemaMigrations(db)
 
   // Agent registry (table + seeds) and the agent_context CHECK drop. Runs right
   // after the core schema so every later migration and every runtime read sees a
@@ -113,46 +140,28 @@ export function initDb(): Database.Database {
 
   // Status CHECK constraint management. The current allowed set is:
   //   planning, queue, working, ai_review, review, done, cancelled
-  // SQLite can't ALTER a CHECK constraint, so we probe three ways:
-  //   (a) 'planning' rejected  → old schema (pre AI Review); rebuild.
-  //   (b) 'human_review' accepted → legacy schema (pre 2026-06-08 consolidation);
-  //       rewrite rows to 'review' and rebuild to drop the literal.
-  //   (c) 'cancelled' rejected → pre-obj-700595 schema; rebuild to add the
-  //       soft-retire terminal state.
-  let statusConstraintNeedsRebuild = false
-  try {
-    db.exec("INSERT INTO objectives (title, agent_context, status) VALUES ('__status_constraint_probe__', 'general', 'planning')")
-    db.exec("DELETE FROM objectives WHERE title = '__status_constraint_probe__'")
-  } catch {
-    statusConstraintNeedsRebuild = true
-  }
-  if (!statusConstraintNeedsRebuild) {
-    try {
-      db.exec("INSERT INTO objectives (title, agent_context, status) VALUES ('__status_constraint_probe_cancelled__', 'general', 'cancelled')")
-      db.exec("DELETE FROM objectives WHERE title = '__status_constraint_probe_cancelled__'")
-    } catch {
-      // 'cancelled' rejected — schema predates obj 700595; rebuild to add it.
-      statusConstraintNeedsRebuild = true
-    }
-  }
-  if (!statusConstraintNeedsRebuild) {
-    try {
-      db.exec("INSERT INTO objectives (title, agent_context, status) VALUES ('__status_constraint_probe_hr__', 'general', 'human_review')")
-      // If the insert succeeded, the legacy literal is still allowed — flag rebuild.
-      db.exec("DELETE FROM objectives WHERE title = '__status_constraint_probe_hr__'")
-      statusConstraintNeedsRebuild = true
-    } catch {
-      // 'human_review' rejected — schema already matches the new constraint.
-    }
-  }
+  // SQLite can't ALTER a CHECK constraint, so the stored CREATE TABLE text is
+  // read (obj 902488: this used to be three probe INSERT+DELETEs, which advanced
+  // sqlite_sequence on every boot). Rebuild when:
+  //   (a) 'planning' is not allowed  → old schema (pre AI Review);
+  //   (b) 'cancelled' is not allowed → pre-obj-700595 schema;
+  //   (c) 'human_review' is allowed  → legacy schema (pre 2026-06-08
+  //       consolidation); rows are rewritten to 'review' first.
+  // A status column with no CHECK at all accepts 'human_review', so it rebuilds.
+  const statusLiterals = checkInLiterals(storedSql(db, 'objectives') ?? '', 'status')
+  const statusConstraintNeedsRebuild = !statusLiterals ||
+    !statusLiterals.includes('planning') ||
+    !statusLiterals.includes('cancelled') ||
+    statusLiterals.includes('human_review')
   if (statusConstraintNeedsRebuild) {
     // Rewrite any legacy human_review rows to review BEFORE rebuilding, so the
     // new CHECK doesn't reject them during the data copy.
     db.exec("UPDATE objectives SET status = 'review' WHERE status = 'human_review'")
     console.log('[db] Rebuilding objectives table to apply current status CHECK (planning/queue/working/ai_review/review/done)...')
     // Only the status column definition changes; every other column (including
-    // agent_context, whose CHECK the agent registry deliberately dropped) is
-    // passed through verbatim, and all indexes are restored.
+    // agent_context, whose CHECK the agent registry deliberately dropped) keeps
+    // its stored definition (foreign keys included), and all indexes, triggers
+    // and the id counter are restored, in one transaction with foreign keys off.
     rebuildObjectivesTable(db, {
       status: `status TEXT NOT NULL DEFAULT 'queue' CHECK(status IN ('planning','queue','working','ai_review','review','done','cancelled'))`,
     })
@@ -300,6 +309,11 @@ export function initDb(): Database.Database {
     // JSON: [{id, criterion, type:'functional'|'visual'|'data', method:'browser'|'api'|'doc'}]
     // Reviewer generates on iteration 1, locks for iterations 2–3.
     db.exec("ALTER TABLE objectives ADD COLUMN acceptance_criteria TEXT")
+  }
+  if (!colNames.has('acceptance_criteria_relocks')) {
+    // obj 901972: how many times the locked rubric was replaced. A card gets ONE re-lock
+    // (a placeholder or wrong rubric swapped for a real one); after that the lock is final.
+    db.exec("ALTER TABLE objectives ADD COLUMN acceptance_criteria_relocks INTEGER NOT NULL DEFAULT 0")
   }
   if (!colNames.has('ai_review_iteration')) {
     db.exec("ALTER TABLE objectives ADD COLUMN ai_review_iteration INTEGER NOT NULL DEFAULT 0")
@@ -456,7 +470,11 @@ export function initDb(): Database.Database {
     db.exec("ALTER TABLE objectives ADD COLUMN dev_feedback_source TEXT")
     db.exec("UPDATE objectives SET dev_feedback_source = 'example2' WHERE dev_feedback_uuid IS NOT NULL AND dev_feedback_source IS NULL")
   }
-  db.exec("DROP INDEX IF EXISTS idx_objectives_dev_feedback_uuid")
+  // The single-column index was replaced by the per-source one below. Drop it
+  // only when it is still there (obj 902488: no DDL on a boot with nothing to do).
+  if (storedSql(db, 'idx_objectives_dev_feedback_uuid', 'index')) {
+    db.exec("DROP INDEX IF EXISTS idx_objectives_dev_feedback_uuid")
+  }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_objectives_dev_feedback_source_uuid ON objectives(dev_feedback_source, dev_feedback_uuid) WHERE dev_feedback_uuid IS NOT NULL")
   // PostHog Signals bridge (obj 712024 W5): idempotency key.
   // posthog_report_id links a CC objective to one PostHog Self-Driving signal
@@ -500,37 +518,24 @@ export function initDb(): Database.Database {
   initSessionTablesSchema(db)
 
   // session_events CHECK expansion (2026-06-12): 'warning' added for AI-review
-  // cap-out escalations. SQLite can't ALTER a CHECK constraint, so probe with
-  // an insert and rebuild the table if the old constraint rejects 'warning'.
-  let seNeedsRebuild = false
-  try {
-    db.exec("INSERT INTO session_events (session_id, objective_id, event_type, description) VALUES ('__warning_probe__', 0, 'warning', 'probe')")
-    db.exec("DELETE FROM session_events WHERE session_id = '__warning_probe__'")
-  } catch {
-    seNeedsRebuild = true
-  }
-  if (seNeedsRebuild) {
-    console.log("[db] Rebuilding session_events table to allow event_type 'warning'...")
-    db.exec(`
-      BEGIN;
-      CREATE TABLE session_events_new (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        session_id TEXT NOT NULL,
-        objective_id INTEGER NOT NULL,
-        event_type TEXT NOT NULL CHECK(event_type IN ('decision','blocker','follow_up','error','milestone','warning')),
-        description TEXT NOT NULL,
-        metadata TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      INSERT INTO session_events_new (id, session_id, objective_id, event_type, description, metadata, created_at)
-        SELECT id, session_id, objective_id, event_type, description, metadata, created_at FROM session_events;
-      DROP TABLE session_events;
-      ALTER TABLE session_events_new RENAME TO session_events;
-      CREATE INDEX IF NOT EXISTS idx_events_objective ON session_events(objective_id);
-      CREATE INDEX IF NOT EXISTS idx_events_type ON session_events(event_type);
-      CREATE INDEX IF NOT EXISTS idx_events_created ON session_events(created_at);
-      COMMIT;
-    `)
+  // cap-out escalations. SQLite can't ALTER a CHECK constraint, so read the
+  // stored table SQL (obj 902488: was a probe INSERT+DELETE that advanced
+  // sqlite_sequence on every boot) and rebuild only when the CHECK rejects it.
+  {
+    const eventTypes = checkInLiterals(storedSql(db, 'session_events') ?? '', 'event_type')
+    if (eventTypes && !eventTypes.includes('warning')) {
+      console.log("[db] Rebuilding session_events table to allow event_type 'warning'...")
+      rebuildTableWithOverrides(db, 'session_events', {
+        overrides: {
+          event_type: "event_type TEXT NOT NULL CHECK(event_type IN ('decision','blocker','follow_up','error','milestone','warning'))",
+        },
+      })
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_events_objective ON session_events(objective_id);
+        CREATE INDEX IF NOT EXISTS idx_events_type ON session_events(event_type);
+        CREATE INDEX IF NOT EXISTS idx_events_created ON session_events(created_at);
+      `)
+    }
   }
 
   initMentorSchema(db)
@@ -556,33 +561,18 @@ export function initDb(): Database.Database {
     const reviewSql = (db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='objective_reviews'").get() as { sql: string } | undefined)?.sql || ''
     if (!reviewSql.includes("'decision'") || !reviewSql.includes("'pending'")) {
       console.log('[db] Rebuilding objective_reviews to allow decision mode + pending verdict (obj 2385)...')
-      const rcols = db.prepare("PRAGMA table_info(objective_reviews)").all() as { name: string; type: string; dflt_value: string | null; notnull: number; pk: number }[]
-      const rNames2 = rcols.map(c => c.name)
-      const rList = rNames2.join(', ')
-      const rDefs = rcols.map(c => {
-        if (c.name === 'id') return 'id INTEGER PRIMARY KEY AUTOINCREMENT'
-        if (c.name === 'mode') return "mode TEXT NOT NULL CHECK(mode IN ('browser','api','doc','noop','decision'))"
-        if (c.name === 'verdict') return "verdict TEXT NOT NULL CHECK(verdict IN ('pass','fail','blocked','pending'))"
-        const notNull = c.notnull ? ' NOT NULL' : ''
-        let dflt = ''
-        if (c.dflt_value !== null) {
-          const v = String(c.dflt_value)
-          const isLiteral = /^'.*'$/.test(v) || /^-?\d+(\.\d+)?$/.test(v) || /^(NULL|CURRENT_TIMESTAMP|CURRENT_DATE|CURRENT_TIME)$/i.test(v)
-          dflt = isLiteral ? ` DEFAULT ${v}` : ` DEFAULT (${v})`
-        }
-        return `${c.name} ${c.type}${notNull}${dflt}`
-      }).join(',\n        ')
+      // Derived from the stored CREATE TABLE (obj 902488), so the
+      // objective_id foreign key and every other constraint survive; one
+      // transaction with foreign keys off, indexes and triggers restored.
+      rebuildTableWithOverrides(db, 'objective_reviews', {
+        overrides: {
+          mode: "mode TEXT NOT NULL CHECK(mode IN ('browser','api','doc','noop','decision'))",
+          verdict: "verdict TEXT NOT NULL CHECK(verdict IN ('pass','fail','blocked','pending'))",
+        },
+      })
       db.exec(`
-        BEGIN;
-        CREATE TABLE objective_reviews_new (
-          ${rDefs}
-        );
-        INSERT INTO objective_reviews_new (${rList}) SELECT ${rList} FROM objective_reviews;
-        DROP TABLE objective_reviews;
-        ALTER TABLE objective_reviews_new RENAME TO objective_reviews;
         CREATE INDEX IF NOT EXISTS idx_reviews_objective ON objective_reviews(objective_id);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_reviews_obj_iter ON objective_reviews(objective_id, iteration);
-        COMMIT;
       `)
     }
   }
@@ -637,26 +627,26 @@ export function initDb(): Database.Database {
     const fpCols = db.prepare('PRAGMA table_info(gate_false_pass)').all() as { name: string }[]
     if (!fpCols.some(c => c.name === 'source')) {
       console.log("[db] Rebuilding gate_false_pass to add source/canary_id (obj-2376)...")
+      // obj 902488: one transaction, foreign keys off (was neither).
+      rebuildTable(db, {
+        table: 'gate_false_pass',
+        createSql: tmp => `
+          CREATE TABLE "${tmp}" (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            objective_id INTEGER REFERENCES objectives(id) ON DELETE CASCADE,
+            review_id INTEGER REFERENCES objective_reviews(id) ON DELETE CASCADE,
+            workspace TEXT NOT NULL,
+            agent_context TEXT,
+            source TEXT NOT NULL DEFAULT 'reopen' CHECK(source IN ('reopen','canary')),
+            canary_id TEXT,
+            reopened_at TEXT NOT NULL DEFAULT (datetime('now')),
+            prior_verdict_at TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          )`,
+        intoColumns: ['id', 'objective_id', 'review_id', 'workspace', 'agent_context', 'source', 'canary_id', 'reopened_at', 'prior_verdict_at', 'created_at'],
+        selectExprs: ['id', 'objective_id', 'review_id', 'workspace', 'agent_context', "'reopen'", 'NULL', 'reopened_at', 'prior_verdict_at', 'created_at'],
+      })
       db.exec(`
-        DROP TABLE IF EXISTS gate_false_pass_new;
-        CREATE TABLE gate_false_pass_new (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          objective_id INTEGER REFERENCES objectives(id) ON DELETE CASCADE,
-          review_id INTEGER REFERENCES objective_reviews(id) ON DELETE CASCADE,
-          workspace TEXT NOT NULL,
-          agent_context TEXT,
-          source TEXT NOT NULL DEFAULT 'reopen' CHECK(source IN ('reopen','canary')),
-          canary_id TEXT,
-          reopened_at TEXT NOT NULL DEFAULT (datetime('now')),
-          prior_verdict_at TEXT NOT NULL,
-          created_at TEXT NOT NULL DEFAULT (datetime('now'))
-        );
-        INSERT INTO gate_false_pass_new
-          (id, objective_id, review_id, workspace, agent_context, source, canary_id, reopened_at, prior_verdict_at, created_at)
-          SELECT id, objective_id, review_id, workspace, agent_context, 'reopen', NULL, reopened_at, prior_verdict_at, created_at
-            FROM gate_false_pass;
-        DROP TABLE gate_false_pass;
-        ALTER TABLE gate_false_pass_new RENAME TO gate_false_pass;
         CREATE INDEX IF NOT EXISTS idx_false_pass_objective ON gate_false_pass(objective_id);
         CREATE INDEX IF NOT EXISTS idx_false_pass_workspace ON gate_false_pass(workspace);
       `)
@@ -792,23 +782,29 @@ export function initDb(): Database.Database {
   if (!colNames.has('strategy_id')) {
     db.exec('ALTER TABLE objectives ADD COLUMN strategy_id INTEGER')
   }
-  // One-time idempotent backfill of origin. Guarded on origin='manual' (the
-  // column default), so each branch only stamps rows not yet classified and
-  // re-running is a no-op. Precedence routine > job_reply > strategy > manual:
+  // One-time backfill of origin. Guarded on origin='manual' (the column
+  // default), so each branch only stamps rows not yet classified.
+  // Precedence routine > job_reply > strategy > manual:
   //   - routine_id IS NOT NULL          => 'routine'   (routine-spawned job)
   //   - source_job_id IS NOT NULL       => 'job_reply' (spawned from a job reply)
   //   - parent is a delegator           => 'strategy'  (delegator-decomposed)
   //   - else                            => 'manual'    (already the default)
-  db.exec("UPDATE objectives SET origin = 'routine' WHERE origin = 'manual' AND routine_id IS NOT NULL")
-  db.exec("UPDATE objectives SET origin = 'job_reply' WHERE origin = 'manual' AND source_job_id IS NOT NULL")
-  db.exec(`UPDATE objectives SET origin = 'strategy'
-           WHERE origin = 'manual' AND parent_id IN (
-             SELECT id FROM objectives WHERE delegate_mode = 1
-           )`)
+  // New cards get origin and strategy_id at insert (objectives-crud,
+  // internal-create, routine-scheduler), so since obj 902488 both backfills run
+  // ONCE per database (schema_migrations marker) instead of full-table passes on
+  // every boot.
+  runOnce(db, 'objectives_origin_backfill_v1', () => {
+    db.exec("UPDATE objectives SET origin = 'routine' WHERE origin = 'manual' AND routine_id IS NOT NULL")
+    db.exec("UPDATE objectives SET origin = 'job_reply' WHERE origin = 'manual' AND source_job_id IS NOT NULL")
+    db.exec(`UPDATE objectives SET origin = 'strategy'
+             WHERE origin = 'manual' AND parent_id IN (
+               SELECT id FROM objectives WHERE delegate_mode = 1
+             )`)
+  })
   // Backfill strategy_id: associate each objective with its nearest Strategy
-  // ancestor (is_strategy=1) by walking the parent chain. Idempotent — only
-  // fills rows where strategy_id IS NULL. Done in JS for the recursive walk.
-  backfillStrategyIds(db)
+  // ancestor (is_strategy=1) by walking the parent chain. Only fills rows where
+  // strategy_id IS NULL. Done in JS for the recursive walk.
+  runOnce(db, 'objectives_strategy_id_backfill_v1', () => { backfillStrategyIds(db) })
   db.exec('CREATE INDEX IF NOT EXISTS idx_objectives_strategy ON objectives(strategy_id)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_objectives_origin ON objectives(origin)')
 
@@ -832,10 +828,19 @@ export function initDb(): Database.Database {
   // pre-sorted by updated_at DESC, so the planner reads it directly with no temp
   // sort and never touches a done/cancelled row (verified via EXPLAIN QUERY PLAN:
   // `SCAN objectives USING INDEX idx_obj_active_updated`, ~7ms → ~0.1ms). The DROP
-  // + CREATE IF NOT EXISTS pair is idempotent. Preferred over a raw != so future
-  // hidden terminal states can extend the IN-list in lockstep with the query.
-  db.exec('DROP INDEX IF EXISTS idx_obj_active_updated')
-  db.exec("CREATE INDEX IF NOT EXISTS idx_obj_active_updated ON objectives(updated_at DESC) WHERE status NOT IN ('done', 'cancelled') AND deleted_at IS NULL")
+  // + CREATE pair runs only when the stored index is missing or carries another
+  // predicate (obj 902488: it used to drop and rebuild the index on every boot).
+  // Preferred over a raw != so future hidden terminal states can extend the
+  // IN-list in lockstep with the query.
+  {
+    const activeIndexSql = "CREATE INDEX idx_obj_active_updated ON objectives(updated_at DESC) WHERE status NOT IN ('done', 'cancelled') AND deleted_at IS NULL"
+    const stored = storedSql(db, 'idx_obj_active_updated', 'index')
+    const norm = (q: string | null) => (q ?? '').replace(/\s+/g, ' ').trim()
+    if (norm(stored) !== norm(activeIndexSql)) {
+      db.exec('DROP INDEX IF EXISTS idx_obj_active_updated')
+      db.exec(activeIndexSql)
+    }
+  }
 
   // Poller hot-path indexes (2026-08-17 event-loop starvation). reconcileDelegators
   // runs `WHERE parent_id = ?` for every delegator and every child-reconciliation
@@ -846,6 +851,9 @@ export function initDb(): Database.Database {
   // index is PARTIAL (delegate_mode = 1 is rare) so it stays tiny.
   db.exec('CREATE INDEX IF NOT EXISTS idx_objectives_parent ON objectives(parent_id)')
   db.exec('CREATE INDEX IF NOT EXISTS idx_objectives_delegate ON objectives(delegate_mode) WHERE delegate_mode = 1')
+  // obj 902488 (audit F24): a bot's cards are found by agent_context (High
+  // Agency supervisor, card wakes, owned_by_bot) — was a full scan.
+  db.exec('CREATE INDEX IF NOT EXISTS idx_objectives_agent_context ON objectives(agent_context)')
 
   // Member board list + live-session poller (2026-08-23). Member visibility is
   // `created_by = ? OR assigned_user_id = ? OR id IN (objective_assignees)` and
@@ -914,106 +922,28 @@ export function initDb(): Database.Database {
   // obj 900412 — follow-ups sent mid-turn wait for the turn instead of killing it.
   initFollowUpQueueSchema(db)
 
-  // Seed routines — both DISABLED (enabled=0); Operator flips them on after review.
-  const seedRoutines: Array<{ name: string; cron_expr: string; template: Record<string, unknown>; enabled?: number }> = [
-    {
-      name: 'morning-briefing',
-      cron_expr: '3 6 * * *',
-      template: {
-        title: 'Morning briefing',
-        description: [
-          'Compose the daily morning brief.',
-          '',
-          '1. GET http://localhost:3002/api/briefing/briefing for board state and open loops.',
-          '2. Write a concise brief covering: board state (working / blocked / needs-review), stale items, and account/budget status.',
-          "3. Write it to /home/operator/ai-workspace/briefings/YYYY-MM-DD.md using today's date (create the directory if needed).",
-          '4. If a Telegram/Hermes send path is available, send the brief there too; otherwise the file is enough.',
-        ].join('\n'),
-        agent_context: 'cto',
-        workspace: 'example',
-        project: 'operationkit',
-        category: 'operations',
-        completion_goal: 'Briefing file exists at /home/operator/ai-workspace/briefings/<today>.md covering board state, stale items, and account/budget status.',
-        workflow_hint: null,
-        effort: 'normal',
-        type: 'task',
-      },
-    },
-    {
-      name: 'docs-breathe',
-      cron_expr: '15 6 * * *',
-      template: {
-        title: 'Living product docs — breathe',
-        description: [
-          'Keep product docs true. Do not write a changelog. Do not touch architecture catalogs unless a user-visible behavior moved.',
-          '',
-          'Convention: docs/product/README.md (sentence + paragraph + TOC), 01-what-it-is.md (one page + overview mermaid), 02-how-it-works.md (loop mermaid), 07-data.md (ER mermaid + table inventory). Spec: docs/product/LIVING.md.',
-          '',
-          '1. GET http://localhost:3002/api/internal/repos?living=1 — linked repos with living docs on and a disk path.',
-          '2. For THIS repo (operationkit): git log --since=yesterday.0:00 --oneline; also note Board cards with project=operationkit that moved to done since yesterday.',
-          '3. Diff SQLite tables: rg -o "CREATE TABLE IF NOT EXISTS ([a-z_]+)" app/server/src/db/schema -r "$1" | sort -u  vs the inventory in docs/product/07-data.md.',
-          '4. Before writing anything, check for an OPEN, unmerged breathe/docs PR: gh pr list --repo your-org/operationkit --state open --json number,title,headRefName,files and match any PR whose headRefName contains "living-product-docs-breathe" OR whose files touch docs/product/ (titles drift, so do not rely on a title search).',
-          '   - If one exists: do NOT open a new branch/PR — that fix is already waiting to merge. Comment on that PR (or push a follow-up commit to its branch if it is now stale) and STOP the docs edit for this repo. Report it as skipped-open-pr(#n). Opening a second PR for drift a prior run already fixed is a pure duplicate (runs 716773/716910/717126 → PRs #548/#550/#554, all touching only 07-data.md).',
-          '5. If nothing product-facing changed AND the table inventory matches: make no file edits, say so, finish.',
-          '6. Only if no breathe PR is open, and nav/auth/engines/a user flow/tables changed: edit docs/product/ so a visual person and a language person both get the truth. Always keep the mermaid in 01 and 02 and the ER + inventory in 07-data.md current. Open the PR (create_pr is on).',
-          '7. Before filing ANY sibling card, list open cards: GET http://localhost:3002/api/internal/objectives?workspace=<ws>&include_terminal=0&fields=minimal and match any card whose status is NOT done/cancelled and whose title starts with "Living docs" and contains "{name}" (covers "Living docs — {name}", "Living docs stub — {name}", "Living docs — {name} (stub)").',
-          '   - If one exists and is still queue/never started: do NOT file a new card and do NOT message it (a message starts a worker). Skip it. (There is no localhost route to edit a description; if a twin create slips through anyway, the server refuses it and stamps one "still pending as of <date>" line on the open card itself.)',
-          '   - If one exists and is working/review: skip (optionally POST /api/objectives/{id}/message with the new commits, only if something product-facing changed).',
-          '   - Only if none is open: for every OTHER living repo whose docs/product exists, file exactly one card via POST http://localhost:3002/api/internal/objectives with workspace, project=repo name, create_pr=true, model claude-sonnet-5, title exactly "Living docs — {name}" (no "stub" variants), description pointing at that checkout and LIVING.md (flowchart + 07-data required; that card must run the same open-PR check on its own repo before opening a PR). Do not edit those live checkouts from this session. The server also refuses twins: a response with deduped > 0 means a card was already open — report it as skipped-open.',
-          '8. Same rule for repos with a path but no docs/product yet (stub): one open card per repo, ever; never re-file while one is open. The card stubs README.md + 01-what-it-is.md (with mermaid) + 07-data.md only — do not invent a novel wiki.',
-          '9. Report per repo: filed / appended / skipped-open(#id) / skipped-open-pr(#n) / skipped-no-change.',
-        ].join('\n'),
-        agent_context: 'cto',
-        workspace: 'example',
-        project: 'operationkit',
-        category: 'operations',
-        completion_goal: 'Product docs in docs/product/ match yesterday’s user-visible product, or an explicit no-op if nothing changed. Other living repos either skipped or have a sibling PR card.',
-        workflow_hint: null,
-        effort: 'normal',
-        model: 'claude-sonnet-5',
-        type: 'task',
-        create_pr: true,
-      },
-      enabled: 1,
-    },
-    {
-      name: 'board-hygiene',
-      cron_expr: '7 * * * *',
-      template: {
-        title: 'Board hygiene sweep',
-        description: [
-          'Audit the Command Center board for hygiene issues.',
-          '',
-          '1. List objectives via GET http://localhost:3002/api/internal/objectives.',
-          '2. Flag: queue items idle >3 days (updated_at), review items unattended >24h, and working objectives whose session is dead.',
-          '3. Write a short digest to /home/operator/ai-workspace/briefings/hygiene-latest.md (overwrite; create the directory if needed).',
-        ].join('\n'),
-        agent_context: 'general',
-        workspace: 'example',
-        project: 'operationkit',
-        category: 'operations',
-        completion_goal: 'hygiene-latest.md is overwritten with a current digest of stale queue items, unattended reviews, and dead working sessions.',
-        workflow_hint: null,
-        effort: 'normal',
-        type: 'task',
-      },
-    },
-  ]
+  // Operator routines (obj 902485, audit F21). The original operator's three
+  // routines (morning briefing, living-docs "breathe", board hygiene) were
+  // hardcoded here with their workspace, repo and host paths. They now come from
+  // the operator-only seed (`db/operator-seed.ts`), so a fresh install gets none.
+  // Removing a seed never deletes a routine row an install already has.
+  // `resync_template` keeps a seed-owned prompt current on every boot (it used to
+  // be the docs-breathe special case); it never flips `enabled`.
+  const operatorSeed = loadOperatorSeed()
+  // NOT EXISTS instead of INSERT OR IGNORE (obj 902488): on an AUTOINCREMENT
+  // table an ignored insert still advances sqlite_sequence, so every boot burnt
+  // one routine id per seed.
   const insertRoutine = db.prepare(
-    'INSERT OR IGNORE INTO routines (name, cron_expr, objective_template, enabled) VALUES (?, ?, ?, ?)'
+    `INSERT INTO routines (name, cron_expr, objective_template, enabled)
+       SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM routines WHERE name = ?)`
   )
-  for (const r of seedRoutines) {
-    insertRoutine.run(r.name, r.cron_expr, JSON.stringify(r.template), r.enabled ?? 0)
-  }
-  // Keep the living-docs Job prompt aligned with this repo (INSERT OR IGNORE
-  // would leave a stale template from the first boot). Does not flip enabled.
-  const breathe = seedRoutines.find(r => r.name === 'docs-breathe')
-  if (breathe) {
-    db.prepare('UPDATE routines SET objective_template = ?, cron_expr = ? WHERE name = ?')
-      .run(JSON.stringify(breathe.template), breathe.cron_expr, 'docs-breathe')
+  const resyncRoutine = db.prepare('UPDATE routines SET objective_template = ?, cron_expr = ? WHERE name = ?')
+  for (const r of operatorSeed.routines) {
+    insertRoutine.run(r.name, r.cron_expr, JSON.stringify(r.template), r.enabled, r.name)
+    if (r.resync_template) resyncRoutine.run(JSON.stringify(r.template), r.cron_expr, r.name)
   }
 
-  initModelsSchema(db)
+  pendingBootAlerts.push(...initModelsSchema(db))
 
   initTokensSchema(db)
 
@@ -1041,19 +971,19 @@ export function initDb(): Database.Database {
 
   // ── Universal Development — Phase 0 (obj-704214) ─────────────────────────
   // The canonical, cross-platform store for development items (bugs / features
-  // / improvements / chores) and the curated changelog. Collapses Weight
-  // Supply's `portal_feedback` and Example3's `dev_feedback` into ONE table in
-  // CC, so every platform's Development board is served from here.
+  // / improvements / chores) and the curated changelog. Collapses each client
+  // platform's own feedback table (`portal_feedback`, `dev_feedback`) into ONE
+  // table in CC, so every platform's Development board is served from here.
   //
-  // Spec: ~/second-brain/workspaces/operator/projects/universal-development-schema.md
-  // (§2.1-§2.6). Phase-0 plan: universal-development-migration.md §1.1-§1.2.
+  // Spec: universal-development-schema.md (§2.1-§2.6) in the operator's
+  // knowledge base. Phase-0 plan: universal-development-migration.md §1.1-§1.2.
   //
   // Purely additive. Nothing below drops, renames or rewrites an existing
   // table; the 5 changelog_entries columns are PRAGMA-guarded ALTERs in the
   // same idiom as the objectives columns at :193-206, so a re-boot is a no-op.
   reconcileWorkspaceIntegrationsShape(db)
   initDevelopmentSchema(db)
-  seedDevelopmentRegistry(db)
+  seedDevelopmentRegistry(db, operatorSeed)
   initDsrSchema(db)
 
   // ── Projects (obj-708808) ────────────────────────────────────────────────
@@ -1150,6 +1080,15 @@ export function initDb(): Database.Database {
   initExternalSessionsSchema(db)
   // Commands typed into a session from Running work (obj 901868): one audit row each. Additive only.
   initSessionCommandAuditSchema(db)
+  // Home Screen app passes + pairing codes (obj 902333). Additive tables only.
+  initHomeScreenAppSchema(db)
+  // iPhone app push devices (obj 902334). Additive table only; empty until push is switched on.
+  initNativePushSchema(db)
+  // Memory search / SQL query log (obj 902183): who asked which workspace's log, never the text. Additive only.
+  initMemoryQueryLogSchema(db)
+  initMemoryPurgeLedgerSchema(db)
+  // obj 902184: call intake tokens (mci_) + the unsorted-call queue. Additive tables only.
+  initMemoryCallsSchema(db)
   // Outcome-first intake (obj 901764): proposed breakdowns + standing outcome rules. Additive only.
   initOutcomeIntakeSchema(db)
   // Operation Kit Dev operator tools (obj 901424): switch, audit, pending merges, deploys.
@@ -1179,10 +1118,21 @@ export function initDb(): Database.Database {
   // Marker-guarded: a later manual flows_enabled=0 survives every restart.
   if (enableFlowsOnce(db)) console.log('[flows] settings.flows_enabled switched on (one-time, obj 900675)')
   // obj 900803: the old author-specific defaults (CORS origin, preview domain,
-  // harness repo, Assistant nudge ON) are now blank on a fresh install. An install
+  // harness repo, owner name) are now blank on a fresh install. An install
   // that existed before keeps them, written ONCE as settings rows here.
   const carried = carryLegacyInstallDefaults(db, preExistingInstall)
   if (carried.length) console.log(`[install-defaults] kept previous defaults as settings (one-time, obj 900803): ${carried.join(', ')}`)
+  // obj 902226: the old vault loop-closer routine runs a script that is now deleted.
+  // Disable (never delete) its row once, with a pause reason that points at docs/design/LOOPS.md.
+  const retired = retireLoopCloserRoutineOnce(db)
+  if (retired.length) console.log(`[loops] disabled the old loop-closer routine (one-time, obj 902226): #${retired.join(', #')}`)
+  // obj 902547: no demo bot on any install. The Bots page switch is gone, so an
+  // install that had it on is switched off ONCE (no row = off already). Only a
+  // deliberate AGENT_CHAT_DEMO=1 / PUT /api/agent-chat/settings brings it back.
+  runOnce(db, 'agent_chat_demo_off_v1', () => {
+    const r = db.prepare("UPDATE settings SET value = '0' WHERE key = 'agent_chat_demo' AND value <> '0'").run()
+    if (r.changes) console.log('[agent-chat] switched the demo bot off (one-time, obj 902547)')
+  })
   // Per-run routine history (obj 900676): one row per routine fire. Additive table only.
   initRoutineRunsSchema(db)
   // Knowledge-base semantic index (obj 900816): chunk + doc + job tables. The
@@ -1204,6 +1154,15 @@ export function initDb(): Database.Database {
   initDecisionSchema(db)
   // Production issue intake (obj 901771): webhook sources + received signals. Additive tables only.
   initProductionIntakeSchema(db)
+  // Event-log ingest (obj 902181): cursors, the not-stored log and setting_changes. Additive tables only.
+  initMemoryIngestSchema(db)
+  // Nightly pointer pass over the event log (obj 902188): per-bot sync cursors + run log. Additive tables only.
+  initMemorySyncSchema(db)
+  // Loops (obj 902217, docs/design/LOOPS.md §3): loops, loop_cards, loop_bots and the
+  // append-only loop_events. Additive tables only; seeds loops_enabled='0'.
+  initLoopsSchema(db)
+  // Loop import (obj 902225, LOOPS.md §12.2): one row per dry-run proposal Operator decides on. Additive.
+  initLoopImportSchema(db)
   // ── Secret scrubbing on persistence (obj 715532) ──────────────────────────
   // Installed LAST so migrations above run unwrapped. From here on, writes to
   // activity_log / objectives / session_events / … have known secret values and
@@ -1247,8 +1206,8 @@ export function initDb(): Database.Database {
  * SAFETY. Both `workspace_integrations` and `workspace_repos` are count(*)=0 on
  * prod (the Config-page UI that writes them has never been used), so the
  * rebuild moves no data — but rows are copied anyway rather than assumed empty.
- * It uses the same drop-and-recreate idiom already used for the `objectives`
- * CHECK-constraint rebuild at :80-107. Idempotent: once `kind` exists this is a
+ * It goes through the shared safe rebuild (`rebuildTable`, db/table-rebuild.ts).
+ * Idempotent: once `kind` exists this is a
  * no-op, so a fresh DB (every test DB) never enters the branch at all.
  */
 export function reconcileWorkspaceIntegrationsShape(db: Database.Database): void {
@@ -1260,25 +1219,30 @@ export function reconcileWorkspaceIntegrationsShape(db: Database.Database): void
 
   console.log('[db] Reconciling workspace_integrations: provider/last_error -> kind/error...')
   const carriesSecret = cols.includes('secret')
-  db.exec(`
-    CREATE TABLE workspace_integrations_new (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      workspace TEXT NOT NULL REFERENCES workspaces(slug) ON DELETE CASCADE,
-      kind TEXT NOT NULL,
-      config TEXT NOT NULL DEFAULT '{}',
-      status TEXT NOT NULL DEFAULT 'disconnected',
-      error TEXT,
-      created_at TEXT NOT NULL DEFAULT (datetime('now')),
-      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-      UNIQUE(workspace, kind)
-    );
-    INSERT INTO workspace_integrations_new (id, workspace, kind, config, status, error, created_at, updated_at)
-      SELECT id, workspace, provider, config, status, last_error, created_at, updated_at
-        FROM workspace_integrations;
-    DROP TABLE workspace_integrations;
-    ALTER TABLE workspace_integrations_new RENAME TO workspace_integrations;
-    CREATE INDEX IF NOT EXISTS idx_workspace_integrations_workspace ON workspace_integrations(workspace);
-  `)
+  // obj 902488: one transaction with foreign keys off (was neither), so a crash
+  // between DROP and RENAME can no longer lose the table.
+  rebuildTable(db, {
+    table: 'workspace_integrations',
+    createSql: tmp => `
+      CREATE TABLE "${tmp}" (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace TEXT NOT NULL REFERENCES workspaces(slug) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        config TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'disconnected',
+        error TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE(workspace, kind)
+      )`,
+    intoColumns: ['id', 'workspace', 'kind', 'config', 'status', 'error', 'created_at', 'updated_at'],
+    selectExprs: ['id', 'workspace', 'provider', 'config', 'status', 'last_error', 'created_at', 'updated_at'],
+    // The legacy shape's own indexes/triggers may name `provider` / `secret`,
+    // which no longer exist; the one index this shape needs is created below.
+    skipIndexes: () => true,
+    skipTriggers: () => true,
+  })
+  db.exec('CREATE INDEX IF NOT EXISTS idx_workspace_integrations_workspace ON workspace_integrations(workspace)')
   if (carriesSecret) {
     // `secret` and `last_validated_at` are dropped: neither appears in this
     // repo's declared table nor in any query, and both are empty on prod. The

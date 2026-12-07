@@ -67,7 +67,7 @@ const KNOWLEDGE_TOOLS = ['search', 'search_files', 'list_folders', 'read_file', 
 const CHAT_AGENT_TOOLS = ['list_chat_agents', 'get_chat_agent']
 const BOARD_TOOLS = [
   'board_briefing', 'get_attention', 'get_seat_pool', 'get_changes', 'list_objectives', 'search_objectives', 'get_objective',
-  'create_objective', 'update_objective', 'update_status', 'start_objective', 'send_message', 'get_output',
+  'create_objective', 'update_objective', 'update_status', 'start_objective', 'request_ai_review', 'send_message', 'get_output',
   'get_progress', 'get_artifacts', 'stop_objective', 'list_workspaces', 'list_agents', 'whoami',
   'list_secret_requests', 'fulfill_secret_request', 'list_usable_secrets', 'call_with_secret',
 ]
@@ -508,6 +508,74 @@ describe('board tools through a named agent key', () => {
     expect(data.confirmation).toBe(`Updated #${id} (title).`)
   })
 
+  // obj 902335: create_pr / queue_hold / blocked_by reach the card on create AND on edit.
+  it('create_objective forwards create_pr, queue_hold and blocked_by to the card', async () => {
+    const bot = mint('grok-create-fields')
+    const blocker = seed(WS, 'queue', 'blocker card')
+    const { result, data } = await callTool('create_objective', {
+      title: 'card with gates', workspace: WS, type: 'task', create_pr: true, queue_hold: 'waiting on design', blocked_by: blocker,
+    }, bot.token)
+    expect(result.isError, JSON.stringify(result)).toBeFalsy()
+    const row = getDb().prepare('SELECT create_pr, queue_hold, blocked_by FROM objectives WHERE id = ?').get(data.id) as Loose
+    expect(row).toEqual({ create_pr: 1, queue_hold: 'waiting on design', blocked_by: blocker })
+  })
+
+  it('update_objective forwards create_pr, queue_hold and blocked_by (each alone)', async () => {
+    const bot = mint('grok-edit-fields')
+    const id = seed(WS, 'queue', 'gate edits')
+    const blocker = seed(WS, 'queue', 'gate blocker')
+    const row = () => getDb().prepare('SELECT create_pr, queue_hold, blocked_by FROM objectives WHERE id = ?').get(id) as Loose
+    expect((await callTool('update_objective', { id, create_pr: true }, bot.token)).data.confirmation).toBe(`Updated #${id} (create_pr).`)
+    expect(row().create_pr).toBe(1)
+    await callTool('update_objective', { id, queue_hold: 'hold for review' }, bot.token)
+    expect(row().queue_hold).toBe('hold for review')
+    await callTool('update_objective', { id, blocked_by: blocker }, bot.token)
+    expect(row().blocked_by).toBe(blocker)
+    await callTool('update_objective', { id, create_pr: false, queue_hold: null, blocked_by: null }, bot.token)
+    expect(row()).toEqual({ create_pr: 0, queue_hold: null, blocked_by: null })
+  })
+
+  it('create_pr cannot change once a session has started the card (409 create_pr_locked); re-sending the same value is fine', async () => {
+    const bot = mint('grok-edit-locked')
+    const running = seed(WS, 'working', 'running card for create_pr')
+    const locked = await callTool('update_objective', { id: running, create_pr: true }, bot.token)
+    expect(locked.result.isError).toBe(true)
+    expect(locked.result.content[0].text).toMatch(/409/)
+    expect(locked.result.content[0].text).toMatch(/create_pr/)
+    expect((getDb().prepare('SELECT create_pr FROM objectives WHERE id = ?').get(running) as Loose).create_pr).toBe(0)
+    // The same value is not a change.
+    expect((await callTool('update_objective', { id: running, create_pr: false }, bot.token)).result.isError).toBeFalsy()
+    // A card back in queue after a worker spawn is still locked.
+    const reopened = seed(WS, 'queue', 'reopened card')
+    getDb().prepare("INSERT INTO session_starts (objective_id, session_id, kind, reason) VALUES (?, 's-1', 'spawn', 'test')").run(reopened)
+    expect((await callTool('update_objective', { id: reopened, create_pr: true }, bot.token)).result.isError).toBe(true)
+    // REST refuses a non-boolean outright.
+    const res = await fetch(`${baseUrl}/api/objectives/${reopened}`, {
+      method: 'PUT', headers: { Authorization: `Bearer ${bot.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ create_pr: 'yes' }),
+    })
+    expect(res.status).toBe(400)
+  })
+
+  it('tools/list exposes request_ai_review under board:start, and the card tools point at it', async () => {
+    const starter = mint('grok-review-starter', ['board:read', 'board:start'])
+    const r = await rpc('tools/list', {}, starter.token)
+    const tools = r.json.result.tools as { name: string; description: string }[]
+    expect(tools.map(t => t.name)).toContain('request_ai_review')
+    expect(MCP_TOOLS.find(t => t.name === 'request_ai_review')!.scope).toBe('board:start')
+    expect(await listToolNames(mint('grok-review-reader', ['board:read']).token)).not.toContain('request_ai_review')
+    for (const n of ['update_status', 'get_card', 'get_objective']) {
+      expect(MCP_TOOLS.find(t => t.name === n)!.description, n).toMatch(/stale verdict.*request_ai_review/)
+    }
+  })
+
+  it('whoami teaches the loops model from the connector alone', () => {
+    const d = MCP_TOOLS.find(t => t.name === 'whoami')!.description
+    for (const w of ['Loops model', 'ONE goal in ONE workspace', 'needs_you', 'stuck', 'working', 'review', 'closed', 'dropped', 'as_bot', 'loops_status', 'Decisions', 'High Agency']) {
+      expect(d, w).toContain(w)
+    }
+    expect(d).toMatch(/no workspace list acts as its person/)
+  })
+
   it('whoami reports the key label, scopes and workspaces', async () => {
     const pinned = mint('grok-whoami', ['board:read', 'board:write'], [WS])
     const { data } = await callTool('whoami', {}, pinned.token)
@@ -624,14 +692,29 @@ describe('tool table', () => {
     expect(AGENT_DISCOVERY.mcp.url).toBe('/api/mcp')
     expect(AGENT_DISCOVERY.mcp.transport).toBe('streamable-http')
     expect([...AGENT_DISCOVERY.mcp.tools].sort()).toEqual(MCP_TOOLS.map(t => t.name).sort())
-    expect([...AGENT_DISCOVERY.mcp.tools].sort()).toEqual([...KNOWLEDGE_TOOLS, ...BOARD_TOOLS, ...CHAT_AGENT_TOOLS, ...WORKFLOW_TOOLS, 'file_info', 'write_doc', 'file_answer', 'flag_knowledge', 'list_knowledge_flags', 'kb_related', 'kb_who_knows'].sort())
+    expect([...AGENT_DISCOVERY.mcp.tools].sort()).toEqual([...KNOWLEDGE_TOOLS, ...BOARD_TOOLS, ...CHAT_AGENT_TOOLS, ...WORKFLOW_TOOLS, 'file_info', 'write_doc', 'file_answer', 'flag_knowledge', 'list_knowledge_flags', 'kb_related', 'kb_who_knows',
+      // obj 902183: read-only event-log memory search
+      'memory_search', 'memory_read', 'memory_sql',
+      // obj 902218: loops (agent-mcp-loops.test.ts checks each against its REST route)
+      'list_loops', 'get_loop', 'start_loop', 'post_loop_update', 'link_loop_cards', 'unlink_loop_card',
+      'add_loop_helper', 'remove_loop_helper', 'handoff_loop', 'complete_loop',
+      // obj 902336: decisions (agent-mcp-decisions.test.ts checks each against its REST route)
+      'list_decisions', 'get_decision', 'answer_decision',
+      // obj 902335: the rest of the loop lifecycle + the on/off probe
+      'update_loop', 'loop_summary', 'get_loop_timeline', 'loops_status',
+      // obj 902338: the loops Feed (pinned decision loops, then recency, cursor paged)
+      'loop_feed',
+      // obj 902337: High Agency (agent-mcp-high-agency.test.ts checks each against its REST route)
+      'get_high_agency', 'list_high_agency', 'set_high_agency'].sort())
   })
 
   it('the write set is exactly these — no merge / deploy / spend / delete tool', () => {
     expect(MCP_TOOLS.filter(t => t.access === 'write').map(t => t.name).sort())
       .toEqual([
-        'call_with_secret', 'create_objective', 'create_workflow', 'draft_workflow_version', 'file_answer', 'flag_knowledge', 'fulfill_secret_request', 'run_workflow',
-        'send_message', 'start_objective', 'stop_objective', 'test_workflow', 'update_objective', 'update_status', 'write_doc',
+        'add_loop_helper', 'answer_decision', 'call_with_secret', 'complete_loop', 'create_objective', 'create_workflow', 'draft_workflow_version', 'file_answer', 'flag_knowledge',
+        'fulfill_secret_request', 'handoff_loop', 'link_loop_cards', 'post_loop_update', 'remove_loop_helper', 'request_ai_review', 'run_workflow',
+        // obj 902337: set_high_agency needs agents:admin (opt-in) + an admin person; there is no wake-now tool.
+        'send_message', 'set_high_agency', 'start_loop', 'start_objective', 'stop_objective', 'test_workflow', 'unlink_loop_card', 'update_loop', 'update_objective', 'update_status', 'write_doc',
       ])
     // obj 719065: the write-only request relay pair — neither can read a value
     // (fulfill mints a one-time upload link). obj 900749: the use-without-reveal

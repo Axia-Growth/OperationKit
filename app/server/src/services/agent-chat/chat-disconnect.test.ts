@@ -44,8 +44,8 @@ process.env.AGENT_FILES_DIR = TMP_AGENTS
 process.env.KNOWLEDGE_BASE_DIR = TMP_KB
 
 const { initDb, getDb } = await import('../../db/index.js')
-const { findAgent, listMessages, laneTurnState, runTurn, stopTurn, submitMessage, whenLaneIdle, isAgentChatRunning } = await import('./engine.js')
-const { createThread, MAIN_LANE } = await import('./threads.js')
+const { findAgent, listMessages, laneTurnState, runTurn, stopTurn, submitMessage, whenLaneIdle } = await import('./engine.js')
+const { MAIN_LANE } = await import('./threads.js')
 const { default: router } = await import('../../routes/agent-chat.js')
 
 const OWNER = 2
@@ -109,9 +109,9 @@ const userLines = (b: Body) =>
     .flatMap(m => (typeof m.content === 'string' ? [m.content] : Array.isArray(m.content) ? m.content.filter(x => x && typeof x === 'object' && 'text' in x).map(x => String((x as { text: unknown }).text)) : [JSON.stringify(m.content)]))
 
 const agent = () => ({ ...findAgent(SLUG)!, provider: 'anthropic' as const })
-const turn = (text: string, p: ReturnType<typeof gatedProvider>, lane = MAIN_LANE) =>
+const _turn = (text: string, p: ReturnType<typeof gatedProvider>, lane = MAIN_LANE) =>
   runTurn({ userId: OWNER, username: 'user2', agent: agent(), text, lane, env: ENV, deps: { fetch: p.fetch } })
-const submit = (text: string, lane = MAIN_LANE, clientMsgId?: string, p?: ReturnType<typeof gatedProvider>) =>
+const _submit = (text: string, lane = MAIN_LANE, clientMsgId?: string, p?: ReturnType<typeof gatedProvider>) =>
   submitMessage({ userId: OWNER, username: 'user2', agent: agent(), text, lane, env: ENV, clientMsgId, ...(p ? { deps: { fetch: p.fetch } } : {}) })
 const lane = (l = MAIN_LANE) => listMessages(OWNER, SLUG, { lane: l })
 

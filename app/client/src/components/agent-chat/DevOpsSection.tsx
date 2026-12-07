@@ -69,7 +69,7 @@ export function DevOpsSection({ agent, isAdmin }: { agent: ChatAgentInfo; isAdmi
         </span>
       </div>
       <p className="text-xs text-fg-2">
-        In a chat with an admin, this bot can merge its own pull requests once CI is green (it updates a branch that is behind
+        In a chat with an admin, this agent can merge its own pull requests once CI is green (it updates a branch that is behind
         first), deploy the latest main with the standard update (backup, verify, health check, automatic rollback), close cards
         you merged by hand, and change Cloudflare Access and DNS. Reserved pull requests, protected Access addresses and domain
         allows are always refused. Every call is logged. On by default.
@@ -82,11 +82,11 @@ export function DevOpsSection({ agent, isAdmin }: { agent: ChatAgentInfo; isAdmi
           disabled={!isAdmin || !info}
           busy={busy}
           aria-describedby={id('help')}
-          label={<span className="font-medium text-fg-0">Let this bot merge, deploy, close cards and change Cloudflare</span>}
+          label={<span className="font-medium text-fg-0">Let this agent merge, deploy, close cards and change Cloudflare</span>}
         />
       </div>
       <p id={id('help')} className="-mt-2 px-3 text-xs text-fg-2">
-        {!isAdmin ? 'Only an admin can change this.' : on ? 'Off removes all of these tools from the bot.' : 'The bot has none of these tools.'}
+        {!isAdmin ? 'Only an admin can change this.' : on ? 'Off removes all of these tools from the agent.' : 'The agent has none of these tools.'}
         {last ? ` Last: ${last.action}${last.target ? ` ${last.target}` : ''}, ${last.outcome}${last.code ? ` (${last.code})` : ''}.` : ''}
       </p>
     </section>

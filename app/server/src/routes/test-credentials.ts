@@ -26,7 +26,6 @@
  * cookie-bound admin role.
  */
 import { Router } from 'express'
-import type { Request } from 'express'
 import { getDb } from '../db/index.js'
 import { requireAuth, type AuthRequest } from '../middleware/auth.js'
 import { requireInternalSecret } from '../middleware/internal-secret.js'

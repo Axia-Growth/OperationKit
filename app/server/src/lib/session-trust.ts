@@ -25,19 +25,10 @@ import crypto from 'crypto'
 import type Database from 'better-sqlite3'
 import { getJwtSecret } from '../middleware/auth.js'
 import { getDb } from '../db/index.js'
+import { readFlag } from './settings.js'
 
 export const VERIFIED_SENDER_FLAG = 'verified_sender_stamps'
 export const SESSION_SECRET_ACCESS_FLAG = 'session_secret_access'
-
-/** Never throws: an uninitialised DB or missing table reads as OFF. */
-export function readSettingFlag(key: string, db?: Database.Database): boolean {
-  try {
-    const row = (db ?? getDb()).prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value === '1'
-  } catch {
-    return false
-  }
-}
 
 /**
  * obj 900452 — `verified_sender_stamps` defaults ON.
@@ -58,14 +49,7 @@ export function verifiedSenderStampsEnabled(db?: Database.Database, env: NodeJS.
   const override = (env.CC_VERIFIED_SENDER_STAMPS || '').trim()
   if (override === '0') return false
   if (override === '1') return true
-  try {
-    const row = (db ?? getDb()).prepare('SELECT value FROM settings WHERE key = ?').get(VERIFIED_SENDER_FLAG) as
-      | { value: string }
-      | undefined
-    return row?.value !== '0'
-  } catch {
-    return true
-  }
+  return readFlag(db ?? getDb, VERIFIED_SENDER_FLAG, true)
 }
 
 /** Env keys a session must never hold while a trust flag is on. */
@@ -177,14 +161,7 @@ export function sessionKbAccessEnabled(db?: Database.Database, env: NodeJS.Proce
   const override = (env.CC_SESSION_KB_ACCESS || '').trim()
   if (override === '0') return false
   if (override === '1') return true
-  try {
-    const row = (db ?? getDb()).prepare('SELECT value FROM settings WHERE key = ?').get(SESSION_KB_ACCESS_FLAG) as
-      | { value: string }
-      | undefined
-    return row?.value !== '0'
-  } catch {
-    // An uninitialised DB reads as the documented default (ON). The token is
-    // still required on every request, so this cannot open the door by itself.
-    return true
-  }
+  // An uninitialised DB reads as the documented default (ON). The token is
+  // still required on every request, so this cannot open the door by itself.
+  return readFlag(db ?? getDb, SESSION_KB_ACCESS_FLAG, true)
 }

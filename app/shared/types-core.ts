@@ -669,7 +669,9 @@ export interface ObjectiveReview {
 // (types-runtime) can share it without a circular import.
 
 export interface SessionMessage {
-  type: 'assistant' | 'user' | 'system' | 'tool' | 'result' | 'error' | 'followup'
+  /** `note` (obj 902431): an informational server note for the worker (e.g. the
+   *  CI-cost push count). Rendered as a neutral card, never as an error. */
+  type: 'assistant' | 'user' | 'system' | 'tool' | 'result' | 'error' | 'followup' | 'note'
   text?: string
   toolName?: string
   toolInput?: string

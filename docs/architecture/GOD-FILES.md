@@ -1,6 +1,6 @@
 # God-file split queue
 
-**Status: finished.** This page is the record of how the oversized files were split. The `~LOC before split` columns are the sizes when each file joined the queue, not today's. `session-manager.ts` was about 3,800 lines then and is a facade of about 300 lines now; current sizes are in the [importer scan table](#phase-1--phase-2-complete) at the bottom.
+**Status: the Phase 1 + Phase 2 queue below is finished; 24 non-test source files under `app/` still exceed 1,000 lines (re-measured 2026-12-07).** This page records how the initial queued files were split and tracks the current oversized-file backlog. The `~LOC before split` columns are the sizes when each file joined the queue, not today's. `session-manager.ts` was about 3,800 lines then and is a facade of 320 lines now; current sizes are in the [importer scan table](#phase-1--phase-2-complete) and [current >1,000 LOC backlog](#current-oversized-files-1000-loc-non-test) at the bottom.
 
 Split by **moving exports + re-exporting from the original path**. One responsibility per PR. No behavior change.
 
@@ -104,28 +104,59 @@ Structure-first extracts of files that were never on the Phase 1 queue. Same rul
 
 The extract queue is done. Original paths stay as **re-export facades** (the public API). Do not delete them in a mega-PR — callers, tests, and the CI-green structural scan still import the original path.
 
-Importer scan (importer counts from 2026-08-23, basename import of the facade file; line counts re-measured 2026-11-17 with `wc -l`):
+Importer scan (importer counts from 2026-08-23, basename import of the facade file; line counts re-measured 2026-12-07 with `wc -l`):
 
 | Facade | ~LOC now | Importers (excl. self) | Keep? |
 |---|---:|---:|---|
-| `session-manager.ts` | 310 | 30 | yes — kernel public API |
-| `state-poller.ts` | 258 | 12 | yes — `startPoller` / `stopPoller` + test imports |
-| `objectives.ts` | 32 | 1 (`index.ts`) | yes — router mount |
-| `internal.ts` | 52 | 1 (`index.ts` mount) | yes — router compose; `isLocalhost` re-export dropped |
-| `db/index.ts` | 1309 | 110 | yes — `initDb` / `getDb` |
+| `session-manager.ts` | 320 | 30 | yes — kernel public API |
+| `state-poller.ts` | 195 | 12 | yes — `startPoller` / `stopPoller` + test imports |
+| `objectives.ts` | 34 | 1 (`index.ts`) | yes — router mount |
+| `internal.ts` | 59 | 1 (`index.ts` mount) | yes — router compose; `isLocalhost` re-export dropped |
+| `db/index.ts` | 1318 | 110 | yes — `initDb` / `getDb` |
 | `pr-health-watchdog.ts` | 239 | 2 | yes |
 | `external-remediation.ts` | — | 0 | **dropped** — callers import classify/resolve/act directly |
 | `daily-retro.ts` | 413 | 2 | yes |
-| `shared/types.ts` | 39 | 13 | yes — package entry |
-| `prompt-builder.ts` | 737 | 11 | yes |
+| `shared/types.ts` | 48 | 13 | yes — package entry |
+| `prompt-builder.ts` | 808 | 11 | yes |
 | `dev-items.ts` | 89 | 4 | yes |
 | `session-intel.ts` | — | 0 | **dropped** — callers import parse/summary/pipeline directly |
-| `ci-green-gate.ts` | 122 | 8 | yes — pathway scan of poller/routes |
-| `deterministic-floor.ts` | 59 | 16 | yes |
-| `admin.ts` | 31 | 1 (`index.ts`) | yes — router compose |
+| `ci-green-gate.ts` | 125 | 8 | yes — pathway scan of poller/routes |
+| `deterministic-floor.ts` | 62 | 16 | yes |
+| `admin.ts` | 37 | 1 (`index.ts`) | yes — router compose |
 
 No facade has zero importers. A later PR can retarget individual callers to the extracted module, then drop that one re-export — one facade at a time, with `gate` still green.
 
 SQL, spawn CLI flags, HTTP paths, and the status machine stay frozen (`CONTRACTS.md`). Those are product PRs, not cleanup PRs.
 
 CLI scripts under `app/server/src/scripts/` and `db/seed.ts` are entrypoints (no in-repo importer) — not dead code.
+
+## Current oversized files (>1,000 LOC, non-test)
+
+Measured 2026-12-07 across non-test `.ts`/`.tsx` files under `app/` (24 files > 1,000 LOC):
+
+| LOC | File |
+|---:|---|
+| 2209 | `app/server/src/routes/agent-mcp.ts` |
+| 2183 | `app/server/src/services/flow-engine.ts` |
+| 2067 | `app/server/src/services/agent-chat/tools.ts` |
+| 2061 | `app/client/src/components/agent-chat/AgentChatPage.tsx` |
+| 1952 | `app/server/src/services/poller-loop.ts` |
+| 1899 | `app/server/src/api/agent-openapi.ts` |
+| 1664 | `app/server/src/services/agent-chat/engine.ts` |
+| 1568 | `app/server/src/services/account-router.ts` |
+| 1552 | `app/server/src/routes/flows.ts` |
+| 1452 | `app/server/src/routes/agent-chat.ts` |
+| 1319 | `app/server/src/db/index.ts` |
+| 1313 | `app/server/src/services/external-remediation-act.ts` |
+| 1268 | `app/server/src/services/poller-ai-review.ts` |
+| 1162 | `app/server/src/services/agent-webhooks.ts` |
+| 1121 | `app/client/src/components/config/WorkspacesTab.tsx` |
+| 1119 | `app/server/src/services/flow-repair.ts` |
+| 1064 | `app/server/src/services/routine-scheduler.ts` |
+| 1060 | `app/server/src/services/agent-chat/full-access-tools.ts` |
+| 1056 | `app/server/src/services/kb-wiki/curator.ts` |
+| 1050 | `app/server/src/routes/internal-hermes.ts` |
+| 1047 | `app/client/src/components/agent-chat/BotSidebar.tsx` |
+| 1030 | `app/server/src/services/dev-ops/repo-merge.ts` |
+| 1020 | `app/client/src/components/JobsBoard.tsx` |
+| 1015 | `app/server/src/services/kb-wiki/imports.ts` |

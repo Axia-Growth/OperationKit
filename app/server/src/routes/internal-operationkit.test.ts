@@ -24,6 +24,7 @@ import path from 'path'
 import http from 'http'
 import express from 'express'
 import { execFileSync } from 'child_process'
+import { mkdtempExec } from '../__fixtures__/exec-tmpdir.js'
 import { parseSlug, annotateInventory } from './internal-operationkit.js'
 
 const REAL_WORKSPACE = process.env.AI_WORKSPACE || '/home/operator/ai-workspace'
@@ -42,8 +43,8 @@ function okitRunnable(): boolean {
 }
 const OKIT_OK = okitRunnable()
 
-const SANDBOX = path.join(os.tmpdir(), `okit-test-${process.pid}-${Date.now()}`)
-const STUB_DIR = path.join(os.tmpdir(), `okit-stub-${process.pid}-${Date.now()}`)
+const SANDBOX = OKIT_OK ? mkdtempExec('okit-test-') : path.join(os.tmpdir(), `okit-test-${process.pid}-${Date.now()}`)
+const STUB_DIR = mkdtempExec('okit-stub-')
 const STUB_BIN = path.join(STUB_DIR, 'okit-stub')
 const STUB_LOG = path.join(STUB_DIR, 'call.json')
 const STUB_OUT = path.join(STUB_DIR, 'reply.json')

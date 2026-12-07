@@ -11,17 +11,16 @@
 }
 
 .cc-ws-col {
-  min-width: min(280px, 100%);
+  min-width: min(256px, 100%);
   /* obj 901131: a lane is exactly its own width — content never sizes it. */
   max-width: 100%;
   display: flex;
   flex-direction: column;
-  /* A quiet lane, one step off the ground — not a lighter slab (dark mode
-     used to paint lanes lavender-grey, which made the board look muddy). */
-  background: var(--surface-lane);
-  border: 1px solid var(--line-soft);
-  /* Radii from the scale (polish F4): lanes are panels (xl = 12px),
-     cards are cards (lg = 8px). */
+  /* Calm (obj 902312, Figma 36:2923): a lane is a quiet strip on the canvas,
+     the sidebar grey with a plain 1px line, never a tinted slab. */
+  background: var(--bg-sidebar);
+  border: 1px solid var(--line-default);
+  /* Radii from the scale: lanes are panels (xl = 12px), cards are cards (lg = 8px). */
   border-radius: 12px;
 }
 
@@ -37,93 +36,20 @@
   max-width: 100%;
   overflow: hidden;
   overflow-wrap: anywhere;
-  background: var(--surface-1);
-  border: 1px solid var(--line);
+  /* Calm board card (Figma 32:167): raised surface, line-default border,
+     line-strong on hover, no drop shadow. */
+  background: var(--bg-raised);
+  border: 1px solid var(--line-default);
   border-radius: 8px;
-  transition: border-color 110ms ease-out, box-shadow 110ms ease-out;
+  transition: border-color 110ms ease-out;
 }
 
 .cc-ws-card:hover {
   border-color: var(--line-strong);
-  box-shadow: 0 1px 2px rgb(16 24 40 / 0.04), 0 8px 24px rgb(16 24 40 / 0.06);
-}
-
-:root[data-theme='dark'] .cc-ws-card:hover {
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .cc-ws-card { transition: none; }
-}
-
-/* Nested sub-objectives — a paper indent, not a dark well. */
-.cc-ws-workers {
-  margin: 10px 0 0 28px;
-  padding-left: 10px;
-  border-left: 2px solid var(--line);
-}
-.cc-ws-workers-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: 100%;
-  padding: 0 0 4px;
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  color: var(--fg-2);
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-  text-align: left;
-}
-.cc-ws-workers-head:hover { color: var(--fg-0); }
-.cc-ws-workers-count {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--fg-3);
-}
-.cc-ws-workers-flag {
-  font-size: 12px;
-  font-weight: 500;
-}
-.cc-ws-workers-flag.ready { color: var(--st-review); }
-.cc-ws-workers-flag.blocked { color: var(--ok-alarm); }
-.cc-ws-workers-list { list-style: none; margin: 0; padding: 0; }
-.cc-ws-workers-list > li {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.cc-ws-workers-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1 1 auto;
-  min-width: 0;
-  width: auto;
-  padding: 5px 6px 5px 2px;
-  margin: 0 -6px 0 -2px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--fg-0);
-  cursor: pointer;
-  text-align: left;
-}
-.cc-ws-workers-row:hover { background: var(--surface-3); }
-.cc-ws-workers-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-}
-.cc-ws-workers-state {
-  flex: 0 0 auto;
-  font-size: 12px;
-  color: var(--fg-3);
 }
 
 .cc-design-split {

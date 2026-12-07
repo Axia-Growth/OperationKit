@@ -36,6 +36,13 @@ vi.mock('node:child_process', () => ({
   },
 }))
 
+// obj 901974: the Secrets-store NAMES a reviewer wrapper unsets (no DB here).
+let storeNames: string[] = []
+vi.mock('./secrets-store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./secrets-store.js')>()),
+  secretStoreKeyNames: () => storeNames,
+}))
+
 let tmp: string
 let originalIsolation: string | undefined
 let originalScriptDir: string | undefined
@@ -64,6 +71,7 @@ async function loadSpawn() {
 beforeEach(() => {
   execSyncCalls.length = 0
   execFileSyncCalls.length = 0
+  storeNames = []
   dockerRunResult = () => 'abc123def456\n'
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jail-wiring-'))
   fs.mkdirSync(path.join(tmp, 'home'), { recursive: true })
@@ -125,6 +133,9 @@ describe('obj 901743 (issue #136): tmux wrapper holds no connector credential an
     expect(body).toContain('CC_MCP_TOKEN_*) unset')
     for (const leak of ['ghp_leakedFromCaller0000', 'GOCSPX-leak', 'mcp-leak']) expect(body).not.toContain(leak)
     expect(body).toContain("export SOME_SECRET='value'")
+    // obj 902561: the app container now carries the Access service token; a
+    // tmux server env that inherited it must not hand it to the session.
+    expect(body).toContain('unset CARD_BROWSER_CF_ACCESS_CLIENT_ID CARD_BROWSER_CF_ACCESS_CLIENT_SECRET')
   })
 
   it('a brokered card gets the git credential helper + gh shim, wired by env (no token)', async () => {
@@ -154,6 +165,73 @@ describe('obj 901743 (issue #136): tmux wrapper holds no connector credential an
     const homeBin = path.join(tmp, 'jail-homes', 'cc-709080-1756400000000', '.cc', 'cc-broker-bin')
     expect(fs.existsSync(path.join(homeBin, 'gh'))).toBe(true)
     expect(fs.existsSync(path.join(homeBin, 'git-credential-cc'))).toBe(true)
+  })
+})
+
+describe('obj 901974: a reviewer wrapper holds no service secret or store connection string', () => {
+  // FAKE values, made up for this test.
+  const LEAKS = {
+    DATABASE_URL: 'postgres://fake-db-901974.example.invalid/app',
+    EB_KEY_ACME: 'fake-eb-key-901974',
+    GHL_API: 'fake-ghl-901974',
+    STRIPE_SECRET_KEY: 'fake-stripe-901974',
+  }
+  const reviewerOpts = () => {
+    const opts = spawnOpts(tmp)
+    return {
+      ...opts,
+      reviewerEnv: true,
+      env: {
+        CC_ACTING_USER_ID: '1',
+        CC_SESSION_TOKEN: 'ccs_card',
+        TESTCRED_E2E_PASS: 'fake-nonprod-test-login',
+        ...LEAKS,
+      },
+    }
+  }
+
+  it('tmux mode: exports none of them, unsets every store name and sweeps inherited secrets before its exports', async () => {
+    storeNames = ['DATABASE_URL', 'EB_KEY_ACME', 'GHL_API', 'BOOKING_DOMAIN']
+    const spawnInTmux = await loadSpawn()
+    spawnInTmux(reviewerOpts())
+    const body = fs.readFileSync(path.join(tmp, 'cc-scripts', 'cc-709080-1756400000000.sh'), 'utf8')
+    for (const [k, v] of Object.entries(LEAKS)) {
+      expect(body).not.toContain(v)
+      expect(body).not.toMatch(new RegExp(`^export ${k}=`, 'm'))
+    }
+    expect(body).toContain('unset BOOKING_DOMAIN DATABASE_URL EB_KEY_ACME GHL_API')
+    expect(body).toMatch(/for __cc_v in \$\(compgen -e\).*\*DATABASE\*.*\*TOKEN\*/)
+    // What the reviewer runs on is exported AFTER the sweep, so it survives it.
+    const sweep = body.indexOf('__cc_u=')
+    const exportToken = body.indexOf("export CC_SESSION_TOKEN='ccs_card'")
+    expect(sweep).toBeGreaterThan(0)
+    expect(exportToken).toBeGreaterThan(sweep)
+    expect(body).toContain("export TESTCRED_E2E_PASS='fake-nonprod-test-login'")
+  })
+
+  it('a worker wrapper is unchanged: no reviewer sweep', async () => {
+    storeNames = ['DATABASE_URL']
+    const spawnInTmux = await loadSpawn()
+    spawnInTmux(spawnOpts(tmp))
+    const body = fs.readFileSync(path.join(tmp, 'cc-scripts', 'cc-709080-1756400000000.sh'), 'utf8')
+    expect(body).not.toContain('obj 901974')
+    expect(body).not.toContain('unset DATABASE_URL')
+    expect(body).toContain("export SOME_SECRET='value'")
+  })
+
+  it('jail mode: the jail wrapper (and so its env) holds none of them', async () => {
+    process.env.SESSION_ISOLATION = 'docker'
+    storeNames = ['DATABASE_URL', 'EB_KEY_ACME', 'GHL_API']
+    const spawnInTmux = await loadSpawn()
+    spawnInTmux(reviewerOpts())
+    const script = fs.readFileSync(
+      path.join(tmp, 'jail-homes', 'cc-709080-1756400000000', '.cc', 'cc-709080-1756400000000.sh'),
+      'utf8',
+    )
+    for (const v of Object.values(LEAKS)) expect(script).not.toContain(v)
+    expect(script).toContain("export CC_SESSION_TOKEN='ccs_card'")
+    const runCall = execFileSyncCalls.find((c) => c.argv[0] === 'run')!
+    for (const v of Object.values(LEAKS)) expect(runCall.argv.join(' ')).not.toContain(v)
   })
 })
 

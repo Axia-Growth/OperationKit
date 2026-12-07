@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter, Routes, Route } from 'react-router-dom'
+import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom'
 import { AGENTS_FIXTURE, AGENTS_FIXTURE_ALL, fixtureLoadFile } from './AgentsPage.fixture'
 import { AgentsPage } from './AgentsPage'
 import { chooseOption } from '../test/render'
@@ -45,9 +45,19 @@ vi.mock('../lib/board-layer', async importOriginal => {
 // deliberately outside an act() environment so it does not warn.
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = false
 
-/** Lets React's scheduler and any resolved data promises settle. */
+/** Lets React's scheduler and any resolved data promises settle. Only safe
+    right after a mount, where nothing else is racing it. */
 async function settle() {
   for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0))
+}
+
+/** Wait (bounded) for something a click causes, instead of a fixed tick
+    count. `openNode`/`setScope` go through react-router's `setParams`, which
+    commits as a navigation: React time-slices it by the wall clock, so on a
+    loaded runner it can take far more macrotasks than any fixed `settle()`
+    count — see decisions/2026-11-17-client-tests-wait-on-condition-not-tick-count.md. */
+async function until(ok: () => boolean, max = 400) {
+  for (let i = 0; i < max && !ok(); i++) await new Promise(r => setTimeout(r, 0))
 }
 
 let container: HTMLElement
@@ -113,7 +123,7 @@ describe('AgentsPage — project scoping', () => {
     expect(select.textContent).toContain('All of example')
 
     await chooseOption(select, 'Acquisition Sites')
-    await settle()
+    await until(() => boardLayerCalls.length === 2)
 
     // Refetched for the new scope…
     expect(boardLayerCalls).toEqual([
@@ -158,7 +168,7 @@ describe('AgentsPage — missing files and orphan edges are visibly flagged', ()
   it('opening a missing node explains the defect instead of showing blank markdown', async () => {
     await mount('/agents?project=16')
     buttonWithText('acq-deploy').click()
-    await settle()
+    await until(() => (container.textContent ?? '').includes('File missing on disk'))
     expect(container.textContent).toContain('File missing on disk')
   })
 })
@@ -167,7 +177,7 @@ describe('AgentsPage — markdown opens in place', () => {
   it('renders an agent persona file and its resolved path on click', async () => {
     await mount('/agents?project=16')
     buttonWithText('Acquisition Sites instructions').click()
-    await settle()
+    await until(() => (container.textContent ?? '').includes('You own the acquisition microsite estate.'))
 
     const path = container.querySelector('[data-testid="viewer-path"]')
     expect(path?.textContent).toBe('/home/operator/ai-workspace/agents/acq-sites.md')
@@ -177,7 +187,7 @@ describe('AgentsPage — markdown opens in place', () => {
   it('exposes the workspace overlay as its own reachable file', async () => {
     await mount('/agents?project=16')
     buttonWithText('Acquisition Sites workspace overlay').click()
-    await settle()
+    await until(() => (container.textContent ?? '').includes('Brand rules, repo setup, deploy target.'))
 
     const path = container.querySelector('[data-testid="viewer-path"]')
     expect(path?.textContent).toBe('/home/operator/ai-workspace/workspaces/example/agent-profiles/acq-sites.md')
@@ -188,11 +198,11 @@ describe('AgentsPage — markdown opens in place', () => {
     await mount('/agents?project=16')
 
     buttonWithText('acq-site-builder').click()
-    await settle()
+    await until(() => (container.textContent ?? '').includes('Scaffold, build, ship.'))
     expect(container.textContent).toContain('Scaffold, build, ship.')
 
     buttonWithText('acq-lighthouse').click()
-    await settle()
+    await until(() => (container.textContent ?? '').includes('Runs a Lighthouse audit.'))
     expect(container.querySelector('[data-testid="viewer-path"]')?.textContent)
       .toBe('/home/operator/ai-workspace/tools/acq-lighthouse.md')
     expect(container.textContent).toContain('Runs a Lighthouse audit.')
@@ -227,5 +237,91 @@ describe('AgentsPage — fixture harness prop', () => {
     await mount('/agents?project=16', { fixture: AGENTS_FIXTURE })
     expect(boardLayerCalls).toEqual([])
     expect(container.textContent).toContain('Acquisition Sites')
+  })
+})
+
+/* obj 902414 — below 1280px the By project tab drills in like Bots, Needs you
+   and the Feed: the list (or graph) alone, a picked node's file full-width with
+   Back, the open node in the URL (?node=<kind>:<slug>) so the browser's Back
+   returns to the list, and a link to a bot that is gone shows the list with a
+   note. jsdom does no layout: the widths are asserted through the classes. */
+describe('AgentsPage — drill-in below 1280px (obj 902414)', () => {
+  let where: { search: string; state: unknown }
+  let go: (d: number) => void
+  function Probe() {
+    const loc = useLocation()
+    where = { search: loc.search, state: loc.state }
+    const navigate = useNavigate()
+    go = d => { void navigate(d) }
+    return null
+  }
+  async function mountAt(url: string) {
+    flushSync(() => {
+      root.render(
+        <MemoryRouter initialEntries={[url]}>
+          <Probe />
+          <Routes>
+            <Route path="/agents" element={<AgentsPage workspace="example" loadFile={fixtureLoadFile} />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+    })
+    await settle()
+  }
+  const listPane = () => container.querySelector('[data-testid="layer-list-pane"]') as HTMLElement
+  const filePane = () => container.querySelector('[data-testid="layer-file-pane"]') as HTMLElement
+  const back = () => container.querySelector('[data-testid="layer-back"]') as HTMLButtonElement
+  const classes = (el: HTMLElement) => el.className.split(/\s+/)
+
+  it('shows the list alone below 1280px and the split from 1280px', async () => {
+    await mountAt('/agents?project=16')
+    expect(classes(listPane())).toContain('block')
+    expect(classes(filePane())).toEqual(expect.arrayContaining(['hidden', 'xl:block']))
+    expect(container.querySelector('[data-testid="layer-split"]')!.className).toContain('xl:grid-cols-')
+    expect(container.querySelector('[data-testid="layer-split"]')!.className).not.toContain('lg:grid-cols-')
+  })
+
+  it('a node opens its file full-width with Back, ?node= in the URL, and Back returns to the list', async () => {
+    await mountAt('/agents?project=16')
+    buttonWithText('acq-site-builder').click()
+    await until(() => (container.textContent ?? '').includes('Scaffold, build, ship.'))
+    expect(new URLSearchParams(where.search).get('node')).toBe('skill:acq-site-builder')
+    expect(new URLSearchParams(where.search).get('project')).toBe('16')
+    expect(where.state).toEqual({ fromList: true })
+    expect(classes(listPane())).toEqual(expect.arrayContaining(['hidden', 'xl:block']))
+    expect(classes(filePane())).not.toContain('hidden')
+    expect(container.textContent).toContain('Scaffold, build, ship.')
+    expect(back().className).toContain('xl:hidden')
+    back().click()
+    await until(() => !classes(listPane()).includes('hidden'))
+    expect(new URLSearchParams(where.search).get('node')).toBeNull()
+    expect(classes(listPane())).not.toContain('hidden')
+  })
+
+  it('the browser Back goes from a file to the list', async () => {
+    await mountAt('/agents?project=16')
+    buttonWithText('Acquisition Sites instructions').click()
+    await until(() => (container.textContent ?? '').includes('You own the acquisition microsite estate.'))
+    expect(container.querySelector('[data-testid="viewer-path"]')?.textContent).toBe('/home/operator/ai-workspace/agents/acq-sites.md')
+    go(-1)
+    await until(() => classes(filePane()).includes('hidden'))
+    expect(where.search).toBe('?project=16')
+    expect(classes(filePane())).toContain('hidden')
+  })
+
+  it('a deep link opens that file; Back from a link replaces it with the list', async () => {
+    await mountAt('/agents?project=16&node=tool:acq-lighthouse')
+    expect(container.querySelector('[data-testid="viewer-path"]')?.textContent).toBe('/home/operator/ai-workspace/tools/acq-lighthouse.md')
+    expect(classes(listPane())).toContain('hidden')
+    back().click()
+    await until(() => where.search === '?project=16')
+    expect(where.search).toBe('?project=16')
+  })
+
+  it('a link to a bot that is gone shows the list with a short note', async () => {
+    await mountAt('/agents?project=16&node=agent:nobody')
+    expect(where.search).toBe('?project=16')
+    expect(container.querySelector('[data-testid="layer-notice"]')?.textContent).toContain('That bot or file is not in this workspace any more.')
+    expect(classes(listPane())).not.toContain('hidden')
   })
 })

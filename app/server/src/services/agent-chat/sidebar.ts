@@ -33,42 +33,8 @@ export const MAX_SECTION_NAME = 40
 export const MAX_PINS = 12
 const PREVIEW_CHARS = 140
 
-export interface SidebarSection {
-  id: number
-  name: string
-  position: number
-  collapsed: boolean
-}
-
-export interface SidebarLastMessage {
-  id: number
-  role: 'user' | 'assistant'
-  preview: string
-  created_at: string
-  /** Set when the newest message is in a side thread rather than the main conversation. */
-  thread_id: number | null
-  thread_title: string | null
-}
-
-export interface SidebarBot {
-  pinned: boolean
-  pin_position: number
-  section_id: number | null
-  hidden: boolean
-  /** The person pressed "Mark as unread". */
-  marked_unread: boolean
-  /** Unanswered, unopened assistant replies across the main conversation and open side threads. */
-  unread_count: number
-  unread: boolean
-  last_message: SidebarLastMessage | null
-}
-
-export interface SidebarState {
-  sections: SidebarSection[]
-  bots: Record<string, SidebarBot>
-  max_pins: number
-  max_sections: number
-}
+import type { SidebarBot, SidebarLastMessage, SidebarSection, SidebarState } from '@operationkit/shared'
+export type { SidebarBot, SidebarLastMessage, SidebarSection, SidebarState } from '@operationkit/shared'
 
 interface PrefRow {
   agent_slug: string

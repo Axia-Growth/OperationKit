@@ -15,11 +15,21 @@
 import { getDb } from '../../db/index.js'
 import { lanePredicate, laneThreadId, MAIN_LANE, type ChatLane } from './threads.js'
 
-export const MAX_IMAGES_PER_MESSAGE = 4
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
-/** Types every vision model we talk to accepts, and a browser renders inline. */
-export const ALLOWED_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
-export type AllowedImageType = (typeof ALLOWED_IMAGE_TYPES)[number]
+import {
+  ALLOWED_IMAGE_TYPES,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES_PER_MESSAGE,
+  type AllowedImageType,
+  type StoredImage,
+} from '../../../../shared/types-agent-chat.js'
+
+export {
+  ALLOWED_IMAGE_TYPES,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES_PER_MESSAGE,
+  type AllowedImageType,
+  type StoredImage,
+} from '../../../../shared/types-agent-chat.js'
 
 /** What the browser sends: base64 (bare or as a data: URL). */
 export interface IncomingImage {
@@ -29,16 +39,6 @@ export interface IncomingImage {
   data: string
   bytes: Buffer
   /** obj 901028: accessibility text set by whoever attached the image (a bot tool call). */
-  alt_text?: string | null
-}
-
-/** What the browser gets back, and what the UI renders. */
-export interface StoredImage {
-  id: number
-  name: string
-  media_type: string
-  size: number
-  url: string
   alt_text?: string | null
 }
 

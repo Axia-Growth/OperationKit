@@ -1,6 +1,6 @@
 # The bot roster (one place)
 
-**Bot setup** (`/agents`, avatar menu) is the one place to see and manage bots and agents.
+**Bot setup** (`/agents`, sidebar under Admin) is the one place to see and manage bots and agents.
 Its tabs, in order: **Bots** (the roster), **Templates**, **By project**, **Assignments**
 and, last, **Skills (advanced)** — the skill graph. Skill files are an optional escape
 hatch, not a way to add capability (obj 901765; see

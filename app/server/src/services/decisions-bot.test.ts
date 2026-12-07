@@ -15,7 +15,10 @@ describe('raise_decision tool schema', () => {
     const spec = toolSpecsFor(agent(['create_objective'])).find(s => s.function.name === 'raise_decision')
     expect(spec).toBeTruthy()
     const params = spec!.function.parameters as { required: string[]; properties: Record<string, any> }
-    expect(params.required).toEqual(['card_id', 'context', 'question', 'options', 'recommended', 'recommended_why'])
+    // obj 902219: card_id OR loop_id (a decision about a loop as a whole); the tool refuses neither.
+    expect(params.required).toEqual(['context', 'question', 'options', 'recommended', 'recommended_why'])
+    expect(params.properties.card_id).toMatchObject({ type: 'integer' })
+    expect(params.properties.loop_id).toMatchObject({ type: 'integer' })
     expect(params.properties.options).toMatchObject({ type: 'array', minItems: 2, maxItems: 4 })
     expect(params.properties.options.items.required).toEqual(['label', 'pros', 'cons', 'next'])
   })

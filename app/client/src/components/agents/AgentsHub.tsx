@@ -20,8 +20,8 @@
  * Agents / Skills choice is a filter (SegmentedControl), and the create guide
  * can be collapsed.
  *
- * obj 901765 demoted skills to a harness internal: the page is "Bot setup", the
- * roster tab is "Bots", and the skill graph is the LAST tab, labelled advanced.
+ * obj 901765 demoted skills to a harness internal: the page is "Agent setup" (obj 902547), the
+ * roster tab is "Agents", and the skill graph is the LAST tab, labelled advanced.
  * A new install gets work done with no SKILL.md at all — sessions take their
  * procedure from the card, the repo's own docs and Context. Skill files stay as
  * an escape hatch, so `?tab=graph` still opens the same graph.
@@ -38,7 +38,7 @@ import { CreateAgentGuide } from './CreateAgentGuide'
 
 /** Order is the order of importance: skill files are the advanced, last tab (obj 901765). */
 export const TABS: TabItem[] = [
-  { key: 'registry', label: 'Bots' },
+  { key: 'registry', label: 'Agents' },
   { key: 'templates', label: 'Templates' },
   { key: 'board', label: 'By project' },
   { key: 'assignments', label: 'Assignments' },
@@ -46,11 +46,11 @@ export const TABS: TabItem[] = [
 ]
 
 const COPY: Record<AgentsTab, string> = {
-  registry: 'Every bot on this install — including built-in and starter-pack bots — and who can use them.',
-  assignments: 'Narrow a bot to one workspace, project or user instead of it applying everywhere.',
-  graph: 'Advanced. Skill files are optional: bots work out how to do a task from the card, your project’s docs and Context. Add a skill file only for a rare procedure that must be followed exactly.',
-  board: 'Which bot and tool files a project’s cards actually run on.',
-  templates: 'Add a starter bot, or import and export bot files.',
+  registry: 'Every agent on this install — including built-in and starter-pack agents — and who can use them.',
+  assignments: 'Narrow an agent to one workspace, project or user instead of it applying everywhere.',
+  graph: 'Advanced. Skill files are optional: agents work out how to do a task from the card, your project’s docs and Context. Add a skill file only for a rare procedure that must be followed exactly.',
+  board: 'Which agent and tool files a project’s cards actually run on.',
+  templates: 'Add a starter agent, or import and export agent files.',
 }
 
 /** Resolve the active tab. Old `/agents?project=…` links meant the board-layer view. */
@@ -71,10 +71,10 @@ export function AgentsHub({ workspace }: { workspace: Workspace }) {
 
   return (
     <PageContainer width="wide">
-      <PageHeader title="Bot setup" description={COPY[tab]} />
+      <PageHeader title="Agent setup" description={COPY[tab]} />
       {/* One clear way in to creating something, on every tab (obj 900672). */}
       <CreateAgentGuide />
-      <Tabs items={TABS} value={tab} onChange={select} label="Bot setup sections" panelClassName="mt-5">
+      <Tabs items={TABS} value={tab} onChange={select} label="Agent setup sections" panelClassName="mt-5">
         {tab === 'registry' && <SettingsAgents showSetupPrompt={false} view="roster" />}
         {tab === 'assignments' && <SettingsAgents showSetupPrompt={false} view="assignments" />}
         {tab === 'graph' && (

@@ -28,6 +28,7 @@ import { beginRoutineRun, finishScriptRun, settleRoutineRun } from './routine-ru
 import { flowsEnabled } from './flow-engine.js'
 import { findOpenDuplicate, recordDedupe, isDuplicateGuardEnabled } from '../lib/objective-dedupe.js'
 import { internalApiHeaders } from '../lib/internal-api-headers.js'
+import { linkInheritedLoop } from './loops/cards.js'
 
 const TICK_MS = 60 * 1000
 const PORT = parseInt(process.env.PORT || '3002', 10)
@@ -126,15 +127,44 @@ function matchField(field: string, value: number, min: number, max: number): boo
   return false
 }
 
-const FIELD_PART_RE = /^(\*|\d{1,2}(-\d{1,2})?)(\/\d{1,2})?$/
+const FIELD_PART_RE = /^(\*|(\d{1,2})(?:-(\d{1,2}))?)(?:\/(\d{1,2}))?$/
 
-/** Returns an error string if the expression is malformed, null if valid. */
+/** Allowed values per field, in order: minute hour day-of-month month day-of-week. */
+const CRON_FIELDS: ReadonlyArray<{ name: string; min: number; max: number }> = [
+  { name: 'minute', min: 0, max: 59 },
+  { name: 'hour', min: 0, max: 23 },
+  { name: 'day-of-month', min: 1, max: 31 },
+  { name: 'month', min: 1, max: 12 },
+  { name: 'day-of-week', min: 0, max: 7 },
+]
+
+/**
+ * Returns an error string if the expression is malformed, null if valid.
+ *
+ * F10 (obj 902474): the shape check alone accepted a zero step like `/0` (one `matchField`
+ * skips), `99 99 99 99 99` and inverted ranges like `50-10` — expressions that
+ * passed validation and then silently never fired. Each value must now sit in
+ * its field's bounds, a step must be >= 1, and a range must run low to high.
+ */
 export function validateCronExpr(expr: string): string | null {
   const fields = expr.trim().split(/\s+/)
   if (fields.length !== 5) return 'cron_expr must have exactly 5 fields (min hour dom month dow)'
-  for (const field of fields) {
-    for (const part of field.split(',')) {
-      if (!FIELD_PART_RE.test(part)) return `invalid cron field part: '${part}'`
+  for (let i = 0; i < fields.length; i++) {
+    const { name, min, max } = CRON_FIELDS[i]
+    for (const part of fields[i].split(',')) {
+      const m = FIELD_PART_RE.exec(part)
+      if (!m) return `invalid cron field part: '${part}'`
+      const [, , loRaw, hiRaw, stepRaw] = m
+      if (stepRaw !== undefined && parseInt(stepRaw, 10) < 1) {
+        return `invalid cron ${name} step in '${part}': step must be at least 1`
+      }
+      if (loRaw === undefined) continue // '*' or '*/step'
+      const lo = parseInt(loRaw, 10)
+      const hi = hiRaw === undefined ? lo : parseInt(hiRaw, 10)
+      if (lo < min || lo > max || hi < min || hi > max) {
+        return `invalid cron ${name} '${part}': values must be ${min}-${max}`
+      }
+      if (lo > hi) return `invalid cron ${name} range '${part}': start must not be after end`
     }
   }
   return null
@@ -627,6 +657,7 @@ async function fireAiRoutine(
     assignedUserId,
   )
   const objectiveId = result.lastInsertRowid as number
+  linkInheritedLoop(db, objectiveId) // obj 902217: a child of a loop card joins its loop
   if (assignedUserId != null) {
     db.prepare('INSERT OR IGNORE INTO objective_assignees (objective_id, user_id) VALUES (?, ?)')
       .run(result.lastInsertRowid as number, assignedUserId)

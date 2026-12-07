@@ -5,7 +5,6 @@
  * Auth is applied by the admin.ts facade. Paths are unchanged.
  */
 import { Router } from 'express'
-import type { Response } from 'express'
 import { execSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
@@ -101,22 +100,52 @@ router.post('/restart', (_req: AuthRequest, res) => {
 router.get('/agents', (_req: AuthRequest, res) => {
   try {
     res.json({ agents: buildAgentRoster(), skills: buildSkillRoster() })
-  } catch (err) {
+  } catch {
     res.status(500).json({ error: 'Failed to read workspace' })
   }
 })
 
+/**
+ * Resolve `?path=` inside `root`, or null when it escapes (audit F4). A plain
+ * `startsWith(root)` let `/root-sibling/x` through and followed symlinks out of
+ * the tree; this needs the trailing separator and checks the REAL path too.
+ * Returns `missing` when the path is inside but does not exist.
+ */
+export function resolveWorkspaceFile(root: string, requested: string): string | null | 'missing' {
+  const base = path.resolve(root)
+  const resolved = path.resolve(base, requested)
+  const inside = (p: string, r: string) => p.startsWith(r.endsWith(path.sep) ? r : r + path.sep)
+  if (!inside(resolved, base)) return null
+  let real: string
+  let realBase: string
+  try {
+    realBase = fs.realpathSync(base)
+  } catch {
+    return 'missing'
+  }
+  try {
+    real = fs.realpathSync(resolved)
+  } catch {
+    return 'missing'
+  }
+  return inside(real, realBase) ? real : null
+}
+
 // Read a file from ai-workspace (path-validated)
 router.get('/file', (req: AuthRequest, res) => {
-  const filePath = req.query.path as string
+  // A repeated `?path=` arrives as an array; only a single string is a path.
+  const filePath = typeof req.query.path === 'string' ? req.query.path : ''
   if (!filePath) {
-    res.status(400).json({ error: 'path query param required' })
+    res.status(400).json({ error: 'path query param required (one string)' })
     return
   }
-  // Resolve and validate path stays within ai-workspace
-  const resolved = path.resolve(AI_WORKSPACE_DIR, filePath)
-  if (!resolved.startsWith(AI_WORKSPACE_DIR)) {
+  const resolved = resolveWorkspaceFile(AI_WORKSPACE_DIR, filePath)
+  if (resolved === null) {
     res.status(403).json({ error: 'Path outside workspace' })
+    return
+  }
+  if (resolved === 'missing') {
+    res.status(404).json({ error: 'File not found' })
     return
   }
   try {
@@ -196,7 +225,7 @@ router.get('/cron', (_req: AuthRequest, res) => {
     }
 
     res.json(jobs)
-  } catch (err) {
+  } catch {
     res.status(500).json({ error: 'Failed to read cron config' })
   }
 })

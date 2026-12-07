@@ -6,6 +6,7 @@
  * session-intel-parse.ts; processExtraction stays in session-intel-pipeline.ts.
  */
 import type { Objective } from '@operationkit/shared'
+import { parseModelJsonObject } from '../lib/model-json.js'
 import type { DeterministicIntel } from './session-intel-parse.js'
 
 export interface LLMSummary {
@@ -63,19 +64,9 @@ function oneOf<T extends string>(allowed: readonly T[], v: unknown, fallback: T)
 }
 
 // Best-effort JSON extraction for the Ollama / text-fallback path: strips code
-// fences, isolates the outermost {...}, drops trailing commas, then parses.
+// fences, isolates the first balanced {...}, drops trailing commas, then parses.
 function parseLooseJson(raw: string): unknown | null {
-  if (!raw) return null
-  let s = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
-  const start = s.indexOf('{')
-  const end = s.lastIndexOf('}')
-  if (start === -1 || end === -1 || end < start) return null
-  s = s.slice(start, end + 1).replace(/,(\s*[}\]])/g, '$1')
-  try {
-    return JSON.parse(s)
-  } catch {
-    return null
-  }
+  return parseModelJsonObject(raw, { allowTrailingCommas: true })
 }
 
 // Validate + coerce an arbitrary parsed object into a well-formed LLMSummary.

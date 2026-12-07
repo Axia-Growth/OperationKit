@@ -4,6 +4,7 @@
  * on any device; the CLI writes ~/.grok/auth.json and we detect that file.
  */
 export function extractGrokDeviceAuth(pane: string): { url: string; userCode: string } | null {
+  // eslint-disable-next-line no-control-regex -- intentional: strips ANSI escapes
   const cleaned = pane.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').replace(/\r/g, '')
   const urls = cleaned.match(/https:\/\/[^\s"'<>\\]+/gi) || []
   const url = urls.find(u => /device|activate|auth\.x\.ai|accounts\.x\.ai|grok\.com/i.test(u)) || urls[0]

@@ -49,7 +49,7 @@ let baseUrl: string
 let alphaCard = 0
 let alphaSibling = 0
 let betaCard = 0
-let betaSibling = 0
+let _betaSibling = 0
 let parentAlpha = 0
 let parentBeta = 0
 let alphaStrategy = 0
@@ -60,7 +60,7 @@ let adminId = 0
 let orphanUserCard = 0
 
 let alphaToken = ''
-let betaToken = ''
+let _betaToken = ''
 let adminAlphaToken = ''
 
 async function get(p: string, headers: Record<string, string> = {}) {
@@ -74,7 +74,7 @@ async function get(p: string, headers: Record<string, string> = {}) {
   return { status: res.status, body, headers: res.headers }
 }
 
-const tok = (objectiveId: number, workspace: string, actingUserId: number | null) =>
+const _tok = (objectiveId: number, workspace: string, actingUserId: number | null) =>
   ({ 'X-CC-Session-Token': mintSessionToken({ objectiveId, workspace, actingUserId }) })
 
 beforeAll(async () => {
@@ -107,7 +107,7 @@ beforeAll(async () => {
   alphaCard = Number(ins.run('alpha card', 'ALPHA-ONLY-SECRET', 'ws-alpha', parentAlpha, 0, alphaStrategy).lastInsertRowid)
   alphaSibling = Number(ins.run('alpha sibling', 'synthetic', 'ws-alpha', parentAlpha, 0, alphaStrategy).lastInsertRowid)
   betaCard = Number(ins.run('beta card', 'BETA-ONLY-SECRET', 'ws-beta', parentBeta, 0, betaStrategy).lastInsertRowid)
-  betaSibling = Number(ins.run('beta sibling', 'synthetic', 'ws-beta', parentBeta, 0, betaStrategy).lastInsertRowid)
+  _betaSibling = Number(ins.run('beta sibling', 'synthetic', 'ws-beta', parentBeta, 0, betaStrategy).lastInsertRowid)
   // A beta card parented under the ALPHA parent: a cross-workspace sibling.
   // Scoped sibling reads must not surface it.
   db.prepare(
@@ -116,7 +116,7 @@ beforeAll(async () => {
   orphanUserCard = Number(ins.run('card of a user with no membership', 'synthetic', 'ws-alpha', null, 0, null).lastInsertRowid)
 
   alphaToken = mintSessionToken({ objectiveId: alphaCard, workspace: 'ws-alpha', actingUserId: avaId })
-  betaToken = mintSessionToken({ objectiveId: betaCard, workspace: 'ws-beta', actingUserId: bobId })
+  _betaToken = mintSessionToken({ objectiveId: betaCard, workspace: 'ws-beta', actingUserId: bobId })
   adminAlphaToken = mintSessionToken({ objectiveId: alphaCard, workspace: 'ws-alpha', actingUserId: adminId })
 
   const app = express()

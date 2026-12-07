@@ -1,0 +1,124 @@
+name: ios
+
+# Unsigned iPhone build of the Operation Kit shell (obj 902334). No Apple
+# account, certificate or secret is used or needed: the device build runs with
+# CODE_SIGNING_ALLOWED=NO. It proves the Xcode project, the Capacitor plugins,
+# the icon and launch screen and the Swift code all build on a clean macOS
+# runner. Signing + TestFlight live in ios-testflight.yml.
+#
+# Path-filtered on purpose: a macOS minute is billed at 10x a Linux minute, and
+# the shell only changes when mobile/ (or this workflow) does. This is NOT part
+# of the required `gate` check; gate.yml is unchanged.
+#
+# Build settings (repository variables, not secrets — both are public values):
+#   OK_IOS_APP_URL   the install's https origin the app opens (blank = a placeholder
+#                    origin, which is fine for a build that is never shipped)
+#   OK_IOS_EXTRA_NAV_HOSTS  optional, comma-separated exact hosts the app may open
+#                    in place (e.g. <team>.cloudflareaccess.com for Access sign-in)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/ios.yml'
+      - '.github/workflows/ios-testflight.yml'
+      - 'app/client/src/assets/brand/**'
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/ios.yml'
+      - 'app/client/src/assets/brand/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shell-checks:
+    name: shell checks (config, project, icon)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+
+  unsigned-build:
+    name: unsigned build (iOS Simulator + device)
+    needs: shell-checks
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      OK_IOS_APP_URL: ${{ vars.OK_IOS_APP_URL }}
+      OK_IOS_EXTRA_NAV_HOSTS: ${{ vars.OK_IOS_EXTRA_NAV_HOSTS }}
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Use the newest Xcode on the runner
+        run: |
+          set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1 || true)"
+          if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode/Contents/Developer"; fi
+          xcodebuild -version
+      - run: npm ci --no-audit --no-fund
+      - name: Sync the Capacitor iOS project
+        run: npm run sync
+      - name: Build for the iOS Simulator (no signing)
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/sim -quiet CODE_SIGNING_ALLOWED=NO build
+          test -d build/sim/Build/Products/Debug-iphonesimulator/App.app
+      - name: Build for an iPhone (Release, unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build/device \
+            -quiet CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          test -d build/device/Build/Products/Release-iphoneos/App.app
+      - name: Check the built app (name, bundle id, deep-link scheme, icon)
+        run: |
+          set -euo pipefail
+          app=build/device/Build/Products/Release-iphoneos/App.app
+          plist="$app/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = com.operationkit.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$plist")" = 'Operation Kit'
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$plist")" = operationkit
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName' "$plist"
+          test -f "$app/Assets.car"
+          test -f "$app/public/offline.html"
+          test -f "$app/capacitor.config.json"
+          python3 -c 'import json,sys; print("start URL:", json.load(open(sys.argv[1]))["server"]["url"])' "$app/capacitor.config.json"
+      - name: Package the unsigned Simulator app
+        run: |
+          set -euo pipefail
+          cd build/sim/Build/Products/Debug-iphonesimulator
+          ditto -c -k --keepParent App.app "$GITHUB_WORKSPACE/OperationKit-simulator-unsigned.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OperationKit-simulator-unsigned
+          path: OperationKit-simulator-unsigned.zip
+          retention-days: 7

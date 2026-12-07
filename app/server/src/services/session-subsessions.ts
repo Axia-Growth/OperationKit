@@ -24,6 +24,8 @@ import {
   isDelegatorWorkerObjective,
 } from './session-reviewer-prompt.js'
 import { registerActiveSession } from './session-registry.js'
+import { reviewerTestToolingEnabled, reviewCheckoutTarget } from '../lib/reviewer-test-tooling.js'
+import { repoFromPrUrl } from './ci-green-gate-run.js'
 import { ensureUser } from './session-manager.js'
 import { stopSession } from './session-control.js'
 
@@ -199,7 +201,11 @@ export async function spawnReviewerSession(objective: Objective): Promise<string
   const gateMode = getEffectiveGateMode(objective.project)
   const isDelegatorWorker = isDelegatorWorkerObjective(objective)
 
-  const prompt = buildReviewerPrompt(objective, filesTouched, credForPrompt, isDelegatorWorker, gateMode)
+  const testTooling = reviewerTestToolingEnabled(process.env, () => {
+    const row = getDb().prepare("SELECT value FROM settings WHERE key = 'reviewer_test_tooling_enabled'").get() as { value?: string } | undefined
+    return row?.value
+  })
+  const prompt = buildReviewerPrompt(objective, filesTouched, credForPrompt, isDelegatorWorker, gateMode, testTooling)
   const logPath = path.join(TRANSCRIPT_DIR, `${sessionId}.log`)
   const jsonlPath = path.join(TRANSCRIPT_DIR, `${sessionId}.jsonl`)
   fs.mkdirSync(TRANSCRIPT_DIR, { recursive: true })
@@ -275,6 +281,10 @@ export async function spawnReviewerSession(objective: Objective): Promise<string
     // Reviewer keeps the per-objective TESTCRED_* spread AFTER the consolidated base
     // env (unchanged order) — those are objective-scoped, orthogonal to secret tiering.
     env: { ...buildSpawnEnv({ objective, homeDir: account.homeDir, sessionKind: 'reviewer' }), ...credEnv },
+    // obj 901974: no service secret or store connection string reaches the reviewer.
+    reviewerEnv: true,
+    // obj 902428: the repo's LOCKED test runners before the reviewer grades.
+    reviewerTestTooling: testTooling ? { target: reviewCheckoutTarget(repoFromPrUrl(objective.pr_url), objective.branch_name) } : undefined,
     seatEnv: seatCredentialEnv(account),
   })
 

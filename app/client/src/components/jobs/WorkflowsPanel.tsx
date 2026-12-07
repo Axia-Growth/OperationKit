@@ -8,6 +8,8 @@ import { Alert, Badge, Button, DataTable, cn, type Column } from '../ui'
 import { FlowDiagram, FlowDiagramLegend } from './FlowDiagram'
 import { FlowCanvas, FlowCanvasLegend } from './FlowCanvas'
 import { FlowNodeInspector } from './FlowNodeInspector'
+import { WorkflowMap, WorkflowStepList } from '../workflow-map/WorkflowMap'
+import { okflowToWorkflowMap } from '../../lib/workflow-map'
 import { FlowSelfTestPanel } from './FlowSelfTestPanel'
 import { NewWorkflowDialog, type NewWorkflowResult } from './NewWorkflowDialog'
 import { FlowRunWaitsPanel } from './FlowRunWaitsPanel'
@@ -17,9 +19,13 @@ import { SegmentedControl } from '../ui/SegmentedControl'
 import { toast } from '../ui/Toaster'
 
 const CHART_VIEWS = [
+  { key: 'map', label: 'Map' },
+  { key: 'steps', label: 'Steps' },
   { key: 'canvas', label: 'Canvas' },
   { key: 'mermaid', label: 'Mermaid' },
 ]
+type ChartView = 'map' | 'steps' | 'canvas' | 'mermaid'
+const isChartView = (k: string): k is ChartView => CHART_VIEWS.some(v => v.key === k)
 
 /**
  * Jobs → Workflows (obj 900640, card B4; docs/design/WORKFLOWS.md §6, §7.1).
@@ -32,6 +38,11 @@ const CHART_VIEWS = [
  * (`flow_step`), click-to-inspect (FlowNodeInspector, redacted server-side) and
  * changed-node tags for the version picker. The B4 Mermaid chart stays one
  * click away.
+ *
+ * obj 902548: the default view is the read-only MAP (trigger on top, one card
+ * per step, branches side by side, for-each frames; WorkflowMap) with the same
+ * steps as an indented list one click away. Clicking a step opens the same
+ * server-redacted FlowNodeInspector the Canvas uses.
  */
 
 const RUN_TONE: Record<string, 'verify' | 'alarm' | 'info' | 'amber' | 'neutral'> = {
@@ -303,7 +314,7 @@ function FlowDetail({
   const overlayRunStatus = detail?.runs.find(r => r.id === overlayRunId)?.status ?? null
   const [overlayRun, setOverlayRun] = useState<FlowRunDetailResponse | null>(null)
   const [overlayTick, setOverlayTick] = useState(0)
-  const [view, setView] = useState<'canvas' | 'mermaid'>('canvas')
+  const [view, setView] = useState<ChartView>('map')
   const [selectedNode, setSelectedNode] = useState<string | null>(null)
   const runDetail = openRunId != null && overlayRun?.run.id === openRunId ? overlayRun : null
 
@@ -348,6 +359,11 @@ function FlowDetail({
     return out
   }, [detail?.changes])
   const approvedNodes = detail?.publish?.approvals && detail.publish.approvals.version === detail.version ? detail.publish.approvals.nodes : undefined
+  const workflowMap = useMemo(
+    () => okflowToWorkflowMap(detail?.version != null ? detail.definition : null, { status: nodeStatus }),
+    [detail?.version, detail?.definition, nodeStatus],
+  )
+  const inspectorRunId = overlayRun && overlayRun.run.version === detail?.version ? overlayRun.run.id : null
 
   const runColumns: Column<FlowRunSummary>[] = useMemo(() => [
     { key: 'id', header: 'Run', mono: true, cell: r => <Badge tone="neutral" mono>#{r.id}</Badge> },
@@ -428,7 +444,7 @@ function FlowDetail({
         </span>
         <div className="flex items-center gap-2">
           {runId != null && <Button variant="ghost" size="sm" onClick={() => setRunId(null)}>Back to latest run</Button>}
-          <SegmentedControl label="Chart view" items={CHART_VIEWS} value={view} onChange={k => setView(k === 'mermaid' ? 'mermaid' : 'canvas')} />
+          <SegmentedControl label="Chart view" items={CHART_VIEWS} value={view} onChange={k => { if (isChartView(k)) setView(k) }} />
         </div>
       </div>
       {detail?.changes && (
@@ -449,6 +465,44 @@ function FlowDetail({
             ? <>The builder{detail.builder.objective_id != null ? <> on card <a className="text-accent-hover hover:underline" href={`/o/${detail.builder.objective_id}`}>#{detail.builder.objective_id}</a></> : null} is turning the goal into a first draft ({detail.builder.used}/{detail.builder.max} drafts used). The chart appears once a version validates.</>
             : 'This workflow has no version yet.'}
         </Alert>
+      ) : view === 'map' || view === 'steps' ? (
+        detail && detail.version != null && detail.definition
+          ? (
+            view === 'map'
+              ? (
+                <WorkflowMap
+                  map={workflowMap}
+                  selectedId={selectedNode}
+                  onSelect={setSelectedNode}
+                  renderPanel={step => (
+                    <FlowNodeInspector
+                      flowId={flow.id}
+                      nodeId={step.id}
+                      runId={inspectorRunId}
+                      version={detail.version!}
+                      refreshKey={overlayTick}
+                      onClose={() => setSelectedNode(null)}
+                    />
+                  )}
+                />
+              )
+              : (
+                <div className={cn('grid gap-3', selectedNode && 'lg:grid-cols-[minmax(0,1fr)_360px]')}>
+                  <WorkflowStepList map={workflowMap} selectedId={selectedNode} onSelect={setSelectedNode} />
+                  {selectedNode && (
+                    <FlowNodeInspector
+                      flowId={flow.id}
+                      nodeId={selectedNode}
+                      runId={inspectorRunId}
+                      version={detail.version}
+                      refreshKey={overlayTick}
+                      onClose={() => setSelectedNode(null)}
+                    />
+                  )}
+                </div>
+              )
+          )
+          : <div className="h-40 animate-pulse rounded-lg bg-surface-2" />
       ) : view === 'canvas' ? (
         <>
           <div className={cn('grid gap-3', selectedNode && 'lg:grid-cols-[minmax(0,1fr)_360px]')}>

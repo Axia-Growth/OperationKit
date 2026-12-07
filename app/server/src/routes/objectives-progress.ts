@@ -16,7 +16,7 @@ import type { Database } from 'better-sqlite3'
 import type { Objective } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
 import { type AuthRequest } from '../middleware/auth.js'
-import { canReadObjective, requireOwnership } from './objectives-helpers.js'
+import { canReadObjective, requireOwnership } from '../services/objectives-helpers.js'
 import {
   DEFAULT_EVENT_LIMIT,
   MAX_EVENT_LIMIT,

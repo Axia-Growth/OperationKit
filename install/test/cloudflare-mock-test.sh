@@ -31,8 +31,8 @@ check "verify robot policy" "$(st '[.result.policies[][]|select(.name=="Install 
 API_Q='[.result.apps[]|select(.name=="Operation Kit API (key auth)")]'
 check "key-auth API app created" "$(st "$API_Q|length")" 1
 check "its only policy is Bypass/Everyone" "$(st '[.result.policies[][]|select(.name=="Key auth (Operation Kit checks the key)")|[.decision,(.include[0]|keys[0])]]')" '[["bypass","everyone"]]'
-check "covers 29 paths (13 routes x2 + 3 single addresses)" "$(st "$API_Q|.[0].destinations|length")" 29
-check "every path is on this domain, under /api/" "$(st "$API_Q|.[0].destinations|map(.uri)|map(select(startswith(\"ops.example-capital.com/api/\")))|length")" 29
+check "covers 36 paths (15 routes x2 + 6 single addresses)" "$(st "$API_Q|.[0].destinations|length")" 36
+check "every path is on this domain, under /api/" "$(st "$API_Q|.[0].destinations|map(.uri)|map(select(startswith(\"ops.example-capital.com/api/\")))|length")" 36
 check "bots can reach the board and MCP" "$(st "$API_Q|.[0].destinations|map(.uri)|map(select(.==\"ops.example-capital.com/api/objectives\" or .==\"ops.example-capital.com/api/objectives/*\" or .==\"ops.example-capital.com/api/mcp\"))|length")" 3
 # The guard: the operator surface is never in the bypass app.
 check "operator routes are NOT bypassed" "$(st "$API_Q|.[0].destinations|map(.uri)|map(select(test(\"/api/(internal|admin|secrets|secret-upload|webhooks|public|llm|alerts|costs|intel|status)\")))|length")" 0
@@ -70,7 +70,7 @@ check "still two apps (host-wide + key-auth API)" "$(st '.result.apps|length')" 
 check "still three policies" "$(st '[.result.policies[][]]|length')" 3
 check "still one key-auth API app (updated, not duplicated)" "$(st '[.result.apps[]|select(.name=="Operation Kit API (key auth)")]|length')" 1
 check "still one bypass policy" "$(st '[.result.policies[][]|select(.decision=="bypass")]|length')" 1
-check "key-auth app still covers 29 paths" "$(st '[.result.apps[]|select(.name=="Operation Kit API (key auth)")][0].destinations|length')" 29
+check "key-auth app still covers 36 paths" "$(st '[.result.apps[]|select(.name=="Operation Kit API (key auth)")][0].destinations|length')" 36
 check "still one service token" "$(st '.result.svc|length')" 1
 check "AUD unchanged on re-run" "$(grep '^OK_CF_ACCESS_AUD=' "$WORK/ok/secrets/stack.env" | cut -d= -f2)" "$(st '.result.apps[0].aud' | tr -d '"')"
 
@@ -102,6 +102,43 @@ check "remove revokes token" "$(st '[.result.svc[]|select(.name=="ok-example-cap
 check "remove deletes policy" "$(st '[.result.policies[][]|select(.name=="Agent pass: grok")]|length')" 0
 check "remove deletes header file" "$(test -e "$WORK/ok/secrets/agent-pass-grok.env" && echo present || echo gone)" gone
 
+echo "== service-auth (obj 902561): the app's own Access service token for the phone app + card browser"
+SA_POL='[.result.policies[][]|select(.name=="Phone app / card browser service auth")]'
+bash "$CF" service-auth --config "$WORK/client.conf" --dry-run > "$WORK/out" 2>&1
+check "service-auth --dry-run creates no token" "$(st '[.result.svc[]|select(.name=="ok-example-capital-phone-app")]|length')" 0
+check "service-auth --dry-run writes no value" "$(grep -c '^CARD_BROWSER_CF_ACCESS_' "$WORK/ok/secrets/stack.env" || true)" 0
+bash "$CF" service-auth --config "$WORK/client.conf" > "$WORK/out" 2>&1; sed 's/^/    /' "$WORK/out"
+check "service-auth token named for the install" "$(st '[.result.svc[]|select(.name=="ok-example-capital-phone-app")|.name]')" '["ok-example-capital-phone-app"]'
+SA_TOK=$(st '[.result.svc[]|select(.name=="ok-example-capital-phone-app")][0].id')
+check "service-auth policy: Service Auth, that token only, 30m session" \
+  "$(st "$SA_POL|map({decision, session_duration, include})")" \
+  "[{\"decision\":\"non_identity\",\"session_duration\":\"30m\",\"include\":[{\"service_token\":{\"token_id\":$SA_TOK}}]}]"
+check "service-auth policy is on the host-wide app" "$(st "[.result.policies[\"$APP1\"][]|select(.name==\"Phone app / card browser service auth\")]|length")" 1
+check "service-auth never uses Bypass" "$(st '[.result.policies[][]|select(.name=="Phone app / card browser service auth" and .decision=="bypass")]|length')" 0
+check "service-auth values stored by name" "$(grep -oE '^CARD_BROWSER_CF_ACCESS_CLIENT_(ID|SECRET)=.+' "$WORK/ok/secrets/stack.env" | cut -d= -f1 | tr '\n' ' ')" "CARD_BROWSER_CF_ACCESS_CLIENT_ID CARD_BROWSER_CF_ACCESS_CLIENT_SECRET "
+check "stack.env stays mode 600" "$(stat -c %a "$WORK/ok/secrets/stack.env")" 600
+check "service-auth secret never printed" "$(grep -c 'mock-svc-secret\|cid.access' "$WORK/out" || true)" 0
+check "service-auth precedence is unique within its app" "$(st '[.result.policies[]|([.[].precedence]|length==(unique|length))]|all')" true
+before=$(st '.result.calls|length')
+bash "$CF" service-auth --config "$WORK/client.conf" > "$WORK/out" 2>&1
+check "service-auth re-run says nothing to do" "$(grep -c 'nothing to do' "$WORK/out")" 1
+check "service-auth re-run makes no mutating call" "$(st ".result.calls[$before:]|map(select(test(\"^(POST|PUT|PATCH|DELETE) \")))|length")" 0
+check "service-auth re-run keeps one token" "$(st '[.result.svc[]|select(.name=="ok-example-capital-phone-app")]|length')" 1
+check "service-auth re-run keeps one policy" "$(st "$SA_POL|length")" 1
+sed -i 's/^CARD_BROWSER_CF_ACCESS_CLIENT_SECRET=.*/CARD_BROWSER_CF_ACCESS_CLIENT_SECRET=/' "$WORK/ok/secrets/stack.env"
+bash "$CF" service-auth --config "$WORK/client.conf" > "$WORK/out" 2>&1
+check "lost values: token re-issued (still one)" "$(st '[.result.svc[]|select(.name=="ok-example-capital-phone-app")]|length')" 1
+check "lost values: new token id" "$(st '[.result.svc[]|select(.name=="ok-example-capital-phone-app")][0].id' | grep -c "^$SA_TOK$" || true)" 0
+check "lost values: policy points at the new token, still one" "$(st ". as \$s | ($SA_POL|map(.include[0].service_token.token_id)) == [\$s.result.svc[]|select(.name==\"ok-example-capital-phone-app\")|.id]")" true
+check "lost values: secret written again" "$(grep -c '^CARD_BROWSER_CF_ACCESS_CLIENT_SECRET=.\+' "$WORK/ok/secrets/stack.env")" 1
+check "lost values: secret never printed" "$(grep -c 'mock-svc-secret\|cid.access' "$WORK/out" || true)" 0
+bash "$CF" service-auth remove --config "$WORK/client.conf" | sed 's/^/    /'
+check "service-auth remove revokes the token" "$(st '[.result.svc[]|select(.name=="ok-example-capital-phone-app")]|length')" 0
+check "service-auth remove deletes the policy" "$(st "$SA_POL|length")" 0
+check "service-auth remove blanks both values" "$(grep -c '^CARD_BROWSER_CF_ACCESS_CLIENT_\(ID\|SECRET\)=.\+' "$WORK/ok/secrets/stack.env" || true)" 0
+check "service-auth remove leaves the verify robot alone" "$(st "[.result.policies[\"$APP1\"][]|select(.name==\"Install verify robot\")]|length")" 1
+bash "$CF" service-auth --config "$WORK/client.conf" >/dev/null   # back on, so `down` below must remove it
+
 echo "== api-bypass on its own (add a route, re-run, then roll back)"
 bash "$CF" api-bypass --config "$WORK/client.conf" | sed 's/^/    /'
 check "re-running api-bypass does not duplicate the app" "$(st '[.result.apps[]|select(.name=="Operation Kit API (key auth)")]|length')" 1
@@ -128,7 +165,7 @@ sed -i 's/^API_KEY_AUTH_BYPASS=.*/API_KEY_AUTH_BYPASS="on"/' "$WORK/client.conf"
 bash "$CF" up --config "$WORK/client.conf" >/dev/null
 
 echo "== status"; bash "$CF" status --config "$WORK/client.conf" | sed 's/^/    /'
-check "status reports the API bypass app" "$(bash "$CF" status --config "$WORK/client.conf" | grep -c 'API bypass app .*present (29 paths, key auth)')" 1
+check "status reports the API bypass app" "$(bash "$CF" status --config "$WORK/client.conf" | grep -c 'API bypass app .*present (36 paths, key auth)')" 1
 
 echo "== foreign record is never overwritten"
 curl -fs -X POST -H 'Authorization: Bearer mock-token' -H 'content-type: application/json' \
@@ -143,6 +180,7 @@ check "tunnel deleted" "$(st '[.result.tunnels[]|select(.deleted|not)]|length')"
 check "only the foreign dns record left" "$(st '[.result.dns[].name]')" '["other.example-capital.com"]'
 check "both apps deleted" "$(st '.result.apps|length')" 0
 check "service tokens deleted (verify + agent passes)" "$(st '.result.svc|length')" 0
+check "down removes the service-auth values" "$(grep -c '^CARD_BROWSER_CF_ACCESS_CLIENT_\(ID\|SECRET\)=.\+' "$WORK/ok/secrets/stack.env" || true)" 0
 check "agent pass header file deleted" "$(test -e "$WORK/ok/secrets/agent-pass-claude-code.env" && echo present || echo gone)" gone
 check "login method kept (shared)" "$(st '.result.idps|length')" 1
 check "down also removes the browser-integrity exception" "$(st '[.result.rulesets[]|select(.phase=="http_config_settings")][0].rules|map(select(.description=="Operation Kit: API key auth (no browser integrity check)"))|length // 0')" 0
@@ -181,7 +219,7 @@ FPOL=$(cfapi POST "/accounts/acct1/access/apps/$FOREIGN/policies" \
 if bash "$CF" up --config "$WORK/client.conf" > "$WORK/out" 2>&1; then check "up completes despite the clash" ok ok
 else check "up completes despite the clash" "failed: $(tail -2 "$WORK/out" | tr '\n' ' ')" ok; fi
 OURS='[.result.apps[]|select(.name=="Operation Kit API (key auth)")]'
-check "our app skips the two owned paths (29 - 2)" "$(st "$OURS|.[0].destinations|length")" 27
+check "our app skips the two owned paths (36 - 2)" "$(st "$OURS|.[0].destinations|length")" 34
 check "our app does not claim /api/mcp" "$(st "$OURS|.[0].destinations|map(.uri)|map(select(contains(\"/api/mcp\")))|length")" 0
 check "it still claims the rest of the list" "$(st "$OURS|.[0].destinations|map(.uri)|map(select(endswith(\"/api/objectives\")))|length")" 1
 check "the skip names both paths and the other app" "$(grep -c "is already a destination of the Access app 'MCP bypass (pre-existing)'" "$WORK/out")" 2
@@ -231,7 +269,7 @@ WANT_EXPR='(http.host eq "ops.example-capital.com" and starts_with(http.request.
 
 # The client already runs a Configuration Rule of their own, on another
 # hostname in the same zone. It must come out of all of this byte-identical.
-cfapi() { curl -s -X "$1" -H 'Authorization: Bearer mock-token' -H 'content-type: application/json' ${3:+--data "$3"} "$CF_API_BASE$2"; }
+# (cfapi is the helper defined above.)
 cfapi PUT /zones/zone1/rulesets/phases/http_config_settings/entrypoint \
   '{"name":"Client configuration rules","rules":[{"action":"set_config","action_parameters":{"ssl":"strict","rocket_loader":true},"expression":"(http.host eq \"shop.example-capital.com\")","description":"client: strict SSL on the shop"}]}' >/dev/null
 CLIENT_RULE=$(st "$PHASE|.rules[0]")

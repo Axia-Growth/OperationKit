@@ -23,7 +23,7 @@ import { getModelEngine } from './model-registry.js'
 import { buildSpawnEnv } from './session-spawn-env.js'
 import { writeReviewerPlaywrightMcpConfig } from './session-reviewer-prompt.js'
 import { type ActiveSession, registerActiveSession } from './session-registry.js'
-import { computeIsolation, ensureWorktree, ensureWorktreeHookAssets } from './session-worktree.js'
+import { computeIsolation, ensureWorktree, ensureWorktreeFailureReason, ensureWorktreeHookAssets } from './session-worktree.js'
 import { resolveCommonDir } from './worktree-gitdir.js'
 import { claimObjectiveSession } from './objective-session-claim.js'
 import { logSessionStart } from './session-start-reasons.js'
@@ -251,8 +251,13 @@ async function startSessionInner(objective: Objective): Promise<string> {
       worktreeRoot = wtPath
       hookSettingsPath = ensureWorktreeHookAssets()
     } else {
+      // obj 902556 — append the real ensureWorktree failure reason (e.g. the
+      // branch is already checked out in ANOTHER worktree) so this never reaches
+      // the owner as a bare, unexplained spawn failure.
+      const reason = ensureWorktreeFailureReason(objective.id)
       throw new Error(
-        `[session-manager] Objective ${objective.id}: worktree isolation REQUIRED (project "${objective.project}") but ensureWorktree failed for "${isolation.projectDir}" (branch "${wtBranch || '(none)'}"). Refusing to spawn UNGUARDED in the live checkout — fail-closed (obj 1451). Verify the resolved workdir is a git repo and the branch can be created.`,
+        `[session-manager] Objective ${objective.id}: worktree isolation REQUIRED (project "${objective.project}") but ensureWorktree failed for "${isolation.projectDir}" (branch "${wtBranch || '(none)'}"). Refusing to spawn UNGUARDED in the live checkout — fail-closed (obj 1451).` +
+        (reason ? ` ensureWorktree error: ${reason}` : ' Verify the resolved workdir is a git repo and the branch can be created.'),
       )
     }
   }

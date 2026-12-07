@@ -227,8 +227,10 @@ describe('JobsBoard — workflows (B4)', () => {
     const detail = container.querySelector('[data-testid="flow-detail"]')
     expect(detail?.textContent).toContain('home card #500')
     expect(detail?.textContent).toContain('Schedule auto-paused')
-    // B7: the React Flow canvas is the default view; the B4 Mermaid chart is one click away.
-    expect(container.querySelector('[data-testid="flow-canvas-legend"]')).not.toBeNull()
+    // obj 902548: the read-only map is the default view; Canvas and the B4 Mermaid chart are one click away.
+    // (this fixture's definition has no nodes, so the map shows its empty state)
+    expect(detail!.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe('Map')
+    expect(detail?.textContent).toContain('Nothing to draw yet')
     const mermaidToggle = Array.from(detail!.querySelectorAll('button')).find(b => b.textContent === 'Mermaid') as HTMLButtonElement
     mermaidToggle.click()
     await settle()
@@ -247,21 +249,24 @@ describe('JobsBoard — workflows (B4)', () => {
 /* obj 900819 — Canvas / Mermaid is one choice: a ui/SegmentedControl radio
    group (UI SDK) instead of two aria-pressed buttons. */
 describe('workflow chart view switch', () => {
-  it('is a named radio group with one tab stop; ArrowRight switches to the Mermaid chart', async () => {
+  it('is a named radio group with one tab stop; ArrowRight from Canvas switches to the Mermaid chart', async () => {
     window.history.replaceState(null, '', '/jobs?view=workflows&flow=12')
     await mount()
     const detail = container.querySelector('[data-testid="flow-detail"]')!
     const group = detail.querySelector('[role="radiogroup"][aria-label="Chart view"]') as HTMLElement
     expect(group).not.toBeNull()
     const radios = [...group.querySelectorAll<HTMLElement>('[role="radio"]')]
-    expect(radios.map(r => r.textContent)).toEqual(['Canvas', 'Mermaid'])
+    expect(radios.map(r => r.textContent)).toEqual(['Map', 'Steps', 'Canvas', 'Mermaid'])
     expect(radios[0].getAttribute('aria-checked')).toBe('true')
     expect(radios.filter(r => r.tabIndex === 0)).toHaveLength(1)
-    radios[0].focus()
-    radios[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    radios[2].click()
     await settle()
-    expect(radios[1].getAttribute('aria-checked')).toBe('true')
-    expect(document.activeElement).toBe(radios[1])
+    expect(container.querySelector('[data-testid="flow-canvas-legend"]')).not.toBeNull()
+    radios[2].focus()
+    radios[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    await settle()
+    expect(radios[3].getAttribute('aria-checked')).toBe('true')
+    expect(document.activeElement).toBe(radios[3])
     expect(container.querySelector('[data-testid="flow-diagram"]')?.textContent).toBe(`RENDERED:${MERMAID}`)
   })
 })

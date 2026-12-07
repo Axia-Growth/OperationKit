@@ -44,7 +44,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # The Claude CLI the session actually runs.
-RUN npm install -g @anthropic-ai/claude-code tsx && npm cache clean --force
+# VERSION FLOOR (2026-09-23, obj 712520): >=2.1.280 (matches app/Dockerfile; older CLIs
+# reject claude-opus-5-5 and silently fall back to Sonnet). tsx pinned to match app/package-lock.json.
+RUN npm install -g @anthropic-ai/claude-code@^2.1.280 tsx@4.21.0 && npm cache clean --force
 
 # Google Antigravity CLI for Gemini 4 Neon cards (obj 901948). The seat's
 # ~/.gemini login dir is bind-mounted per session (seat-credentials.ts); no
@@ -92,13 +94,13 @@ RUN if [ "$WITH_BROWSER" = "1" ]; then \
       echo "ok-jail: built WITHOUT the card browser (WITH_BROWSER=$WITH_BROWSER)"; \
     fi
 
-# Non-root jail user, UID >= 1000, no sudo, not in any docker group.
-# The node base image already owns uid 1000, so jailuser takes 1001 and the
-# control plane passes --user explicitly (SESSION_JAIL_USER / default 1000:1000
-# is overridable per deployment).
-RUN groupadd --gid 1001 jailuser \
-    && useradd --uid 1001 --gid 1001 --create-home --shell /bin/bash jailuser \
-    && mkdir -p /workspace && chown jailuser:jailuser /workspace
+# Non-root jail user, UID/GID 1000 (matches session-jail.ts default --user 1000:1000),
+# no sudo, not in any docker group. Rename the base image's uid/gid 1000 (`node`) to
+# `jailuser` so /etc/passwd resolves 1000:1000 to jailuser and /home/jailuser.
+RUN groupmod -n jailuser node \
+    && usermod -l jailuser -d /home/jailuser -m -s /bin/bash node \
+    && mkdir -p /workspace && chown jailuser:jailuser /workspace \
+    && [ "$(id -u jailuser)" = "1000" ] && [ "$(id -g jailuser)" = "1000" ]
 
 # Assert at build time that python3 is on PATH (obj 901229) — a jail image
 # without it fails the build instead of failing a review later.

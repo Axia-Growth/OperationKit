@@ -26,7 +26,15 @@ export function userHasWorkspace(userId: number, workspace: string): boolean {
  * - Otherwise returns 403 when the user is not a member of that workspace.
  */
 export function requireWorkspaceAccess(req: AuthRequest, res: Response, next: NextFunction): void {
-  const ws = (req.query.workspace as string | undefined) ?? (req.body?.workspace as string | undefined)
+  const raw: unknown = req.query.workspace ?? req.body?.workspace ?? undefined
+  // F10 (obj 902474): `?workspace=a&workspace=b` (an array) or a non-string body
+  // value used to reach the membership query and throw a TypeError 500. Exactly
+  // one workspace name is accepted.
+  if (raw !== undefined && typeof raw !== 'string') {
+    res.status(400).json({ error: 'workspace must be a single workspace name', code: 'invalid_workspace_param' })
+    return
+  }
+  const ws = raw
   // obj 901106: a card browser session has exactly ONE workspace (its card's).
   // Its synthetic user id is in no user_workspaces row, so membership can never
   // widen it; any other named workspace is refused here, and `all` / missing is

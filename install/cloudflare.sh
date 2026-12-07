@@ -8,6 +8,7 @@
 #   sudo bash install/cloudflare.sh agent-pass list --config client.conf
 #   sudo bash install/cloudflare.sh api-bypass [remove] --config client.conf
 #   sudo bash install/cloudflare.sh api-bic    [remove] --config client.conf [--dry-run]
+#   sudo bash install/cloudflare.sh service-auth [remove] --config client.conf [--dry-run]
 #
 # `up` (idempotent — every object is looked up by name first and reused):
 #   1. finds the zone (ZONE) and its Cloudflare account: the account id comes
@@ -60,7 +61,7 @@
 #      limit and every other Configuration Rule are left exactly as they were.
 #      Set API_BROWSER_INTEGRITY_EXCEPTION="off" in client.conf to skip it.
 # `down` removes exactly what `up` created (app, service token, DNS record,
-# tunnel) plus every agent pass, and blanks OK_CF_ACCESS_TEAM/AUD. It never touches the zone, other DNS records
+# tunnel) plus every agent pass and the service-auth token, and blanks OK_CF_ACCESS_TEAM/AUD. It never touches the zone, other DNS records
 # or the login methods.
 #
 # `agent-pass add <name>` lets ONE outside AI tool (Claude Code, Grok, Codex…)
@@ -71,6 +72,20 @@
 # them in their own terminal. The tool still needs an Operation Kit agent key on
 # top: the pass only opens the door. `agent-pass remove <name>` revokes it.
 # docs/CONNECT-YOUR-AGENT.md walks through it.
+#
+# `service-auth` (obj 902561) gives the APP ITSELF an Access service token, so
+# the server can trade it for a short-lived Access cookie on its own host: the
+# iPhone / Home Screen app's Connect and reopen (/api/pwa/*) and the card
+# browser's --sign-in need it. It creates the service token
+# "ok-<CLIENT_SLUG>-phone-app" (one year) and, on the host-wide Access app, a
+# policy "Phone app / card browser service auth" (Service Auth, that one token
+# only, 30-minute session; never Bypass). The two values go into
+# secrets/stack.env as CARD_BROWSER_CF_ACCESS_CLIENT_ID / _SECRET (mode 600),
+# never printed; install/docker-compose.yml hands them to the app container
+# only, so run update.sh afterwards to recreate it. Idempotent: a token that
+# exists with both values stored is left alone; a token whose values were lost
+# is re-issued. `service-auth remove` deletes the policy and the token and
+# blanks the two values. `down` removes it too.
 #
 # `api-bypass` re-runs step 8 on its own, in place: run it after editing
 # install/api-bypass-paths.conf to add a route a bot needs. It is idempotent —
@@ -113,7 +128,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/access-policy-lib.sh"
 
 CF_API=${CF_API_BASE:-https://api.cloudflare.com/client/v4}
 ACTION=${1:-}; shift || true
-PASS_CMD= PASS_NAME=
+PASS_CMD='' PASS_NAME=''
 if [ "$ACTION" = agent-pass ]; then
   PASS_CMD=${1:-}; shift || true
   case "$PASS_CMD" in
@@ -139,6 +154,14 @@ if [ "$ACTION" = api-bic ]; then
     *) echo "usage: cloudflare.sh api-bic [remove] --config client.conf" >&2; exit 2 ;;
   esac
 fi
+SA_CMD=
+if [ "$ACTION" = service-auth ]; then
+  case "${1:-}" in
+    remove) SA_CMD=remove; shift ;;
+    ''|--*) SA_CMD=up ;;
+    *) echo "usage: cloudflare.sh service-auth [remove] --config client.conf" >&2; exit 2 ;;
+  esac
+fi
 CONFIG=
 REPLACE_DNS=0
 while [ $# -gt 0 ]; do
@@ -150,7 +173,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-case "$ACTION" in up|down|status|agent-pass|api-bypass|api-bic) ;; *) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
+case "$ACTION" in up|down|status|agent-pass|api-bypass|api-bic|service-auth) ;; *) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;; esac
 [ -n "$CONFIG" ] || die "--config <file> is required"
 conf_load "$CONFIG"; conf_validate; ok_paths
 command -v jq >/dev/null || die "jq is required (install/bootstrap-host.sh installs it)"
@@ -165,6 +188,12 @@ SVC_TOKEN_NAME="ok-$SLUG-verify"
 API_APP_NAME="Operation Kit API (key auth)"
 API_POLICY_NAME="Key auth (Operation Kit checks the key)"
 PASS_PREFIX="ok-$SLUG-agent-"
+# service-auth (obj 902561): the app's own Access service token. The env names
+# are the ones app/server/src/lib/card-browser-session.ts reads.
+SA_TOKEN_NAME="ok-$SLUG-phone-app"
+SA_POLICY_NAME="Phone app / card browser service auth"
+SA_ID_ENV=CARD_BROWSER_CF_ACCESS_CLIENT_ID
+SA_SECRET_ENV=CARD_BROWSER_CF_ACCESS_CLIENT_SECRET
 
 TOKEN_FILE=${CF_API_TOKEN_FILE:-$OK_SECRETS/cloudflare-api-token}
 [ -s "$TOKEN_FILE" ] || die "Cloudflare API token file missing: $TOKEN_FILE (see INSTALL.md, 'Handing over the Cloudflare token')"
@@ -473,6 +502,73 @@ api_bic_down() {
   log "browser-integrity exception removed — Browser Integrity Check applies to $DOMAIN/api/ again (bots will get Cloudflare error 1010)"
 }
 
+# ── service-auth (obj 902561) ────────────────────────────────────────────────
+sa_policy_id() { # app id -> id of our policy on it, or empty
+  cf GET "/accounts/$ACCOUNT_ID/access/apps/$1/policies" | jq -r --arg n "$SA_POLICY_NAME" '[.result[]? | select(.name == $n)][0].id // empty'
+}
+# Blank the two values (never delete the lines: compose reads them as empty).
+sa_clear_env() {
+  if [ -n "$(env_get "$OK_SECRETS_ENV" "$SA_ID_ENV")$(env_get "$OK_SECRETS_ENV" "$SA_SECRET_ENV")" ]; then
+    env_set "$OK_SECRETS_ENV" "$SA_ID_ENV" ""; env_set "$OK_SECRETS_ENV" "$SA_SECRET_ENV" ""
+    log "$SA_ID_ENV / $SA_SECRET_ENV cleared in secrets/stack.env (run update.sh so the app drops them)"
+  fi
+}
+service_auth_up() {
+  local a sid pid svc body prec
+  step "Cloudflare Access: service token for the phone app and the card browser"
+  a=$(find_app)
+  [ -n "$a" ] || die "no Access app on $DOMAIN yet — run the installer (or 'cloudflare.sh up') first"
+  sid=$(find_svc "$SA_TOKEN_NAME")
+  pid=$(sa_policy_id "$a")
+  if [ -n "$sid" ] && [ -n "$(env_get "$OK_SECRETS_ENV" "$SA_ID_ENV")" ] && [ -n "$(env_get "$OK_SECRETS_ENV" "$SA_SECRET_ENV")" ]; then
+    if [ -n "$pid" ]; then
+      log "service token '$SA_TOKEN_NAME' and policy '$SA_POLICY_NAME' already set up — nothing to do"
+      return 0
+    fi
+  else
+    # No token, or its values were lost (Cloudflare shows the secret only once): re-issue.
+    [ -z "$sid" ] || mut DELETE "/accounts/$ACCOUNT_ID/access/service_tokens/$sid" >/dev/null
+    svc=$(mut POST "/accounts/$ACCOUNT_ID/access/service_tokens" "$(jq -nc --arg n "$SA_TOKEN_NAME" '{name:$n, duration:"8760h"}')")
+    sid=$(jq -r .result.id <<<"$svc")
+    if [ "$DRY_RUN" -eq 0 ]; then
+      env_set "$OK_SECRETS_ENV" "$SA_ID_ENV" "$(jq -r .result.client_id <<<"$svc")"
+      env_set "$OK_SECRETS_ENV" "$SA_SECRET_ENV" "$(jq -r .result.client_secret <<<"$svc")"
+    fi
+    unset svc
+    log "service token '$SA_TOKEN_NAME' issued (stored by name in secrets/stack.env as $SA_ID_ENV / $SA_SECRET_ENV)"
+  fi
+  body=$(jq -nc --arg n "$SA_POLICY_NAME" --arg t "$sid" \
+    '{name:$n, decision:"non_identity", include:[{service_token:{token_id:$t}}], session_duration:"30m"}')
+  if [ -n "$pid" ]; then
+    mut PUT "/accounts/$ACCOUNT_ID/access/apps/$a/policies/$pid" "$body" >/dev/null
+    log "policy '$SA_POLICY_NAME' pointed at the new token"
+  else
+    prec=$(cf GET "/accounts/$ACCOUNT_ID/access/apps/$a/policies" | jq '[.result[]?.precedence // 0] | max // 0 | . + 1')
+    mut POST "/accounts/$ACCOUNT_ID/access/apps/$a/policies" "$(jq -c --argjson p "$prec" '. + {precedence:$p}' <<<"$body")" >/dev/null
+    log "policy '$SA_POLICY_NAME' created (Service Auth, this token only, 30-minute session)"
+  fi
+  log "Next: run update.sh so the app container picks the values up."
+}
+service_auth_down() {
+  local a sid pid
+  a=$(find_app); sid=$(find_svc "$SA_TOKEN_NAME"); pid=
+  [ -z "$a" ] || pid=$(sa_policy_id "$a")
+  if [ -n "$pid" ]; then mut DELETE "/accounts/$ACCOUNT_ID/access/apps/$a/policies/$pid" >/dev/null; log "policy '$SA_POLICY_NAME' removed"; fi
+  if [ -n "$sid" ]; then mut DELETE "/accounts/$ACCOUNT_ID/access/service_tokens/$sid" >/dev/null; log "service token '$SA_TOKEN_NAME' removed"; fi
+  [ -n "$pid$sid" ] || log "service-auth: none"
+  sa_clear_env
+}
+
+if [ "$ACTION" = service-auth ]; then
+  if [ "$SA_CMD" = remove ]; then
+    step "Cloudflare Access: removing the phone app / card browser service token"
+    service_auth_down
+  else
+    service_auth_up
+  fi
+  exit 0
+fi
+
 if [ "$ACTION" = agent-pass ]; then
   a=$(find_app)
   [ -n "$a" ] || die "no Access app on $DOMAIN yet — run the installer (or 'cloudflare.sh up') first"
@@ -576,6 +672,7 @@ if [ "$ACTION" = down ]; then
   api_bic_down
   s=$(find_svc)
   if [ -n "$s" ]; then mut DELETE "/accounts/$ACCOUNT_ID/access/service_tokens/$s" >/dev/null; log "verify service token removed"; else log "service token: none"; fi
+  service_auth_down   # the app (and its policies) is already gone; this drops the token + values
   while read -r pass_id pass_name; do
     [ -n "$pass_id" ] || continue
     mut DELETE "/accounts/$ACCOUNT_ID/access/service_tokens/$pass_id" >/dev/null; run rm -f "$OK_SECRETS/agent-pass-$pass_name.env"

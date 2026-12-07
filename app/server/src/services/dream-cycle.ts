@@ -1,16 +1,16 @@
-import { execSync } from 'child_process'
+import { execFileSync } from 'child_process'
 import fs from 'fs'
 import path from 'path'
 import { getDb } from '../db/index.js'
 import { isRetroEnabled, isRetroLive, runDailyRetro } from './daily-retro.js'
 import {
+  MINION_DIR,
+  SKILLS_REGISTRY,
   SESSION_MINING_MIN_RECURRENCE,
   SESSION_MINING_LOOKBACK_DAYS,
   SESSION_MINING_SENTINEL,
 } from '../config.js'
-
-const SECOND_BRAIN = '/home/operator/second-brain'
-const MINION_DIR = '/home/operator/ai-workspace/scripts/minions'
+import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
 
 const CHECK_INTERVAL_MS = 60 * 1000 // Check every minute for time-of-day triggers
 
@@ -66,7 +66,7 @@ export function startDreamCycleScheduler(): void {
       lastLightRunHour = utcHour
       const start = Date.now()
       runDreamCycle('blockers')
-        .then(results => {
+        .then(() => {
           const elapsed = Date.now() - start
           console.log(`[dream-cycle] Scheduled run (light) completed in ${elapsed}ms`)
         })
@@ -231,7 +231,7 @@ function resolveBlockers(): Record<string, unknown> {
  */
 function rollupOutcomes(): Record<string, unknown> {
   const db = getDb()
-  const registryPath = '/home/operator/ai-workspace/skills/registry.json'
+  const registryPath = SKILLS_REGISTRY
 
   // Get skill usage counts from session_intel
   const skillUsage = db.prepare(`
@@ -458,20 +458,23 @@ function cleanupStaleData(): Record<string, unknown> {
 }
 
 /**
- * Rebuild second-brain indexes from source frontmatter.
+ * Rebuild knowledge base indexes from source frontmatter. The script path is
+ * an argument to bash, never shell text (obj 902541: MINION_DIR comes from env).
  */
-function rebuildIndexes(): Record<string, unknown> {
-  const indexScript = path.join(MINION_DIR, 'index-rebuild.sh')
+export function rebuildIndexes(minionDir: string = MINION_DIR): Record<string, unknown> {
+  const indexScript = path.join(minionDir, 'index-rebuild.sh')
 
   if (!fs.existsSync(indexScript)) {
     return { status: 'skipped', reason: 'index-rebuild.sh not found' }
   }
 
   try {
-    const output = execSync(`bash ${indexScript}`, {
+    const output = execFileSync('bash', [indexScript], {
       timeout: 120000,
       encoding: 'utf-8',
-      env: { ...process.env, SECOND_BRAIN },
+      // The minion script reads the vault from $SECOND_BRAIN (obj 902485: the
+      // install's knowledge base, no longer a hardcoded host path).
+      env: { ...process.env, SECOND_BRAIN: knowledgeBaseRoot() },
     })
     return { status: 'completed', output: output.slice(0, 500) }
   } catch (err) {

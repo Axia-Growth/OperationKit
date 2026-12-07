@@ -3,6 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { execFileSync } from 'child_process'
+import { mkdtempExec } from '../__fixtures__/exec-tmpdir.js'
 import {
   GIT_TOKEN_ENV,
   bestEffortFetch,
@@ -16,7 +17,7 @@ import {
 
 // obj 79 — ensureWorktree's fetch authenticates through a credential helper;
 // the token is never in argv, the remote URL, or logs.
-const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-git-auth-'))
+const DIR = mkdtempExec('cc-git-auth-')
 afterAll(() => fs.rmSync(DIR, { recursive: true, force: true }))
 const TOKEN = 'fake-fetch-token-for-unit-test'
 

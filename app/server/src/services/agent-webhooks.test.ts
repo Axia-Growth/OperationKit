@@ -911,7 +911,7 @@ describe('existing events are unaffected (obj 900270)', () => {
     const got = bodies(sentTo('a.example.com'))
     expect(got.map(b => b.event)).toEqual(['working', 'entered_review'])
     expect(got.every(b => b.owner_bot === 'grok-a')).toBe(true)
-    expect(got.map(b => b.event_id)).toEqual(got.map(b => expect.stringMatching(new RegExp(`^cc_evt_\\d+_k${keyA.id}$`))))
+    expect(got.map(b => b.event_id)).toEqual(got.map(() => expect.stringMatching(new RegExp(`^cc_evt_\\d+_k${keyA.id}$`))))
   })
 })
 

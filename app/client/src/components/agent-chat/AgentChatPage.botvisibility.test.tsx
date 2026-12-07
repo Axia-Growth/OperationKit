@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
+import { resetNeedsYouStoreForTests } from '../decisions/needsYouStore'
 
 /* obj 900947 — bot visibility on the screen: the sidebar live line + status
    dot and the "Needs you" count across bots; the bot page's Work tab groups
@@ -21,6 +22,13 @@ Element.prototype.scrollTo = function scrollTo() {}
 
 async function settle(n = 14) {
   for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0))
+}
+
+/** Wait for a rendered outcome instead of a fixed tick count: under CI load a
+   navigation (setParams) can commit after a fixed settle() has run out. */
+async function until(ok: () => boolean, max = 400) {
+  for (let i = 0; i < max && !ok(); i++) await new Promise(r => setTimeout(r, 0))
+  expect(ok(), 'rendered').toBe(true)
 }
 
 const agent = (slug: string, name: string) => ({
@@ -121,16 +129,20 @@ async function mount(path: string) {
       <Routes>
         <Route path="/chat" element={<AgentChatPage />} />
         <Route path="/chat/:slug" element={<AgentChatPage />} />
+        <Route path="/needs-you" element={<p>Needs you page</p>} />
       </Routes>
     </MemoryRouter>,
   )
   await settle()
 }
 
-const tab = (name: string) => [...host.querySelectorAll<HTMLElement>('[data-testid="bot-view-tabs"] [role="tab"]')].find(t => (t.textContent ?? '').startsWith(name))!
+// obj 902441: Loops / Runs / Activity are the Work panel's segments (no view-tab row).
+const workPanel = () => host.querySelector<HTMLElement>('[data-testid="bot-work-panel"]')
+const segment = (name: string) => [...(workPanel()?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [])].find(t => (t.textContent ?? '').startsWith(name))!
 const button = (name: string, scope: ParentNode = host) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find(b => (b.textContent ?? '').trim() === name)
 
 beforeEach(() => {
+  resetNeedsYouStoreForTests()
   calls = []
   vi.stubGlobal('WebSocket', class { close() {} send() {} readyState = 0 })
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -140,6 +152,8 @@ beforeEach(() => {
     const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } })
     if (url === '/api/agent-chat/agents') return json({ agents, demo: false, providers: { demo: true }, default_provider: null })
     if (url === '/api/agent-chat/bot-status') return json(STATUS)
+    // obj 902547: the ONE Needs-you number (decisions), split by bot. 1 on CTO, 2 on no agent.
+    if (url === '/api/decisions/queue/count') return json({ count: 3, by_bot: { cto: 1 }, other: 2 })
     if (url === '/api/agent-chat/agents/cto/work') return json(WORK)
     if (url === '/api/agent-chat/agents/cto/activity') return json(ACTIVITY)
     if (url === '/api/agent-chat/agents/cto/activity/90') return json({ run: RUN })
@@ -170,15 +184,15 @@ describe('sidebar: live line, status dot, "Needs you" across bots', () => {
     expect(line('helper').querySelector('[data-testid="bot-status-dot"]')!.getAttribute('data-state')).toBe('idle')
   })
 
-  it('the header counts cards needing you across every bot and opens the first bot\'s Work tab', async () => {
+  it('obj 902547: the header shows the decisions that need you (the nav badge number) and opens Needs you', async () => {
     await mount('/chat')
     const needs = host.querySelector('[data-testid="bots-needs-you"]') as HTMLButtonElement
     expect(needs.textContent).toContain('3')
     expect(needs.textContent).toContain('Needs you')
+    expect(host.querySelector('[data-testid="bots-needs-you-other"]')!.textContent).toBe('2 not tied to an agent')
     needs.click()
-    await settle()
-    expect(location).toBe('/chat/cto?view=work')
-    expect(tab('Work').getAttribute('aria-selected')).toBe('true')
+    await until(() => location === '/needs-you')
+    expect(location).toBe('/needs-you')
   })
 
   it('an older server without /bot-status leaves the rows exactly as before', async () => {
@@ -186,7 +200,6 @@ describe('sidebar: live line, status dot, "Needs you" across bots', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => (url === '/api/agent-chat/bot-status' ? new Response('not found', { status: 404 }) : real(url, init))))
     await mount('/chat')
     expect(host.querySelector('[data-testid="bot-live-line"]')).toBeNull()
-    expect(host.querySelector('[data-testid="bots-needs-you"]')).toBeNull()
   })
 })
 
@@ -216,16 +229,25 @@ describe('Work tab', () => {
     expect((host.querySelector('[data-testid="work-open-board"]') as HTMLAnchorElement).getAttribute('href')).toBe('/?owner=bot%3AGrok%3A%20CTO')
   })
 
-  it('switching views updates the URL and only the chat view has the composer', async () => {
+  it('the Work chip opens the Work panel beside the chat (URL ?view=work); its segments switch; close returns to /chat/cto (obj 902441)', async () => {
     await mount('/chat/cto')
     expect(host.querySelector('#agent-chat-input')).not.toBeNull()
-    tab('Work').click()
-    await settle()
+    const chip = host.querySelector<HTMLButtonElement>('[data-testid="bot-work-chip"]')!
+    expect(chip.getAttribute('aria-expanded')).toBe('false')
+    chip.click()
+    await until(() => location === '/chat/cto?view=work' && !!workPanel())
     expect(location).toBe('/chat/cto?view=work')
-    expect(host.querySelector('#agent-chat-input')).toBeNull()
-    tab('Chat').click()
-    await settle()
+    expect(chip.getAttribute('aria-expanded')).toBe('true')
+    // From 1280px the panel is a drawer: the conversation and its composer stay.
+    expect(host.querySelector('#agent-chat-input')).not.toBeNull()
+    segment('Activity').click()
+    await until(() => location === '/chat/cto?view=activity' && workPanel()?.getAttribute('data-view') === 'activity')
+    expect(location).toBe('/chat/cto?view=activity')
+    expect(workPanel()!.getAttribute('data-view')).toBe('activity')
+    host.querySelector<HTMLButtonElement>('[data-testid="work-panel-close"]')!.click()
+    await until(() => location === '/chat/cto' && !workPanel())
     expect(location).toBe('/chat/cto')
+    expect(workPanel()).toBeNull()
   })
 })
 
@@ -278,24 +300,24 @@ describe('main chat: needs-you posts and folded High Agency history', () => {
     expect(host.textContent).toContain('Your job finished — card #37')
     expect(host.textContent).toContain('Your job finished — card #38')
     button('Open Activity', folded)!.click()
-    await settle()
+    await until(() => location === '/chat/cto?view=activity')
     expect(location).toBe('/chat/cto?view=activity')
   })
 
-  it('a decision post: Approve sends an approval to the card through the existing message route', async () => {
+  it('a decision post is one line pointing to Needs you — no Approve or Reply in the chat (obj 902315)', async () => {
     await mount('/chat/cto')
-    const post = host.querySelector('[data-testid="needs-you-message"][data-reason="decision"]')!
-    expect(post.textContent).toContain('Needs you · Needs a decision')
-    button('Approve', post)!.click()
-    await settle()
-    const sent = calls.find(c => c.method === 'POST' && c.url === '/api/objectives/41/message')!
-    expect(sent.body).toEqual({ message: 'Approved: go ahead with what you proposed on card #41.' })
-    expect(post.textContent).toContain('Approval sent to card #41.')
+    expect(host.querySelector('[data-testid="needs-you-message"][data-reason="decision"]')).toBeNull()
+    const pointer = host.querySelector('[data-testid="decision-pointer"]')!
+    expect(pointer.textContent).toContain('One decision was sent to your Needs you tab')
+    expect(pointer.textContent).toContain('Open it there to answer.')
+    expect(pointer.querySelector('a')!.getAttribute('href')).toBe('/needs-you')
+    expect(button('Approve', pointer as HTMLElement)).toBeUndefined()
+    expect(button('Reply', pointer as HTMLElement)).toBeUndefined()
   })
 
-  it('Reply sends the typed text to the card', async () => {
+  it('Reply on a needs-you post sends the typed text to the card', async () => {
     await mount('/chat/cto')
-    const post = host.querySelector('[data-testid="needs-you-message"][data-reason="decision"]')!
+    const post = host.querySelector('[data-testid="needs-you-message"][data-reason="over_ceiling"]')!
     button('Reply', post)!.click()
     await settle()
     const box = post.querySelector('textarea') as HTMLTextAreaElement
@@ -305,7 +327,7 @@ describe('main chat: needs-you posts and folded High Agency history', () => {
     await settle()
     button('Send reply', post)!.click()
     await settle()
-    const sent = calls.find(c => c.method === 'POST' && c.url === '/api/objectives/41/message')!
+    const sent = calls.find(c => c.method === 'POST' && c.url === '/api/objectives/40/message')!
     expect(sent.body).toEqual({ message: 'Go with vendor B' })
   })
 

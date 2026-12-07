@@ -9,11 +9,11 @@
  * The backlog that was already queued is never swept up.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
 import { useWorkspaces } from '../../hooks/useWorkspaces'
-import { Alert, Badge, Button, Card, Input, Skeleton, cn } from '../ui'
+import { Alert, Badge, Button, Card, Input, Skeleton } from '../ui'
 import { Switch } from '../ui/Switch'
-import { formatDateTime } from '../../lib/format'
+import { errText, formatDateTime } from '../../lib/format'
 import { QUEUE_AUTOSTART_ANCHOR } from '../../lib/routes'
 
 export interface QueueAutostartWorkspace {
@@ -39,12 +39,6 @@ export interface QueueAutostartState {
   in_flight: number
   grace_minutes: number
   time_limits?: Record<string, JobTimeLimit>
-}
-
-function errText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return err.message || fallback
-  if (err instanceof Error) return err.message || fallback
-  return fallback
 }
 
 function minutesLabel(workspace: string, state: QueueAutostartState | null): string {

@@ -24,15 +24,8 @@ export interface MailSummary { id: string; from: string; subject: string; receiv
 export interface MailMessage extends MailSummary { body: string }
 export interface CalendarEvent { id: string; title: string; start: string; end: string; with: string[] }
 
-export interface EmailDraft {
-  to: string
-  subject: string
-  body: string
-  in_reply_to?: string | null
-  /** The matching draft in the account's own Drafts folder (Gmail draft id), when there is one. */
-  remote_id?: string | null
-}
-export interface EventDraft { title: string; start: string; end: string; with: string[]; note?: string | null }
+import type { EmailDraft, EventDraft } from '@operationkit/shared'
+export type { EmailDraft, EventDraft } from '@operationkit/shared'
 
 type MaybeAsync<T> = T | Promise<T>
 

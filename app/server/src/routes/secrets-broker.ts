@@ -17,7 +17,7 @@
  */
 import { Router, type Response } from 'express'
 import { requireAuth, type AuthRequest } from '../middleware/auth.js'
-import { getUserWorkspaces } from '../middleware/workspace.js'
+import { getUserWorkspaces, userHasWorkspace } from '../middleware/workspace.js'
 import { getDb } from '../db/index.js'
 import { isApiKey } from '../lib/api-keys.js'
 import { rateLimit } from '../services/file-access.js'
@@ -25,10 +25,11 @@ import { callerForAgentKey, executeHttp, listForCaller, recordBrokerUse, type Br
 import { sessionBrokerKeyFilter } from '../services/bot-session-scope.js'
 import {
   SESSION_SECRET_ACCESS_FLAG,
-  readSettingFlag,
   sessionTokenFromHeaders,
   verifySessionToken,
 } from '../lib/session-trust.js'
+import { readFlag } from '../lib/settings.js'
+import { sessionTokenRequestRefusal, sessionUserRefusal } from '../lib/session-token-guard.js'
 
 const router = Router()
 
@@ -41,19 +42,48 @@ interface BrokerRequest extends AuthRequest {
 // presents its spawn-minted, objective-scoped CC_SESSION_TOKEN instead, and is
 // treated as a NON-admin caller limited to its card's workspace — exactly the
 // names the prompt listed for it, never another workspace's.
+//
+// Audit F4 (obj 902468): the token is accepted only on-box, never from a
+// read-only (reviewer) session, and the scope comes from the LIVE card row and
+// the LIVE acting user — not the claims, which can be days old: a card moved
+// to another workspace, a deleted card, a deleted user or a user who left the
+// workspace no longer reaches its secrets.
 router.use((req: BrokerRequest, res, next) => {
   const token = sessionTokenFromHeaders(req.headers)
   if (!token) return requireAuth(req, res, next)
-  const claims = readSettingFlag(SESSION_SECRET_ACCESS_FLAG) ? verifySessionToken(token) : null
+  const claims = readFlag(getDb, SESSION_SECRET_ACCESS_FLAG) ? verifySessionToken(token) : null
   if (!claims) {
     res.status(401).json({ error: 'Invalid or expired session token' })
     return
   }
+  const refusal = sessionTokenRequestRefusal(req, claims, { write: true })
+  if (refusal) {
+    res.status(refusal.status).json({ error: refusal.error, code: refusal.code })
+    return
+  }
+  const db = getDb()
+  const card = db.prepare('SELECT workspace FROM objectives WHERE id = ? AND deleted_at IS NULL').get(claims.objectiveId) as
+    | { workspace: string | null }
+    | undefined
+  const workspace = (card?.workspace || '').trim()
+  if (!card || !workspace) {
+    res.status(401).json({ error: 'Session token references a card that no longer exists or has no workspace', code: 'bad_session_token' })
+    return
+  }
+  const revoked = sessionUserRefusal(db, claims)
+  if (revoked) {
+    res.status(revoked.status).json({ error: revoked.error, code: revoked.code })
+    return
+  }
   const user = claims.actingUserId != null
-    ? (getDb().prepare('SELECT id, username, role, created_at FROM users WHERE id = ?').get(claims.actingUserId) as AuthRequest['user'])
+    ? (db.prepare('SELECT id, username, role, created_at FROM users WHERE id = ?').get(claims.actingUserId) as AuthRequest['user'])
     : undefined
+  if (user && user.role !== 'admin' && !userHasWorkspace(user.id, workspace)) {
+    res.status(403).json({ error: `No access to workspace '${workspace}'`, code: 'workspace_forbidden' })
+    return
+  }
   req.user = user ?? { id: claims.actingUserId ?? 0, username: `session:${claims.objectiveId}`, role: 'member', created_at: '' }
-  req.sessionScope = claims
+  req.sessionScope = { objectiveId: claims.objectiveId, workspace, actingUserId: claims.actingUserId }
   next()
 })
 

@@ -1,7 +1,7 @@
 /**
  * One Settings app: Models | API & MCP | Integrations | Secrets | Workspaces |
  * Branding | Email | Knowledge search (admin: embedding provider + index status) |
- * Full Auto (admin: per-workspace switch, obj 901865).
+ * Full Auto (admin: per-workspace switch, obj 901865) | Phone app (everyone, obj 902333).
  *
  * Agents & Skills is NOT a Settings tab (obj 900684): it was a second copy of
  * the registry that already lives on the Agents & Skills page (/agents). The old
@@ -16,11 +16,31 @@
  * Jobs since obj 900495 (LEGACY_REDIRECTS), so the tab was only a link to Jobs.
  * Its last piece, the queue auto-start switch, now lives on the Jobs page.
  */
+import { Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
-import { PageContainer, PageHeader, Tabs } from '../ui'
+import { PageContainer, PageHeader, Skeleton, SkeletonText, Tabs } from '../ui'
 import type { TabItem } from '../ui'
 import { canManageSharedSecrets } from '../../lib/secretsAccess'
+import { isSettingsTabLoaded, preloadSettingsTab, preloadSettingsTabsWhenIdle } from './settingsTabPreload'
+
+/** Placeholder for a tab whose code is still loading: a section title and a
+    couple of rows, in the page's own width, under the tabs that stay put. */
+export function SettingsTabSkeleton() {
+  return (
+    <div data-testid="settings-tab-skeleton" className="flex flex-col gap-4" aria-busy="true" aria-label="Loading">
+      <Skeleton className="h-5 w-40" />
+      <div className="flex flex-col gap-3 rounded-md border border-line bg-surface-1 p-4">
+        <Skeleton className="h-4 w-1/3" />
+        <SkeletonText lines={3} />
+      </div>
+      <div className="flex flex-col gap-3 rounded-md border border-line bg-surface-1 p-4">
+        <Skeleton className="h-4 w-1/4" />
+        <SkeletonText lines={2} />
+      </div>
+    </div>
+  )
+}
 
 const MODELS = 'models'
 const API_MCP = 'api-mcp'
@@ -31,6 +51,7 @@ const BRANDING = 'branding'
 const EMAIL = 'email'
 const KNOWLEDGE_SEARCH = 'knowledge-search'
 const FULL_AUTO = 'full-auto'
+const PHONE_APP = 'phone-app'
 
 const TAB_COPY: Record<string, string> = {
   [MODELS]: 'Subscription seats, API-key providers, and which model runs by default.',
@@ -42,6 +63,7 @@ const TAB_COPY: Record<string, string> = {
   [EMAIL]: 'Outbound mail and onboarding notifications.',
   [KNOWLEDGE_SEARCH]: 'How knowledge search matches pages by meaning, and the state of its index.',
   [FULL_AUTO]: 'Stop everyday asks in a workspace. Off by default; hard stops always still ask.',
+  [PHONE_APP]: 'Put the app on your phone Home Screen so it opens as an app, not a browser tab.',
 }
 
 export function SettingsPage() {
@@ -59,6 +81,8 @@ export function SettingsPage() {
     // from API & MCP) is for every user; the Shared / Test credentials sub-tabs
     // stay admin-only inside SettingsSecrets.
     { key: SECRETS, label: 'Secrets' },
+    // obj 902333: everyone, since every person can put the app on their phone.
+    { key: PHONE_APP, label: 'Phone app' },
     ...(isGlobalAdmin
       ? [
           { key: WORKSPACES, label: 'Workspaces' },
@@ -72,6 +96,19 @@ export function SettingsPage() {
 
   const segment = location.pathname.split('/')[2] || API_MCP
   const allowed = new Set(tabs.map(t => t.key))
+  const tabKeys = tabs.map(t => t.key).join(',')
+
+  // obj 902550: fetch every tab's code once the page is idle, so the first
+  // switch finds it loaded instead of waiting on the network.
+  useEffect(() => preloadSettingsTabsWhenIdle(tabKeys.split(',')), [tabKeys])
+
+  // The router navigates in a transition, which keeps the OLD tab selected
+  // until the new one can render. A tab whose code is already here renders in
+  // the same frame, so it just navigates. One whose code is still on the way
+  // is selected at once with a skeleton under it (`pending`), cleared as soon
+  // as the URL moves (to that tab, or anywhere else, e.g. Back).
+  const [pending, setPending] = useState<string | null>(null)
+  useEffect(() => setPending(null), [segment])
   // Old bookmarks from before the sprint 4b reorg (obj 900496), plus the
   // older Account/Test-credentials ones from before that.
   if (segment === 'account' || segment === 'you') {
@@ -94,6 +131,28 @@ export function SettingsPage() {
     return <Navigate to={`/settings/${tabs[0]?.key ?? API_MCP}`} replace />
   }
 
+  // The tab the page shows: the clicked one while its code loads.
+  const shown = pending ?? segment
+  const tabRow = (content: ReactNode) => (
+    <Tabs
+      items={tabs}
+      value={shown}
+      onChange={key => {
+        void preloadSettingsTab(key)?.catch(() => {})
+        setPending(key === segment || isSettingsTabLoaded(key) ? null : key)
+        navigate(`/settings/${key}`)
+      }}
+      onTabIntent={key => void preloadSettingsTab(key)?.catch(() => {})}
+      label="Settings sections"
+      activation="manual"
+      panelClassName="mt-5"
+    >
+      <div data-testid="settings-content" className="w-full min-w-0">
+        {content}
+      </div>
+    </Tabs>
+  )
+
   return (
     // One content width for every tab (polish F5, obj 900806): the 1200px reading
     // width, and no tab sets its own cap. Before, Models / API & MCP /
@@ -103,23 +162,21 @@ export function SettingsPage() {
       <PageHeader
         title="Settings"
         description={
-          segment === SECRETS && !canSharedSecrets
+          shown === SECRETS && !canSharedSecrets
             ? 'Your own secrets. Stored encrypted; never shown again after you save them.'
-            : TAB_COPY[segment] || 'Your settings.'
+            : TAB_COPY[shown] || 'Your settings.'
         }
       />
-      <Tabs
-        items={tabs}
-        value={segment}
-        onChange={key => navigate(`/settings/${key}`)}
-        label="Settings sections"
-        activation="manual"
-        panelClassName="mt-5"
-      >
-        <div data-testid="settings-content" className="w-full min-w-0">
-          <Outlet />
-        </div>
-      </Tabs>
+      {/* The Suspense boundary sits OUTSIDE the tabs on purpose. Tabs renders
+          the content inside the selected tab's panel, so anything inside it is
+          remounted on every switch, and a freshly mounted boundary always shows
+          its fallback (for at least React's 300ms reveal throttle), even when
+          the tab's code is already here. Out here it stays mounted, so a switch
+          keeps the current content until the next tab can render, and a deep
+          link or reload still gets the tabs with a skeleton under them. */}
+      <Suspense fallback={tabRow(<SettingsTabSkeleton />)}>
+        {tabRow(pending !== null ? <SettingsTabSkeleton /> : <Outlet />)}
+      </Suspense>
     </PageContainer>
   )
 }

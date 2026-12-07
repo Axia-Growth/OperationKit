@@ -11,8 +11,11 @@ import fs from 'fs'
 import path from 'path'
 import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
 import { listRecentMeetings, getMeeting, type GranolaTranscript } from '../services/granola-client.js'
+import { logGranolaMeeting } from '../services/memory-log/calls/granola.js'
 
 const DB_PATH = process.env.DB_PATH || '/app/data/command-center.db'
+// The event-log store puts memory/ next to the main DB it finds in DB_PATH.
+process.env.DB_PATH = DB_PATH
 const VAULT_BASE = knowledgeBaseRoot()
 const ts = () => new Date().toISOString()
 
@@ -43,6 +46,12 @@ type GranolaWorkspace = (typeof VALID_WORKSPACES)[number]
 
 interface ClassificationResult {
   workspace: GranolaWorkspace
+  /**
+   * False when the model's workspace was not a known one and `workspace` is the
+   * vault path's 'example' fallback. The event log never uses that fallback: such a
+   * call goes to the unsorted queue instead (obj 902184).
+   */
+  workspace_from_model: boolean
   decisions: string[]
   action_items: ActionItem[]
   attendees: string[]
@@ -142,9 +151,8 @@ async function classifyMeeting(meeting: GranolaTranscript): Promise<Classificati
   }
 
   const validWorkspaces = VALID_WORKSPACES
-  const workspace = validWorkspaces.includes(parsed.workspace as GranolaWorkspace)
-    ? parsed.workspace as GranolaWorkspace
-    : 'example'
+  const fromModel = validWorkspaces.includes(parsed.workspace as GranolaWorkspace)
+  const workspace = fromModel ? parsed.workspace as GranolaWorkspace : 'example'
 
   const defaultSlug = meeting.title
     .toLowerCase()
@@ -154,6 +162,7 @@ async function classifyMeeting(meeting: GranolaTranscript): Promise<Classificati
 
   return {
     workspace,
+    workspace_from_model: fromModel,
     decisions: Array.isArray(parsed.decisions) ? parsed.decisions.filter(d => typeof d === 'string') : [],
     action_items: Array.isArray(parsed.action_items) ? parsed.action_items.filter(a => a && typeof a.title === 'string') : [],
     attendees: Array.isArray(parsed.attendees) ? parsed.attendees.filter(a => typeof a === 'string') : [],
@@ -162,6 +171,16 @@ async function classifyMeeting(meeting: GranolaTranscript): Promise<Classificati
 }
 
 // ── Vault Writer ──────────────────────────────────────────────────────────────
+
+/**
+ * `s` as a YAML double-quoted scalar. Backslashes are escaped BEFORE quotes, so a
+ * name ending in `\` cannot escape the closing quote (CodeQL
+ * js/incomplete-sanitization, obj 902541). A string with no backslash comes out
+ * exactly as before.
+ */
+export function yamlDoubleQuoted(s: string): string {
+  return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
 
 function writeVaultNote(meeting: GranolaTranscript, result: ClassificationResult): string {
   const date = meeting.created_at.split('T')[0]
@@ -178,7 +197,7 @@ function writeVaultNote(meeting: GranolaTranscript, result: ClassificationResult
   const filePath = path.join(meetingDir, filename)
 
   const yamlAttendees = allAttendees.length > 0
-    ? allAttendees.map(a => `  - "${a.replace(/"/g, '\\"')}"`).join('\n')
+    ? allAttendees.map(a => `  - ${yamlDoubleQuoted(a)}`).join('\n')
     : '  - Unknown'
 
   const decisionsBody = decisions.length > 0
@@ -364,6 +383,15 @@ async function main() {
           }
         })()
 
+        // Event log (obj 902184): the call, with speakers and segment times, into the
+        // workspace's memory file. Off unless settings.memory_call_ingest_enabled='1';
+        // a meeting with no board workspace goes to the unsorted queue. Never throws.
+        const logged = await logGranolaMeeting(db, fullMeeting, result.workspace, result.workspace_from_model)
+        if (logged.outcome !== 'off') {
+          console.log(`[${ts()}] LOG "${fullMeeting.title}" → ${logged.outcome}` +
+            ('workspace' in logged ? ` ${logged.workspace}` : '') + ('code' in logged ? ` (${logged.code})` : ''))
+        }
+
         processed++
         console.log(
           `[${ts()}] OK  "${fullMeeting.title}" → ${result.workspace}` +
@@ -385,7 +413,11 @@ async function main() {
   }
 }
 
-main().catch(err => {
-  console.error(`[${ts()}] Fatal:`, err instanceof Error ? err.message : err)
-  process.exit(0) // exit 0 — cron should not alert on expected API/config failures
-})
+// Run only when executed (tsx …/granola-ingest.ts), not when a test imports the helpers.
+const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()!)
+if (isMain) {
+  main().catch(err => {
+    console.error(`[${ts()}] Fatal:`, err instanceof Error ? err.message : err)
+    process.exit(0) // exit 0 — cron should not alert on expected API/config failures
+  })
+}

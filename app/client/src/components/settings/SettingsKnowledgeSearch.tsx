@@ -10,14 +10,15 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import type { SecretSummary } from '@operationkit/shared'
 import { api } from '../../lib/api'
 import {
-  PROVIDER_LABEL, saveKbSearchSettings,
-  type KbProvider, type KbSearchStatus,
+  PROVIDER_LABEL, saveKbCaptureLayout, saveKbSearchSettings,
+  type KbCaptureLayout, type KbProvider, type KbSearchStatus,
 } from '../../lib/kbSearch'
 import { useKbSearchStatus } from '../../hooks/useKbSearchStatus'
 import { KbIndexJobCard } from '../jobs/KbIndexJobCard'
 import { Check } from 'lucide-react'
 import { Alert, Badge, Button, Card, Field, Input, SettingsSection, Skeleton } from '../ui'
 import { Select } from '../ui/Select'
+import { Switch } from '../ui/Switch'
 
 const PROVIDERS: KbProvider[] = ['local', 'openai', 'voyage', 'off']
 
@@ -59,6 +60,9 @@ export function SettingsKnowledgeSearch() {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
+  const [layoutSaving, setLayoutSaving] = useState(false)
+  const [layoutError, setLayoutError] = useState<string | null>(null)
+  const [layoutSaved, setLayoutSaved] = useState<string | null>(null)
   const initialised = useRef(false)
 
   // Fill the form once from the first status load; later polls must not clobber edits.
@@ -129,8 +133,64 @@ export function SettingsKnowledgeSearch() {
     }
   }
 
+  const currentLayout: KbCaptureLayout = status?.capture_layout ?? 'decisions'
+
+  const onToggleLayout = async (useMonthly: boolean) => {
+    const next: KbCaptureLayout = useMonthly ? 'log-by-month' : 'decisions'
+    setLayoutSaving(true)
+    setLayoutError(null)
+    setLayoutSaved(null)
+    try {
+      const res = await saveKbCaptureLayout(next)
+      setStatus(prev => (prev ? { ...prev, capture_layout: res.capture_layout, capture_layouts: res.capture_layouts } : prev))
+      setLayoutSaved(
+        res.capture_layout === 'log-by-month'
+          ? 'Capture layout set to monthly log folders (log/YYYY-MM/). Existing files stay where they are.'
+          : 'Capture layout set to decisions/. Existing files stay where they are.',
+      )
+    } catch (err) {
+      setLayoutError(err instanceof Error ? err.message : 'Saving capture layout failed.')
+    } finally {
+      setLayoutSaving(false)
+    }
+  }
+
   return (
     <div className="space-y-5">
+      <Card>
+        <SettingsSection
+          title="Capture layout"
+          description="Choose where sessions save new decision captures. Audit reports target audits/. Switching this setting does not move existing files."
+          bodyClassName="space-y-3"
+        >
+          {!status ? (
+            !loadError && <Skeleton className="h-14 w-full" />
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <Switch
+                  id="kbs-capture-layout"
+                  checked={currentLayout === 'log-by-month'}
+                  busy={layoutSaving}
+                  onChange={onToggleLayout}
+                  label="Organize new decision captures by month (log/YYYY-MM/)"
+                />
+                <Badge tone={currentLayout === 'log-by-month' ? 'verify' : 'neutral'}>
+                  {currentLayout}
+                </Badge>
+              </div>
+              <p className="text-xs text-fg-3">
+                {currentLayout === 'log-by-month'
+                  ? <>New decision captures save to <span className="font-mono">log/YYYY-MM/</span>; audit reports save to <span className="font-mono">audits/</span>. Existing notes in <span className="font-mono">decisions/</span> remain valid.</>
+                  : <>New decision captures save to <span className="font-mono">decisions/</span>; audit reports save to <span className="font-mono">audits/</span>.</>}
+              </p>
+              {layoutError && <Alert tone="alarm" title={layoutError} />}
+              {layoutSaved && <Alert tone="verify" title={layoutSaved} />}
+            </>
+          )}
+        </SettingsSection>
+      </Card>
+
       <Card>
         <SettingsSection
           title="Embedding provider"

@@ -41,11 +41,9 @@
  */
 import { Router } from 'express'
 import type { Request, Response, NextFunction } from 'express'
-import { execFile } from 'child_process'
-import fs from 'fs'
-import path from 'path'
 import { isLocalhost } from '../lib/is-localhost.js'
 import { requireInternalSecret } from '../middleware/internal-secret.js'
+import { runOkit, type OkitResult } from '../services/okit-cli.js'
 
 const router = Router()
 
@@ -55,19 +53,8 @@ type Layer = (typeof LAYERS)[number]
 const SLUG_RE = /^[a-z0-9_]+(-[a-z0-9_]+)*$/
 /** Sub-skill nesting depth. `parent/child` and nothing deeper. */
 const MAX_SEGMENTS = 2
-const OKIT_TIMEOUT_MS = 60_000
-/** The merged inventory is ~80 skills of prose; give stdout real headroom. */
-const OKIT_MAX_BUFFER = 32 * 1024 * 1024
 /** Skill dirs excluded from the layer graph, so never treated as a sub-skill parent. */
 const GRAPH_EXCLUDED = new Set(['ghl-lead-loader'])
-
-export function workspaceRoot(): string {
-  return process.env.AI_WORKSPACE || '/home/operator/ai-workspace'
-}
-
-export function okitBin(): string {
-  return process.env.OKIT_BIN || path.join(workspaceRoot(), 'scripts', 'okit')
-}
 
 /** A resolved `{kind,name}` address. `slug` is what the caller sent; `leaf` is the directory. */
 export interface SlugTarget {
@@ -110,41 +97,6 @@ export function parseSlug(kind: Layer, raw: unknown): SlugTarget | string {
     return 'name: a sub-skill may not be named after its parent'
   }
   return { kind, slug: raw, leaf, parent }
-}
-
-interface OkitResult {
-  code: number
-  stdout: string
-  stderr: string
-}
-
-/** Run the okit CLI. Never throws on a non-zero exit — the exit code is data. */
-export function runOkit(args: string[], stdin?: string): Promise<OkitResult> {
-  return new Promise((resolve, reject) => {
-    const bin = okitBin()
-    if (!fs.existsSync(bin)) {
-      reject(new Error(`okit CLI not found at ${bin}`))
-      return
-    }
-    const child = execFile(
-      bin,
-      args,
-      { timeout: OKIT_TIMEOUT_MS, maxBuffer: OKIT_MAX_BUFFER, env: { ...process.env, AI_WORKSPACE: workspaceRoot() } },
-      (err, stdout, stderr) => {
-        // execFile reports a non-zero exit as an error carrying `code`. okit uses
-        // exit 1 to mean "invalid", which is a normal answer, not a failure.
-        const code = err && typeof (err as { code?: unknown }).code === 'number' ? (err as unknown as { code: number }).code : 0
-        if (err && typeof (err as { code?: unknown }).code !== 'number') {
-          reject(err)
-          return
-        }
-        resolve({ code, stdout, stderr })
-      }
-    )
-    if (stdin !== undefined) {
-      child.stdin?.end(stdin)
-    }
-  })
 }
 
 function parseJson(result: OkitResult, what: string): unknown {

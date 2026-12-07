@@ -28,6 +28,12 @@
 // sees every card; a member sees a workspace's cards only with 'all'
 // visibility there, else just the cards they are assigned to or created.
 //
+// LOOPS (obj 902219, docs/design/LOOPS.md §7). A card that is in a loop gets
+// no needs-you post: its decision belongs to the loop (loop page + the Needs
+// You stack), not a chat ping. Only while `loops_enabled` is on — with loops
+// off nobody can see a loop, so the chat post stays the signal. Cards not in a
+// loop keep today's behaviour.
+//
 // DEDUPE. One message per (card, reason) while the reason holds
 // (bot_attention_posts). When it clears the row is dropped, so a recurrence is
 // a new message. The first run anchors silently — switching this on never
@@ -43,6 +49,18 @@ import {
 import { notifyBotMessage } from './sidebar-live.js'
 import { ownedCardsWithSignals, type BotRef } from './bot-work.js'
 import { openDecisionForCard } from '../decisions.js'
+import { loopsEnabled } from '../loops/core.js'
+
+/** Of these cards, the ones that are in a loop (empty when loops are off or the table is absent). */
+export function cardsInLoops(db: Database, ids: number[]): Set<number> {
+  if (!ids.length || !loopsEnabled(db)) return new Set()
+  try {
+    const rows = db.prepare(`SELECT objective_id FROM loop_cards WHERE objective_id IN (${ids.map(() => '?').join(', ')})`).all(...ids) as { objective_id: number }[]
+    return new Set(rows.map(r => r.objective_id))
+  } catch {
+    return new Set()
+  }
+}
 
 export const ATTENTION_SEEDED_SETTING = 'bot_attention_seeded_at'
 
@@ -149,7 +167,10 @@ export function runBotAttentionTick(db: Database, bots: BotRef[]): AttentionTick
     // person asked for in chat already reports back to that conversation
     // (bot-thread-delivery.ts) and is not this module's to re-announce.
     const haCards = cards.filter(c => wakeIds.has(c.id) || (c.source_job_id != null && wakeIds.has(c.source_job_id)) || (c.parent_id != null && wakeIds.has(c.parent_id)))
+    // obj 902219: a card in a loop is tracked on its loop, never pinged in chat.
+    const inLoop = cardsInLoops(db, haCards.map(c => c.id))
     for (const c of haCards) {
+      if (inLoop.has(c.id)) continue
       const sig = signals.get(c.id)
       if (!sig) continue
       for (const reason of sig.needs_you) {

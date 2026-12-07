@@ -600,6 +600,10 @@ export const JAIL_FORBIDDEN_ENV: readonly string[] = [
   'GOOGLE_REFRESH_TOKEN',
   'GOOGLE_OAUTH_CLIENT_ID',
   'GOOGLE_OAUTH_CLIENT_SECRET',
+  // obj 902561: the control plane's own Cloudflare Access service token
+  // (SERVER_ONLY_SESSION_ENV in lib/session-trust.ts) never enters a jail either.
+  'CARD_BROWSER_CF_ACCESS_CLIENT_ID',
+  'CARD_BROWSER_CF_ACCESS_CLIENT_SECRET',
 ]
 
 /** Name families that never enter a jail either (obj 901743): workspace MCP tokens. */

@@ -8,7 +8,6 @@ import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { SystemPage, SPEND_DISCLAIMER, CpuDetail } from './SystemPage'
-import { MODELS_SETTINGS_ROUTE } from '../lib/routes'
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), del: vi.fn() },

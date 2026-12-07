@@ -14,7 +14,8 @@
 import fs from 'fs'
 import path from 'path'
 import type { Objective } from '@operationkit/shared'
-import { PROJECTS_DIR, SECOND_BRAIN_DIR, AI_WORKSPACE_DIR, VAULT_ROOT, HOME_DIR } from '../config.js'
+import { PROJECTS_DIR, SECOND_BRAIN_DIR, AI_WORKSPACE_DIR, HOME_DIR } from '../config.js'
+import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
 
 /** One registry entry — a frontend repo's design-system pointers. All fields are
  *  optional except in practice each entry carries at least `tokensFile`. The shape
@@ -808,14 +809,16 @@ export function buildVisionRubricBlock(
 
 /** Canonical filesystem roots injected into every spawned session's env so that
  *  `~`-relative paths can be replaced with absolute ones, and so prompts/scripts can
- *  reference the real /home/operator vault & projects regardless of the session's own
- *  per-account `$HOME`. See the `~`-home false-negative fix (obj 532 / 553). */
+ *  reference the install's real vault & projects regardless of the session's own
+ *  per-account `$HOME`. See the `~`-home false-negative fix (obj 532 / 553).
+ *  `VAULT_ROOT` is the knowledge base every knowledge tool uses (`knowledgeBaseRoot()`,
+ *  obj 902485), no longer a second alias of SECOND_BRAIN_DIR. */
 export function canonicalRootEnv(): Record<string, string> {
   return {
     PROJECTS_DIR,
     SECOND_BRAIN_DIR,
     AI_WORKSPACE_DIR,
-    VAULT_ROOT,
+    VAULT_ROOT: knowledgeBaseRoot(),
     OPERATOR_HOME: HOME_DIR,
   }
 }

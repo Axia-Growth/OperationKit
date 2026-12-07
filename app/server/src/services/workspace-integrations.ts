@@ -1,4 +1,5 @@
 import { getDb } from '../db/index.js'
+import { BlockedUrlError, guardedFetch, trimTrailingSlashes } from './outbound-guard.js'
 import type {
   GithubOrgRepo,
   IntegrationKind,
@@ -10,10 +11,15 @@ import type {
 // Validation makes real HTTP calls to GitHub / PostHog in production. Tests
 // inject a fake so persistence, masking, isolation and error paths can be
 // exercised deterministically without network access.
+// GitHub calls go to the constant https://api.github.com. PostHog calls go to
+// a caller-supplied host, so they go through the outbound guard (obj 902541):
+// an allowlist of PostHog hosts, a resolved-address check and safe-fetch.
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 let _fetch: FetchLike = (input, init) => globalThis.fetch(input, init)
+let _posthogFetch: FetchLike | null = null
 export function __setFetchForTests(f: FetchLike | null): void {
   _fetch = f ?? ((input, init) => globalThis.fetch(input, init))
+  _posthogFetch = f
 }
 
 // ── Persistence ───────────────────────────────────────────────────────────--
@@ -243,27 +249,89 @@ export interface PosthogValidation {
   error?: string
 }
 
+/** PostHog Cloud hosts (US / EU ingestion and app hosts). */
+export const POSTHOG_CLOUD_HOSTS: readonly string[] = [
+  'us.i.posthog.com', 'eu.i.posthog.com', 'app.posthog.com', 'us.posthog.com', 'eu.posthog.com',
+]
+
+/**
+ * Hosts a PostHog connection may point at: PostHog Cloud, plus a self-hosted
+ * instance named in `CC_POSTHOG_ALLOWED_HOSTS` (comma-separated `host` or
+ * `host:port`, exact names only).
+ */
+export function posthogAllowedHosts(env: NodeJS.ProcessEnv = process.env): string[] {
+  const extra = (env.CC_POSTHOG_ALLOWED_HOSTS ?? '').split(',').map(h => h.trim().toLowerCase()).filter(Boolean)
+  return [...POSTHOG_CLOUD_HOSTS, ...extra.filter(h => !h.includes('*') && !h.includes('/'))]
+}
+
+export type PosthogTarget = { ok: true; origin: string; path: string } | { ok: false; error: string }
+
+/**
+ * Parse a PostHog host URL against the allowlist. `origin` is built from the
+ * allowlist entry (never the caller's text); `path` is an optional base path
+ * (self-hosted behind a prefix), without trailing slashes.
+ */
+export function posthogTarget(host: string, env: NodeJS.ProcessEnv = process.env): PosthogTarget {
+  let u: URL
+  try {
+    u = new URL(host.trim())
+  } catch {
+    return { ok: false, error: 'Host must be an https URL, e.g. https://us.i.posthog.com' }
+  }
+  if (u.protocol !== 'https:') return { ok: false, error: 'Host must be an https URL, e.g. https://us.i.posthog.com' }
+  if (u.username || u.password || u.search || u.hash) return { ok: false, error: 'Host must be a plain https URL (no credentials, query or fragment)' }
+  const allowed = posthogAllowedHosts(env)
+  const entry = allowed.find(h => h === u.host.toLowerCase())
+  if (entry === undefined) {
+    return { ok: false, error: `PostHog host ${u.host} is not allowed. Use PostHog Cloud (${POSTHOG_CLOUD_HOSTS.join(', ')}), or add a self-hosted host to CC_POSTHOG_ALLOWED_HOSTS.` }
+  }
+  return { ok: true, origin: `https://${entry}`, path: trimTrailingSlashes(u.pathname) }
+}
+
+const MAX_POSTHOG_REDIRECTS = 3
+
 /**
  * Validate a PostHog connection via a lightweight call to the host's decide
  * endpoint with the project API key. A bad key / unreachable host returns an
- * error, not a false success.
+ * error, not a false success. The host must be on the PostHog allowlist, must
+ * resolve to public addresses only, and a redirect is followed only to another
+ * allowlisted https host (obj 902541).
  */
 export async function validatePosthog(
   host: string,
   projectApiKey: string,
   _personalApiKey?: string | null,
 ): Promise<PosthogValidation> {
-  const base = host.replace(/\/+$/, '')
-  if (!/^https?:\/\//.test(base)) return { ok: false, error: 'Host must be an http(s) URL' }
-  let res: Response
-  try {
-    res = await _fetch(`${base}/decide/?v=3`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: projectApiKey, distinct_id: 'operationkit-connection-check' }),
-    })
-  } catch {
-    return { ok: false, error: 'Could not reach PostHog host' }
+  let target = posthogTarget(host)
+  if (!target.ok) return { ok: false, error: target.error }
+  const send = _posthogFetch ?? guardedFetch({ timeoutMs: 15_000, maxBodyBytes: 1024 * 1024, maxRedirects: 0 })
+  let res: Response | null = null
+  let url = `${target.origin}/${target.path.slice(1)}${target.path ? '/' : ''}decide/?v=3`
+  for (let hop = 0; ; hop++) {
+    try {
+      res = await send(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ api_key: projectApiKey, distinct_id: 'operationkit-connection-check' }),
+        redirect: 'manual',
+      })
+    } catch (err) {
+      if (err instanceof BlockedUrlError) return { ok: false, error: 'PostHog host must resolve to a public internet address' }
+      return { ok: false, error: 'Could not reach PostHog host' }
+    }
+    const loc = [301, 302, 303, 307, 308].includes(res.status) ? res.headers.get('location') : null
+    if (!loc) break
+    if (hop >= MAX_POSTHOG_REDIRECTS) return { ok: false, error: 'PostHog host redirected too many times' }
+    let next: URL
+    try {
+      next = new URL(loc, url)
+    } catch {
+      return { ok: false, error: 'PostHog host sent an invalid redirect' }
+    }
+    // A redirect is a new destination: it must pass the same allowlist.
+    target = posthogTarget(`${next.protocol}//${next.host}`)
+    if (!target.ok) return { ok: false, error: `PostHog host redirected to a host that is not allowed (${next.host})` }
+    url = `${target.origin}/${next.pathname.slice(1)}${next.search}`
   }
   if (res.status === 401) return { ok: false, error: 'Invalid PostHog project API key' }
   if (!res.ok) return { ok: false, error: `PostHog API error (${res.status})` }
@@ -286,8 +354,10 @@ export async function connectPosthog(
   if (!v.ok) {
     return { error: v.error || 'PostHog validation failed' }
   }
+  const target = posthogTarget(host)
+  if (!target.ok) return { error: target.error }
   const config: PosthogConfig = {
-    host: host.replace(/\/+$/, ''),
+    host: `${target.origin}${target.path}`,
     project_api_key: projectApiKey,
     personal_api_key: personalApiKey || null,
   }

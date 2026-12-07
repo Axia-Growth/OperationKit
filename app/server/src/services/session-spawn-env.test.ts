@@ -114,7 +114,10 @@ describe('buildSpawnEnv — no-regression base block + obj-701130 git-author fal
   it('is identical across all 5 spawn kinds for a given homeDir (single source of truth)', () => {
     const kinds = ['worker', 'arena', 'followup', 'planner', 'reviewer'] as const
     const envs = kinds.map((k) => buildSpawnEnv({ objective: fakeObjective(), homeDir: HOME, sessionKind: k }))
-    for (const env of envs) expect(env).toEqual(expectedEnv(HOME))
+    // obj 901974: the reviewer's one difference — the org Supabase token is blanked.
+    envs.forEach((env, i) => expect(env).toEqual(
+      kinds[i] === 'reviewer' ? { ...expectedEnv(HOME), SUPABASE_ACCESS_TOKEN: '' } : expectedEnv(HOME),
+    ))
   })
 
   it('threads the per-site homeDir through unchanged (HOME differs, nothing else)', () => {
@@ -415,7 +418,9 @@ describe('buildSpawnEnv — linked GitHub + Google never put plaintext credentia
       expect(env.CC_GITHUB_BROKER).toBe('1')
       expect(env.CC_GOOGLE_BROKER).toBe('1')
       expect(env.CC_SESSION_TOKEN).toMatch(/^ccs_/)
-      expect(env.UNRELATED_API_KEY).toBe('kept')
+      // obj 901974: a reviewer holds no service secret, so an unrelated store key is
+      // withheld from it (the broker markers above still prove its GitHub works).
+      expect(env.UNRELATED_API_KEY).toBe(sessionKind === 'reviewer' ? undefined : 'kept')
       // Google is the broker's MCP endpoint, authenticated by the session's own token.
       const servers = JSON.parse(env.CC_WORKSPACE_MCP_SERVERS) as { key: string; url: string; headers: Record<string, string> }[]
       const g = servers.find(s => s.key === 'google-workspace')!

@@ -1,0 +1,59 @@
+{
+  "$comment": "Shape of the operator-only seed (obj 902485). Copy to seed.operator.json (or point SEED_OPERATOR_PATH at a file) to seed your own platforms. THIS EXAMPLE IS NEVER LOADED. Every section is optional; a missing file seeds nothing. Tokens ${PROJECTS_DIR} and ${AI_WORKSPACE_DIR} expand from config.ts. Rows are only seeded into workspaces that already exist, and never overwrite an existing row.",
+  "workspace_repos": [
+    {
+      "workspace": "acme",
+      "name": "acme-app",
+      "github": "your-org/acme-app",
+      "repo_path": "${PROJECTS_DIR}/acme-app",
+      "stack": ["react", "express", "sqlite"]
+    }
+  ],
+  "development_integrations": [
+    {
+      "workspace": "acme",
+      "status": "connected",
+      "config": {
+        "enabled": true,
+        "display_name": "Acme",
+        "repo": "your-org/acme-app",
+        "ingest_token_hash": "",
+        "ingest_token_prefix": "dvi_acme_",
+        "allowed_origins": [],
+        "allow_anonymous": false,
+        "feed_public": false,
+        "feed_categories": ["feature", "improvement", "fix"],
+        "notify": { "provider": "none" }
+      }
+    }
+  ],
+  "routines": [
+    {
+      "name": "acme-morning-briefing",
+      "cron_expr": "3 6 * * *",
+      "enabled": 0,
+      "resync_template": false,
+      "template": {
+        "title": "Morning briefing",
+        "description": "Summarise the board and write it to ${AI_WORKSPACE_DIR}/briefings/YYYY-MM-DD.md.",
+        "agent_context": "general",
+        "workspace": "acme",
+        "category": "operations",
+        "effort": "normal",
+        "type": "task"
+      }
+    }
+  ],
+  "dev_feedback_instances": [
+    {
+      "workspace": "acme",
+      "project": "acme-app",
+      "agentContext": "cto",
+      "baseUrlEnv": "ACME_DEV_FEEDBACK_BASE_URL",
+      "pendingPath": "/api/internal/dev-feedback/pending",
+      "syncPath": "/api/internal/dev-feedback/sync",
+      "secretEnv": "ACME_DEV_FEEDBACK_SECRET",
+      "statusPushIncludesId": true
+    }
+  ]
+}

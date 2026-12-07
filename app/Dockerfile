@@ -26,14 +26,9 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
 RUN curl -fsSL https://get.docker.com | sh 2>/dev/null || \
   (apt-get update && apt-get install -y docker.io && rm -rf /var/lib/apt/lists/*)
 
-# Doppler CLI is unused at runtime (native secrets store). Left installed so
-# this layer does not force an image rebuild. Remove on the next rebuild.
-RUN curl -Ls --tlsv1.2 --proto "=https" --retry 3 https://cli.doppler.com/install.sh | sh
-
-# Git identity for session commits
-RUN git config --system user.name "Command Center" \
-  && git config --system user.email "dev@example.com" \
-  && git config --system push.autoSetupRemote true
+# Git defaults for session pushes (commit identity is injected per-session via
+# GIT_AUTHOR_* / OK_FALLBACK_GIT_* — never bake an operator email into the image).
+RUN git config --system push.autoSetupRemote true
 
 # Create non-root user for Claude Code sessions
 RUN useradd -m -s /bin/bash ccuser
@@ -89,15 +84,15 @@ RUN curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/agy-install.sh 
 
 WORKDIR /app
 
-# Copy package files first for caching
-COPY package.json ./
+# Copy package files + lockfile first for caching and reproducible installs
+COPY package.json package-lock.json ./
 COPY shared/package.json ./shared/
 COPY server/package.json ./server/
 COPY client/package.json ./client/
 # obj 900816: .npmrc skips onnxruntime-node's ~400 MB CUDA download (embeddings run on CPU).
 COPY .npmrc ./
 
-RUN npm install
+RUN npm ci --include=dev
 
 # Copy source code
 COPY . .

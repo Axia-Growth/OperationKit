@@ -6,7 +6,7 @@ import { withSandboxCardGuard } from '../lib/card-session-scope.js'
 import { resolveWriteWorkspace } from '../services/workspaces.js'
 import { Router, type Request, type Response } from 'express'
 import type { Objective } from '@operationkit/shared'
-import { logActivity } from './feed.js'
+import { logActivity } from '../services/activity-log.js'
 import { isLocalhost } from '../lib/is-localhost.js'
 import { getDb } from '../db/index.js'
 import { ProgressValidationError, recordProgress } from '../services/objective-progress.js'
@@ -16,6 +16,7 @@ import { runFanoutTick } from '../services/fanout-runtime.js'
 import { buildProgressView, parseArtifactReadQuery, parseProgressQuery, sendArtifactError } from './objectives-progress.js'
 import { AccountabilityError, classifyObjective, isStepAdvance, recordMeaningfulProgress, setAccountability } from '../services/accountability.js'
 import { latestProgress } from '../services/objective-progress.js'
+import { asyncHandler } from '../lib/async-handler.js'
 
 function localOnly(req: Request, res: Response): boolean {
   if (isLocalhost(req)) return true
@@ -206,7 +207,7 @@ router.get('/objectives/:id/artifacts/file', withSandboxCardGuard((req, res) => 
 // Fan out: register already-created children (POST /api/internal/objectives with
 // parent_id) as a parallel group with a concurrency ceiling, and start the first
 // wave now. Later waves start from the poller as siblings finish.
-router.post('/objectives/:id/fanout', withSandboxCardGuard(async (req, res) => {
+router.post('/objectives/:id/fanout', withSandboxCardGuard(asyncHandler(async (req, res) => {
   if (!localOnly(req, res)) return
   const objective = loadObjective(req, res)
   if (!objective) return
@@ -222,6 +223,6 @@ router.post('/objectives/:id/fanout', withSandboxCardGuard(async (req, res) => {
     }
     throw err
   }
-}))
+})))
 
 }

@@ -10,6 +10,9 @@ import { fetchFlowRun } from '../../hooks/useFlows'
 import { Listbox, ListboxItem } from '@ui-sdk/react/listbox'
 import { Alert, Badge, Button, EmptyState, IconButton, Modal, Skeleton, SkeletonText, cn } from '../ui'
 import { formatCost, formatDateTime, formatDuration, friendlyError, humanize } from '../../lib/format'
+import { SegmentedControl } from '../ui/SegmentedControl'
+import { WorkflowMap } from '../workflow-map/WorkflowMap'
+import { routineToWorkflowMap, type RoutineMapInput } from '../../lib/workflow-map'
 
 /**
  * Jobs → Executions (obj 900676) — every recorded run of a routine or workflow, and
@@ -122,9 +125,12 @@ export function ExecutionsPanel({
   onClose,
   onOpenSession,
   onOpenDiagram,
+  routine,
 }: {
   target: ExecutionsTarget
   onClose: () => void
+  /** obj 902548: the routine itself, so the panel can draw it as a map (Runs | Map toggle). */
+  routine?: RoutineMapInput | null
   /** Open the card's session transcript (AI runs, script escalations). */
   onOpenSession?: (objectiveId: number) => void
   /** Open the workflow diagram (Jobs → Workflows). */
@@ -166,6 +172,8 @@ export function ExecutionsPanel({
   }, [anyActive])
 
   const current = useMemo(() => list?.find(e => e.key === selected) ?? null, [list, selected])
+  const [tab, setTab] = useState<'runs' | 'map'>('runs')
+  const routineMap = useMemo(() => (routine ? routineToWorkflowMap(routine) : null), [routine])
 
   return (
     <Modal
@@ -180,13 +188,33 @@ export function ExecutionsPanel({
           <div className="text-xs font-semibold uppercase tracking-eyebrow text-fg-3">Runs</div>
           <h2 id="executions-title" className="truncate text-lg font-semibold text-fg-0" title={target.title}>{target.title}</h2>
         </div>
-        <IconButton label="Close" onClick={onClose}>
-          <X aria-hidden="true" className="h-4 w-4" />
-        </IconButton>
+        <div className="flex shrink-0 items-center gap-2">
+          {routineMap && (
+            <SegmentedControl
+              label="Runs or map"
+              items={[{ key: 'runs', label: 'Runs' }, { key: 'map', label: 'Map' }]}
+              value={tab}
+              onChange={k => setTab(k === 'map' ? 'map' : 'runs')}
+            />
+          )}
+          <IconButton label="Close" onClick={onClose}>
+            <X aria-hidden="true" className="h-4 w-4" />
+          </IconButton>
+        </div>
       </div>
 
       {error && <Alert tone="alarm" title="Could not load runs" className="m-3"><ErrorBody error={error} /></Alert>}
 
+      {routineMap && tab === 'map' ? (
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4" data-testid="routine-map">
+          <WorkflowMap map={routineMap} />
+          {routine?.kind === 'flow' && routine.flow_id != null && onOpenDiagram && (
+            <Button variant="secondary" size="sm" onClick={() => onOpenDiagram(routine.flow_id!)}>
+              <Workflow aria-hidden="true" className="h-3.5 w-3.5" /> Open the workflow's own map
+            </Button>
+          )}
+        </div>
+      ) : (
       <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
         {/* Run list */}
         <nav aria-label="Runs" className="max-h-[38vh] shrink-0 overflow-y-auto border-b border-line sm:max-h-none sm:w-[300px] sm:border-b-0 sm:border-r">
@@ -242,6 +270,7 @@ export function ExecutionsPanel({
           ) : null}
         </section>
       </div>
+      )}
     </Modal>
   )
 }

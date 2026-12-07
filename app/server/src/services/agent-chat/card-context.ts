@@ -24,6 +24,7 @@
 // Everything is read-only and size-bounded. Visibility is the CALLER's job:
 // each caller has already decided the person (and bot) may see the card.
 import type { Database } from 'better-sqlite3'
+import { clip } from '@operationkit/shared'
 import {
   DENY_CHOICE,
   OWN_ANSWER_CHOICE,
@@ -40,15 +41,13 @@ import { buildThreadTimeline } from '../thread-timeline.js'
 import { cardOwnerBot, cardOwnerResolver, ownerHasSlug, type CardOwnerBot } from '../bots/card-owner.js'
 import { listGrantsForBot } from '../delegated-approvals.js'
 
-function clip(text: unknown, max: number): string | null {
+function clipField(text: unknown, max: number): string | null {
   if (text === null || text === undefined) return null
-  const s = String(text).trim()
-  if (!s) return null
-  return s.length > max ? `${s.slice(0, max)}… (clipped)` : s
+  return clip(String(text), max, { trim: true, fitWithinMax: false, suffix: '… (clipped)' }) || null
 }
 
 function oneLine(text: unknown, max: number): string {
-  return (clip(String(text ?? '').replace(/\s+/g, ' '), max) ?? '')
+  return (clipField(String(text ?? '').replace(/\s+/g, ' '), max) ?? '')
 }
 
 // ── decisions ──
@@ -98,18 +97,18 @@ export function toBotDecision(d: DecisionView, full: boolean): BotDecisionView {
     chosen: d.chosen,
     chosen_label: chosenOptionLabel(d),
     answer: chosenLabel(d.briefing, d.chosen, d.decision_note),
-    decision_note: clip(d.decision_note, full ? 1500 : 400),
+    decision_note: clipField(d.decision_note, full ? 1500 : 400),
     decided_by: d.decided_by,
     decided_at: d.decided_at ? `${d.decided_at} UTC` : null,
     outcome: d.outcome,
-    outcome_text: clip(d.outcome_text, full ? 600 : 300),
+    outcome_text: clipField(d.outcome_text, full ? 600 : 300),
     raised_by: d.agent_slug,
     raised_at: `${d.created_at} UTC`,
   }
   if (d.withdrawn_reason) out.withdrawn_reason = oneLine(d.withdrawn_reason, 200)
   if (full) {
-    out.context = clip(d.briefing.context, 800)
-    out.recommended_why = clip(d.briefing.recommended_why, 300)
+    out.context = clipField(d.briefing.context, 800)
+    out.recommended_why = clipField(d.briefing.recommended_why, 300)
     out.questions = d.thread.slice(-6).map(m => ({ role: m.role, author: m.author, text: oneLine(m.body, 400), at: `${m.created_at} UTC` }))
   }
   return out
@@ -178,10 +177,10 @@ export function cardThreadForBot(db: Database, card: { id: number; session_id: s
   for (const seg of buildThreadTimeline(messages)) {
     if (seg.type === 'actions') continue
     const at = seg.timestamp
-    if (seg.type === 'summary') out.push({ kind: 'summary', at, text: clip(seg.text, max) ?? '' })
-    else if (seg.type === 'divider') out.push({ kind: 'message', at, from: senderLabel(seg), ...(seg.queued ? { queued: true } : {}), text: clip(seg.text, max) ?? '' })
-    else if (seg.type === 'question') out.push({ kind: 'question', at, text: clip(seg.text, max) ?? '' })
-    else if (seg.type === 'error') out.push({ kind: 'error', at, text: clip(seg.text, Math.min(max, 300)) ?? '' })
+    if (seg.type === 'summary') out.push({ kind: 'summary', at, text: clipField(seg.text, max) ?? '' })
+    else if (seg.type === 'divider') out.push({ kind: 'message', at, from: senderLabel(seg), ...(seg.queued ? { queued: true } : {}), text: clipField(seg.text, max) ?? '' })
+    else if (seg.type === 'question') out.push({ kind: 'question', at, text: clipField(seg.text, max) ?? '' })
+    else if (seg.type === 'error') out.push({ kind: 'error', at, text: clipField(seg.text, Math.min(max, 300)) ?? '' })
   }
   return out.slice(-limit)
 }
@@ -234,7 +233,7 @@ export function cardOwnerAndGrants(db: Database, card: { id: number; workspace: 
 /** A hold that reads as "waiting on this card's decision / the owner's go-ahead". Used to say so plainly in reads. */
 export function holdView(queueHold: unknown, blockedBy: unknown): { queue_hold: string | null; blocked_by: number | null } {
   const b = Number(blockedBy)
-  return { queue_hold: clip(queueHold, 600), blocked_by: Number.isInteger(b) && b > 0 ? b : null }
+  return { queue_hold: clipField(queueHold, 600), blocked_by: Number.isInteger(b) && b > 0 ? b : null }
 }
 
 // ── the per-turn prompt block ──

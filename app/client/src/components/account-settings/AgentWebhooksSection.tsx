@@ -5,7 +5,7 @@
  * events to send, a test button and the recent delivery log.
  */
 import { useEffect, useState } from 'react'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
 import { useConfirm } from '../ui'
 // Direct module paths (not the '../ui' barrel) so suites that mock the barrel
 // with only useConfirm still render this card.
@@ -13,7 +13,7 @@ import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Skeleton } from '../../components/ui/Skeleton'
 import { cn } from '../../components/ui/cn'
-import { formatDateTime, humanize } from '../../lib/format'
+import { errText, formatDateTime, humanize } from '../../lib/format'
 import { Alert } from '../ui/Alert'
 import { Checkbox, Field, Input } from '../ui/Field'
 import { EmptyState } from '../ui/EmptyState'
@@ -27,11 +27,6 @@ import {
   type AgentWebhookDelivery,
   type AgentWebhookEvent,
 } from '@operationkit/shared'
-
-function errorText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return (err.body as { error?: string })?.error || err.message
-  return err instanceof Error ? err.message : fallback
-}
 
 type TestResult = { delivered: boolean; status_code: number | null; error: string | null }
 
@@ -64,7 +59,7 @@ export function AgentWebhooksSection() {
         setKeys(active)
         await Promise.all(active.map(k => loadHook(k.id)))
       } catch (err) {
-        setError(errorText(err, 'Failed to load agent keys'))
+        setError(errText(err, 'Failed to load agent keys'))
         setKeys([])
       }
     })()
@@ -220,7 +215,7 @@ function WebhookEditor({
       }
       void loadDeliveries()
     } catch (err) {
-      setError(errorText(err, 'Save failed'))
+      setError(errText(err, 'Save failed'))
     } finally {
       setSaving(false)
     }
@@ -258,7 +253,7 @@ function WebhookEditor({
       setTest(res ?? null)
       void loadDeliveries()
     } catch (err) {
-      setError(errorText(err, 'Test failed'))
+      setError(errText(err, 'Test failed'))
     } finally {
       setTesting(false)
     }
@@ -278,7 +273,7 @@ function WebhookEditor({
       await api.del(`/auth/agent-keys/${keyId}/webhook`)
       onSaved(null)
     } catch (err) {
-      setError(errorText(err, 'Remove failed'))
+      setError(errText(err, 'Remove failed'))
       setRemoving(false)
     }
   }

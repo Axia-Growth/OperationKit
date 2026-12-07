@@ -3,8 +3,15 @@ import type {
   FlowApprovalDecision, FlowDetailResponse, FlowListResponse, FlowLiveEvent, FlowNodeInspectResponse, FlowRunDetailResponse,
   FlowRunSummary, FlowRunsResponse, FlowSelfTest, FlowSummary, FlowToolsResponse, FlowUnknownOutcomeDecision,
 } from '../../../shared/flow/api'
-import { subscribeServerMessages } from './useWebSocket'
 import type { FlowApprovals } from '../../../shared/flow/types'
+import { api, ApiError } from '../lib/api'
+import { subscribeServerMessages } from './useWebSocket'
+
+/** Extract a typed JSON body from an ApiError, or an empty object when none was parsed. */
+function errorBody<T extends object>(e: unknown): Partial<T> {
+  if (e instanceof ApiError && e.body && typeof e.body === 'object') return e.body as Partial<T>
+  return {}
+}
 
 /**
  * Workflows (okflow/1) for Jobs → Workflows and the workflow rows in the Jobs
@@ -32,18 +39,13 @@ export function useFlows(): UseFlowsResult {
 
   const refresh = useCallback(async () => {
     try {
-      const [rf, rr] = await Promise.all([
-        fetch('/api/flows', { credentials: 'include' }),
-        fetch('/api/flows/runs?limit=200', { credentials: 'include' }),
+      const [f, r] = await Promise.all([
+        api.get<FlowListResponse>('/flows'),
+        api.get<FlowRunsResponse>('/flows/runs?limit=200').catch(() => null),
       ])
-      if (!rf.ok) throw new Error(`HTTP ${rf.status}`)
-      const f = (await rf.json()) as FlowListResponse
       setFlows(Array.isArray(f.flows) ? f.flows : [])
       setFlowsEnabled(!!f.flows_enabled)
-      if (rr.ok) {
-        const r = (await rr.json()) as FlowRunsResponse
-        setRuns(Array.isArray(r.runs) ? r.runs : [])
-      }
+      if (r) setRuns(Array.isArray(r.runs) ? r.runs : [])
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load workflows')
@@ -61,16 +63,18 @@ export function useFlows(): UseFlowsResult {
 
   const runNow = useCallback(async (flowId: number) => {
     try {
-      const r = await fetch(`/api/flows/${flowId}/runs`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ payload: {} }),
-      })
-      const body = (await r.json().catch(() => ({}))) as { ok?: boolean; reason?: string; error?: string; run_id?: number }
+      const body = await api.post<{ ok?: boolean; reason?: string; error?: string; run_id?: number }>(
+        `/flows/${flowId}/runs`,
+        { payload: {} },
+      )
       void refresh()
-      return { ok: r.status === 201, reason: body.reason || body.error, run_id: body.run_id }
+      return { ok: body.ok !== false, reason: body.reason || body.error, run_id: body.run_id }
     } catch (e) {
+      if (e instanceof ApiError) {
+        const body = errorBody<{ reason?: string; error?: string; run_id?: number }>(e)
+        void refresh()
+        return { ok: false, reason: body.reason || body.error || e.message, run_id: body.run_id }
+      }
       return { ok: false, reason: e instanceof Error ? e.message : 'Run failed' }
     }
   }, [refresh])
@@ -89,12 +93,15 @@ export function useFlowDetail(flowId: number | null, version?: number | null) {
     setLoading(true)
     try {
       const q = version != null ? `?version=${version}` : ''
-      const r = await fetch(`/api/flows/${flowId}${q}`, { credentials: 'include' })
-      if (!r.ok) throw new Error(r.status === 403 ? 'No access to this workflow’s workspace' : `HTTP ${r.status}`)
-      setDetail((await r.json()) as FlowDetailResponse)
+      const data = await api.get<FlowDetailResponse>(`/flows/${flowId}${q}`)
+      setDetail(data)
       setError(null)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load workflow')
+      if (e instanceof ApiError && e.status === 403) {
+        setError('No access to this workflow’s workspace')
+      } else {
+        setError(e instanceof Error ? e.message : 'Failed to load workflow')
+      }
     } finally {
       setLoading(false)
     }
@@ -106,9 +113,7 @@ export function useFlowDetail(flowId: number | null, version?: number | null) {
 
 /** GET /api/flows/:id/runs/:runId (step rows + Mermaid overlay for that run). */
 export async function fetchFlowRun(flowId: number, runId: number): Promise<FlowRunDetailResponse> {
-  const r = await fetch(`/api/flows/${flowId}/runs/${runId}`, { credentials: 'include' })
-  if (!r.ok) throw new Error(`HTTP ${r.status}`)
-  return (await r.json()) as FlowRunDetailResponse
+  return api.get<FlowRunDetailResponse>(`/flows/${flowId}/runs/${runId}`)
 }
 
 /** POST /api/flows/:id/test — self-test one version (B5). `dry` never calls out. */
@@ -117,15 +122,16 @@ export async function runFlowSelfTest(
   args: { version: number; mode: 'dry' | 'test' },
 ): Promise<{ ok: boolean; self_test?: FlowSelfTest; reason?: string }> {
   try {
-    const r = await fetch(`/api/flows/${flowId}/test`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(args),
-    })
-    const body = (await r.json().catch(() => ({}))) as { self_test?: FlowSelfTest; reason?: string; error?: string }
-    return { ok: r.ok, self_test: body.self_test, reason: body.reason || body.error }
+    const body = await api.post<{ self_test?: FlowSelfTest; reason?: string; error?: string }>(
+      `/flows/${flowId}/test`,
+      args,
+    )
+    return { ok: true, self_test: body.self_test, reason: body.reason || body.error }
   } catch (e) {
+    if (e instanceof ApiError) {
+      const body = errorBody<{ self_test?: FlowSelfTest; reason?: string; error?: string }>(e)
+      return { ok: false, self_test: body.self_test, reason: body.reason || body.error || e.message }
+    }
     return { ok: false, reason: e instanceof Error ? e.message : 'Self-test failed to start' }
   }
 }
@@ -139,15 +145,16 @@ export async function publishFlow(
   args: { version: number; approve: string[]; confirm_end_condition?: true },
 ): Promise<{ ok: boolean; reason?: string; error?: string; approvals?: FlowApprovals }> {
   try {
-    const r = await fetch(`/api/flows/${flowId}/publish`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(args),
-    })
-    const body = (await r.json().catch(() => ({}))) as { reason?: string; error?: string; approvals?: FlowApprovals }
-    return { ok: r.ok, reason: body.reason, error: body.error, approvals: body.approvals }
+    const body = await api.post<{ reason?: string; error?: string; approvals?: FlowApprovals }>(
+      `/flows/${flowId}/publish`,
+      args,
+    )
+    return { ok: true, reason: body.reason, error: body.error, approvals: body.approvals }
   } catch (e) {
+    if (e instanceof ApiError) {
+      const body = errorBody<{ reason?: string; error?: string; approvals?: FlowApprovals }>(e)
+      return { ok: false, reason: body.reason, error: body.error || e.message, approvals: body.approvals }
+    }
     return { ok: false, error: e instanceof Error ? e.message : 'Publish failed' }
   }
 }
@@ -162,15 +169,13 @@ export async function answerFlowApproval(
   args: { decision: FlowApprovalDecision; node_id?: string; iteration?: number; note?: string },
 ): Promise<{ ok: boolean; error?: string }> {
   try {
-    const r = await fetch(`/api/flows/${flowId}/runs/${runId}/approval`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(args),
-    })
-    const body = (await r.json().catch(() => ({}))) as { error?: string; reason?: string }
-    return { ok: r.ok, error: r.ok ? undefined : body.error || body.reason || `HTTP ${r.status}` }
+    await api.post(`/flows/${flowId}/runs/${runId}/approval`, args)
+    return { ok: true }
   } catch (e) {
+    if (e instanceof ApiError) {
+      const body = errorBody<{ error?: string; reason?: string }>(e)
+      return { ok: false, error: body.error || body.reason || `HTTP ${e.status}` }
+    }
     return { ok: false, error: e instanceof Error ? e.message : 'Request failed' }
   }
 }
@@ -182,15 +187,13 @@ export async function confirmFlowOutcome(
   args: { node_id: string; outcome: FlowUnknownOutcomeDecision },
 ): Promise<{ ok: boolean; error?: string }> {
   try {
-    const r = await fetch(`/api/flows/${flowId}/runs/${runId}/outcome`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(args),
-    })
-    const body = (await r.json().catch(() => ({}))) as { error?: string; reason?: string }
-    return { ok: r.ok, error: r.ok ? undefined : body.error || body.reason || `HTTP ${r.status}` }
+    await api.post(`/flows/${flowId}/runs/${runId}/outcome`, args)
+    return { ok: true }
   } catch (e) {
+    if (e instanceof ApiError) {
+      const body = errorBody<{ error?: string; reason?: string }>(e)
+      return { ok: false, error: body.error || body.reason || `HTTP ${e.status}` }
+    }
     return { ok: false, error: e instanceof Error ? e.message : 'Request failed' }
   }
 }
@@ -204,12 +207,17 @@ export async function fetchFlowNode(
   args: { nodeId: string; runId?: number | null; version?: number | null },
 ): Promise<FlowNodeInspectResponse> {
   const node = encodeURIComponent(args.nodeId)
-  const url = args.runId != null
-    ? `/api/flows/${flowId}/runs/${args.runId}/nodes/${node}`
-    : `/api/flows/${flowId}/nodes/${node}${args.version != null ? `?version=${args.version}` : ''}`
-  const r = await fetch(url, { credentials: 'include' })
-  if (!r.ok) throw new Error(r.status === 403 ? 'No access to this workflow’s workspace' : `HTTP ${r.status}`)
-  return (await r.json()) as FlowNodeInspectResponse
+  const path = args.runId != null
+    ? `/flows/${flowId}/runs/${args.runId}/nodes/${node}`
+    : `/flows/${flowId}/nodes/${node}${args.version != null ? `?version=${args.version}` : ''}`
+  try {
+    return await api.get<FlowNodeInspectResponse>(path)
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 403) {
+      throw new Error('No access to this workflow’s workspace')
+    }
+    throw e
+  }
 }
 
 /**
@@ -255,16 +263,14 @@ export async function updateFlowDetails(
   body: { notes?: string; tools?: string[] },
 ): Promise<{ ok: true; flow: FlowSummary } | { ok: false; error: string }> {
   try {
-    const r = await fetch(`/api/flows/${flowId}`, {
-      method: 'PATCH',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
-    const json = (await r.json().catch(() => ({}))) as { flow?: FlowSummary; error?: string }
-    if (!r.ok || !json.flow) return { ok: false, error: json.error || `HTTP ${r.status}` }
+    const json = await api.patch<{ flow?: FlowSummary; error?: string }>(`/flows/${flowId}`, body)
+    if (!json.flow) return { ok: false, error: json.error || 'Request failed' }
     return { ok: true, flow: json.flow }
   } catch (e) {
+    if (e instanceof ApiError) {
+      const errBody = errorBody<{ error?: string }>(e)
+      return { ok: false, error: errBody.error || `HTTP ${e.status}` }
+    }
     return { ok: false, error: e instanceof Error ? e.message : 'Request failed' }
   }
 }
@@ -276,11 +282,16 @@ export async function updateFlowDetails(
  */
 export async function fetchFlowTools(workspace: string): Promise<{ ok: true; data: FlowToolsResponse } | { ok: false; error: string }> {
   try {
-    const r = await fetch(`/api/flows/tools?workspace=${encodeURIComponent(workspace)}`, { credentials: 'include' })
-    const json = (await r.json().catch(() => ({}))) as Partial<FlowToolsResponse> & { error?: string }
-    if (!r.ok || !Array.isArray(json.tools)) return { ok: false, error: json.error || `HTTP ${r.status}` }
+    const json = await api.get<Partial<FlowToolsResponse> & { error?: string }>(
+      `/flows/tools?workspace=${encodeURIComponent(workspace)}`,
+    )
+    if (!json || !Array.isArray(json.tools)) return { ok: false, error: json?.error || 'Request failed' }
     return { ok: true, data: json as FlowToolsResponse }
   } catch (e) {
+    if (e instanceof ApiError) {
+      const errBody = errorBody<{ error?: string }>(e)
+      return { ok: false, error: errBody.error || `HTTP ${e.status}` }
+    }
     return { ok: false, error: e instanceof Error ? e.message : 'Request failed' }
   }
 }
@@ -292,16 +303,17 @@ export async function setFlowToolEnabled(
   enabled: boolean,
 ): Promise<{ ok: true; data: FlowToolsResponse } | { ok: false; error: string }> {
   try {
-    const r = await fetch(`/api/flows/tools/${encodeURIComponent(slug)}/enabled`, {
-      method: 'PUT',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspace, enabled }),
-    })
-    const json = (await r.json().catch(() => ({}))) as Partial<FlowToolsResponse> & { error?: string }
-    if (!r.ok || !Array.isArray(json.tools)) return { ok: false, error: json.error || `HTTP ${r.status}` }
+    const json = await api.put<Partial<FlowToolsResponse> & { error?: string }>(
+      `/flows/tools/${encodeURIComponent(slug)}/enabled`,
+      { workspace, enabled },
+    )
+    if (!json || !Array.isArray(json.tools)) return { ok: false, error: json?.error || 'Request failed' }
     return { ok: true, data: json as FlowToolsResponse }
   } catch (e) {
+    if (e instanceof ApiError) {
+      const errBody = errorBody<{ error?: string }>(e)
+      return { ok: false, error: errBody.error || `HTTP ${e.status}` }
+    }
     return { ok: false, error: e instanceof Error ? e.message : 'Request failed' }
   }
 }

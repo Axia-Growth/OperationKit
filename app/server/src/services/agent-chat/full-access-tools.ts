@@ -42,20 +42,23 @@
 // read as the owner's approval; approvals stay with delegation_grants.
 import fs from 'fs'
 import path from 'path'
-import { FULL_ACCESS_PERMANENT_EXCLUSIONS, getInitialStatus, validateOwnerBot, type Objective } from '@operationkit/shared'
+import { clip, FULL_ACCESS_PERMANENT_EXCLUSIONS, getInitialStatus, type Objective } from '@operationkit/shared'
 import { getDb } from '../../db/index.js'
 import { depthForParent } from '../../lib/objective-depth.js'
 import { internalApiHeaders } from '../../lib/internal-api-headers.js'
 import { containedIn, realpathOrNull, workspaceScopeRoots } from '../../lib/kb-workspace-scope.js'
-import { checkAgentInWorkspacePool, setAssignees } from '../../routes/objectives-helpers.js'
-import { logActivity } from '../../routes/feed.js'
+import { checkAgentInWorkspacePool, setAssignees } from '../objectives-helpers.js'
+import { logActivity } from '../activity-log.js'
 import { broadcast } from '../../ws/index.js'
 import { workspaceKbRoot } from '../doc-ingest/kb-paths.js'
 import { userHasWorkspace } from '../../middleware/workspace.js'
 import type { ChatAgent } from './agent-defs.js'
 import { fullAccessActive, getFullAccess, listFullAccess, protectedCardRefusal, protectedPrTextRefusal, writeFullAccessAudit } from './bot-full-access.js'
 import { botGrantedWorkspace, botMayUseWorkspace, highAgencyRoutineSlug, personaOwnershipBlocked } from './bot-workspaces.js'
-import { chatCardModel, chatOwnerBotName, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tools.js'
+import { chatCardModel, chatOwnerBotName } from './board-read-tools.js'
+import { effectiveTools, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tool-types.js'
+import { linkFiledCard, loopForChatTool } from './loop-tools.js'
+import { LoopError } from '../loops/core.js'
 import { agentExists } from '../agent-registry.js'
 import { botForAgentSlug } from '../bots/bot-registry.js'
 import { publicCardUrl } from '../../lib/public-url.js'
@@ -130,7 +133,7 @@ export const hostFullAccessHost: FullAccessHost = {
     const db = getDb()
     const { sessionCapReached, SESSION_CAP_ERROR } = await import('../../lib/session-cap.js')
     if (sessionCapReached(db)) return { id: objectiveId, ok: false, code: 'spawn_failed', detail: SESSION_CAP_ERROR }
-    const { defaultAiReviewDeps } = await import('../../routes/internal-ai-review.js')
+    const { defaultAiReviewDeps } = await import('../ai-review-service.js')
     return requestAiReview(db, objectiveId, defaultAiReviewDeps(), opts)
   },
 }
@@ -244,7 +247,7 @@ const FULL_ACCESS_SPECS: ToolSpec[] = [
     obj({ id: { type: 'integer' }, message: { type: 'string', description: 'What the worker should know or do next.' } }, ['id', 'message'])),
   fn('card_restart', 'Full access: restart any card in the workspace (move it back to working, which starts its worker). The board\'s own rules still apply: a locked or human-closed card is not reopened.',
     obj({ id: { type: 'integer' }, message: { type: 'string', description: 'Optional instruction to restart it with.' } }, ['id'])),
-  fn('card_request_review', 'Full access: ask for an AI review of YOUR OWN card (one you own) when it sits in review with a pull request and no review verdict. It does not re-run the work. Refused for another bot\'s card, a protected card, a card that already has a verdict, and once the card has used its review rounds.',
+  fn('card_request_review', 'Full access: ask for an AI review of YOUR OWN card (one you own) when it sits in review with a pull request and either no review verdict or a verdict for an older commit (the pull request moved since that review). It does not re-run the work. Refused for another bot\'s card, a protected card, a card whose verdict is already for the pull request\'s current commit, and once the card has used its review rounds.',
     obj({ id: { type: 'integer' }, note: { type: 'string', description: 'Why it needs a review now (kept in the log).' } }, ['id'])),
   fn('workflow_list', 'Full access: list the workspace\'s workflows (id, name, status, published and latest version).', obj({ workspace: WS_ARG })),
   fn('workflow_read', 'Full access: read one workflow: its details and the latest version\'s definition.', obj({ id: { type: 'integer' } }, ['id'])),
@@ -274,6 +277,7 @@ const FULL_ACCESS_SPECS: ToolSpec[] = [
       workspace: WS_ARG,
       idempotency_key: { type: 'string', description: 'One key per session you intend to start (any short unique string, no spaces). Reuse it word for word if you call again for the SAME work: you get the card already filed, never a second one.' },
       file_anyway: { type: 'boolean', description: 'Only after a result said "possible duplicate #N" and you checked that card is different work: true files the new card anyway.' },
+      loop_id: { type: 'integer', description: 'The loop (L-<id>) this session does work for. The card is linked to it when it is filed. The loop must be yours and in this workspace. Only while loops are switched on.' },
     }, ['project', 'title', 'description'])),
   // obj 901389. Named without "deploy" on purpose: no tool a bot is offered names
   // merge / deploy / approve / migrate (bot-full-access.test.ts pins that), and
@@ -407,9 +411,9 @@ export function botOwnershipRefusal(slug: string, workspace: string, project?: s
   return checkAgentInWorkspacePool(workspace, slug, project ?? null)
 }
 
-function clip(text: unknown, max: number): string | null {
+function clipField(text: unknown, max: number): string | null {
   if (typeof text !== 'string' || !text) return null
-  return text.length > max ? `${text.slice(0, max)}… [cut]` : text
+  return clip(text, max, { fitWithinMax: false, suffix: '… [cut]' })
 }
 
 function str(args: Record<string, unknown>, key: string, required = false): string {
@@ -486,9 +490,9 @@ async function routineView(r: RoutineRow, full: boolean) {
       ? {
           agent: typeof tpl.agent_context === 'string' ? tpl.agent_context : null,
           project: typeof tpl.project === 'string' ? tpl.project : null,
-          description: clip(tpl.description, 8000),
+          description: clipField(tpl.description, 8000),
           // A script task's command runs on the host; it is shown so the bot can explain the task, never edited here.
-          ...(routineKind(r) === 'script' ? { script_command: clip(r.script_command, 2000) } : {}),
+          ...(routineKind(r) === 'script' ? { script_command: clipField(r.script_command, 2000) } : {}),
         }
       : {}),
   }
@@ -571,11 +575,11 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
           has_blockers: Number(c.has_blockers) > 0,
           pr_url: c.pr_url ?? null,
           ai_review_verdict: c.ai_review_verdict ?? null,
-          ai_review_findings: clip(r.ai_review_findings, 3000),
-          description: clip(c.description, 8000),
-          completion_goal: clip(r.completion_goal, 3000),
-          acceptance_criteria: clip(typeof r.acceptance_criteria === 'string' ? r.acceptance_criteria : JSON.stringify(r.acceptance_criteria ?? null), 3000),
-          latest_result: clip(c.last_session_summary, 6000),
+          ai_review_findings: clipField(r.ai_review_findings, 3000),
+          description: clipField(c.description, 8000),
+          completion_goal: clipField(r.completion_goal, 3000),
+          acceptance_criteria: clipField(typeof r.acceptance_criteria === 'string' ? r.acceptance_criteria : JSON.stringify(r.acceptance_criteria ?? null), 3000),
+          latest_result: clipField(c.last_session_summary, 6000),
           // obj 901277: what the bot needs to say where the card REALLY stands —
           // the holds, who owns it (and what that bot may approve here), every
           // decision with the answer, and the recent thread incl. the follow-up
@@ -702,7 +706,9 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
       if (!r.ok) {
         const why: Record<string, string> = {
           not_in_review: `it is ${c.status}, not in review`,
-          has_verdict: `it already has a review verdict (${c.ai_review_verdict})`,
+          has_verdict: `it already has a review verdict (${c.ai_review_verdict}) and there is no record of which commit that review read`,
+          same_head: `its review verdict (${c.ai_review_verdict}) is already for the pull request's current commit`,
+          head_unreadable: `it has a review verdict (${c.ai_review_verdict}) and the pull request's current commit could not be read`,
           no_pr: 'it has no pull request linked',
           pr_not_open: `its pull request is ${r.detail ?? 'not open'}`,
           delegator: 'it is a delegator card', strategy: 'it is a Strategy', routine: 'it is a scheduled-task run',
@@ -754,7 +760,7 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
         return {
           result: {
             id: flow.id, slug: flow.slug, name: flow.name, workspace: flow.workspace, status: flow.status,
-            published_version: flow.published_version, latest_version: latest, notes: clip(flow.notes, 4000),
+            published_version: flow.published_version, latest_version: latest, notes: clipField(flow.notes, 4000),
             definition: cut ? json : def,
             ...(cut ? { truncated: true } : {}),
           },
@@ -865,7 +871,6 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
     case 'bot_run_history': {
       const ws = requireWorkspace(ctx, fnName, args.workspace)
       const { listAgents } = await import('./engine.js')
-      const { effectiveTools } = await import('./tools.js')
       const { getHighAgency } = await import('./high-agency.js')
       // Only bots that may work in THIS workspace: Full access is a workspace's view, not the install's.
       const bots = listAgents().agents.filter(a => botMayUseWorkspace(a.slug, ws))
@@ -879,7 +884,7 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
       }
       if (fnName === 'bot_list') {
         const list = bots.map(a => ({
-          slug: a.slug, name: a.name, description: clip(a.description, 300), provider: a.provider, model: a.model,
+          slug: a.slug, name: a.name, description: clipField(a.description, 300), provider: a.provider, model: a.model,
           tools: effectiveTools(a), full_access_here: fullAccessActive(a.slug, ws, now), high_agency: { enabled: ha(a.slug).enabled, level: ha(a.slug).level },
         }))
         return { result: { workspace: ws, bots: list }, summary: `Listed bots in ${ws} (${list.length})` }
@@ -893,7 +898,7 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
           result: {
             slug: bot.slug, name: bot.name, description: bot.description, source: bot.source, version: bot.version,
             provider: bot.provider, model: bot.model, tools: effectiveTools(bot), knowledge_folders: bot.knowledge_folders,
-            instructions: clip(bot.system_prompt, 8000),
+            instructions: clipField(bot.system_prompt, 8000),
             overrides: bot.config ? { name: bot.config.name, provider: bot.config.provider, model: bot.config.model, tools: bot.config.tools, all_tools: bot.config.all_tools, updated_by: bot.config.updated_by, updated_at: bot.config.updated_at } : null,
             full_access_here: fullAccessActive(bot.slug, ws, now),
             high_agency: ha(bot.slug),
@@ -926,6 +931,11 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
 
     case 'repo_session_start': {
       const ws = requireWorkspace(ctx, fnName, args.workspace)
+      // obj 902221: a session filed for a loop is linked to it in the filing transaction (owner bot only).
+      const loop = args.loop_id == null || args.loop_id === '' ? null : loopForChatTool(ctx, args.loop_id, 'owner')
+      if (loop && loop.workspace !== ws) {
+        throw new ToolUseError(`Loop L-${loop.id} is in ${loop.workspace}, not ${ws}. Start the session in ${loop.workspace}, or leave loop_id out. Nothing was filed.`)
+      }
       const project = str(args, 'project', true)
       const title = str(args, 'title', true).slice(0, 200)
       // obj 901496: same card brief as create_objective (one composer, one column).
@@ -1012,6 +1022,14 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
         const id = Number(info.lastInsertRowid)
         db.prepare('INSERT INTO agent_chat_cards (objective_id, user_id, agent_slug) VALUES (?, ?, ?)').run(id, ctx.userId, ctx.agent.slug)
         recordFiledKeys(db, who, [fingerprint, ...(given ? [explicitKey(given)] : [])], id, fingerprint)
+        if (loop) {
+          try {
+            linkFiledCard(ctx, loop.id, id)
+          } catch (err) {
+            if (err instanceof LoopError) throw new ToolUseError(`${err.message}. Nothing was filed.`)
+            throw err
+          }
+        }
         return id
       })()
       broadcastCard(cardId)
@@ -1025,6 +1043,7 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
           project,
           workspace: ws,
           status: row?.status ?? 'queue',
+          ...(loop ? { loop_id: loop.id } : {}),
           reused: false,
           started: started.ok,
           note: started.ok

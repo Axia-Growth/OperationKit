@@ -36,7 +36,7 @@ You should not have to manage any of this by hand. It is built in:
 | **Context** | A knowledge base (**Context** in the top bar) of the client's own files (Excel, CSV, PDF, Word, chat exports, call transcripts) compiled into linked notes, with every answer citing its source. Each card gets the relevant part of it automatically. Plain markdown, so it opens in Obsidian or any editor. |
 | **Breakdown and orchestration** | The Planning stage turns a stated outcome into a plan and acceptance criteria for you to approve. A card can fan out into child cards that run in parallel and roll their results back up. |
 | **Verification** | An independent AI reviewer grades every finished card against its criteria, and code changes ship as pull requests behind the client's CI checks. "Done" means checked, not "the agent said so". |
-| **Memory** | Each card keeps working notes across restarts and a final deliverable for the reviewer. Bots can keep their own notes, open loops and a journal. |
+| **Memory** | Each card keeps working notes across restarts and a final deliverable for the reviewer. Bots can keep their own notes and a journal, and own loops: projects with one goal that a person signs off. |
 | **Automations** | Recurring work runs on a schedule from **Workflows**; every run is a card with the same review and history. |
 | **Connections** | Link GitHub and Google Workspace once in Settings, add remote MCP servers, and store API keys in an encrypted secrets store. Agents use them by name and never see the values. |
 | **Decisions** | When a job needs a person, it raises one short briefing (context, one question, options, a recommendation) in **Needs you**, not a wall of text. |

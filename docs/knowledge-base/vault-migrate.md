@@ -76,6 +76,7 @@ Nothing outside the folder given to `--workspace` is ever written.
 | `--map <file.csv>` | The mapping file. Required. It can live anywhere. |
 | `--apply` | Write the changes. Without it the run is a dry run. |
 | `--json` | Print the report as JSON. |
+| `--no-reindex` | Skip notifying `noteKbChanged` after `--apply`. |
 | `--workspace-name <name>` | Value for the `workspace` front matter key. Default: the folder name. |
 | `--date <YYYY-MM-DD>` | Date written into the redirect table. Default: today. |
 
@@ -86,9 +87,11 @@ command line was wrong.
 
 - Apply is not a single transaction. If it is interrupted halfway, restore the vault from
   the backup or commit and run it again.
-- The tool edits files on disk and does not tell the server. Search picks the moves up on
-  its next reconcile pass (about 15 minutes); an admin can also run the index from
-  **Jobs → Knowledge index**.
+- After `--apply`, the tool calls `noteKbChanged` (from the built server module when present)
+  with every moved (old + new), rewritten, and redirect path so semantic search and the link
+  graph update immediately. When running outside a built server checkout (or with `--no-reindex`),
+  search picks the moves up on its next reconcile pass (about 15 minutes); an admin can also run
+  the index from **Jobs → Knowledge index**.
 - A `[[page]]` link that could mean two different files is left as written and listed
   under Warnings.
 

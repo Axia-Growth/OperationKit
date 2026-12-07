@@ -46,6 +46,7 @@ import {
   ALLOWED_VIDEO_MIME,
   MAX_VIDEO_BYTES,
 } from '../services/supabase-storage.js'
+import { asyncHandler } from '../lib/async-handler.js'
 
 const router = Router()
 
@@ -96,7 +97,7 @@ router.get('/me', (req: OwnerRequest, res) => {
 // success we also provision everything the nightly run needs — vault stream dirs,
 // the founder pack dir, and the owner's routine (enabled at this point, since a
 // credential now exists).
-router.post('/connection', async (req: OwnerRequest, res) => {
+router.post('/connection', asyncHandler(async (req: OwnerRequest, res) => {
   const owner = req.owner!
   const { api_key: apiKey } = (req.body || {}) as { api_key?: string }
   if (!apiKey || typeof apiKey !== 'string' || !apiKey.trim()) {
@@ -126,7 +127,7 @@ router.post('/connection', async (req: OwnerRequest, res) => {
       routine: owner.routine_name,
     },
   })
-})
+}))
 
 // DELETE /api/granola-content/connection — disconnect Granola. Leaves the vault
 // streams and every existing draft intact; this only revokes the credential.

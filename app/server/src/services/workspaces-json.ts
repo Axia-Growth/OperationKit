@@ -20,13 +20,23 @@ export const MINIMAL_WORKSPACES_JSON = '{"workspaces":{}}\n'
 
 export type UpsertResult = 'created' | 'added' | 'updated' | 'unchanged' | 'skipped'
 
+/** `s.replace(/\/+$/, '')` without the regex's quadratic backtracking. */
+export function stripTrailingSlashes(s: string): string {
+  let end = s.length
+  while (end > 0 && s[end - 1] === '/') end--
+  return s.slice(0, end)
+}
+
 export function upsertWorkspacesJsonProject(
   opts: { workspace: string; name: string; repoPath: string },
   file: string = WORKSPACES_JSON,
 ): UpsertResult {
   const { workspace, name } = opts
-  const repoPath = opts.repoPath.trim().replace(/\/+$/, '')
+  const repoPath = stripTrailingSlashes(opts.repoPath.trim())
   if (!workspace || !name || !repoPath.startsWith('/')) return 'skipped'
+  // `workspace` keys a plain object parsed from JSON: `__proto__` would address
+  // Object.prototype instead of a workspace entry, so it is never a workspace.
+  if (workspace === '__proto__') return 'skipped'
   // Same hazard class as db/index.ts's production-DB refusal: a route test that
   // registers a repo must never rewrite the live registry. Tests pass `file`.
   if (file === WORKSPACES_JSON && !process.env.WORKSPACES_JSON_PATH && (process.env.VITEST || process.env.NODE_ENV === 'test')) return 'skipped'
@@ -46,7 +56,11 @@ export function upsertWorkspacesJsonProject(
   }
 
   if (!data.workspaces || typeof data.workspaces !== 'object') data.workspaces = {}
-  const ws = (data.workspaces[workspace] ??= { projects: [] })
+  // Own entries only: an inherited name such as `constructor` is a new workspace,
+  // never the Object function it would otherwise resolve to.
+  const workspaces = data.workspaces
+  if (!Object.hasOwn(workspaces, workspace) || workspaces[workspace] == null) workspaces[workspace] = { projects: [] }
+  const ws = workspaces[workspace]
   if (!Array.isArray(ws.projects)) ws.projects = []
   const cur = ws.projects.find(p => p && p.name === name)
   let result: UpsertResult

@@ -66,7 +66,6 @@ import { relinkPrFromTranscript } from './pr-transcript-link.js'
 import { insertAlert } from './notifier.js'
 import { runCompletionGate, applyGateHandback } from './ci-green-gate.js'
 import { extractDeterministic } from './session-intel-parse.js'
-import { queueExtraction } from './session-intel-pipeline.js'
 import { hasArenaCohort } from './arena-lifecycle.js'
 import { broadcast } from '../ws/index.js'
 import { mustRouteToHumanReview } from '../lib/human-tracked.js'
@@ -79,7 +78,6 @@ import type {
   Objective,
   ObjectiveStatus,
 } from '@operationkit/shared'
-import { MAX_CONCURRENT_SESSIONS } from '@operationkit/shared'
 import { TRANSCRIPT_DIR, WATCHDOG_IDLE_FORCE_MS, WATCHDOG_WALLCLOCK_MS } from '../config.js'
 import {
   MAX_NOOP_RESPAWNS,
@@ -87,9 +85,11 @@ import {
   decideDeadSessionRepark,
   classifyNoOpSpawn,
   decideWorkerEndRoute,
+  hasLinkedPr,
   watchdogDecision,
   planReviewSessionSweep,
 } from './poller-decisions.js'
+import { worktreePathForObjective, worktreeHasRealChanges } from '../lib/worktree-real-changes.js'
 import {
   forceRouteStuckWorker,
   pollAIReviewSessions,
@@ -144,6 +144,7 @@ import { computeLiveObjectiveSpend } from './session-usage.js'
 import { teardownObjectiveJob } from './job-teardown.js'
 import { releaseBranchLeasesForObjective } from './branch-lease.js'
 import { captureReviewHeadSha } from './review-head.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 /** obj 900372 — how long a still-running session keeps its session_id after its card
  *  is moved to review (it is finishing its turn), before the sweep clears it anyway. */
@@ -184,7 +185,7 @@ export function handleAbnormalEndProd(objective: Objective): boolean {
     return handleAbnormalEnd(objective, {
       db,
       now: () => Date.now(),
-      readLines: (sid) => fs.readFileSync(workerTranscriptPath(sid), 'utf-8').split('\n'),
+      readLines: (sid) => readTranscriptSync(workerTranscriptPath(sid), 'utf-8').split('\n'),
       resume: (obj, message) => {
         runMachineStatusUpdate(db, "UPDATE objectives SET status = 'working', updated_at = datetime('now') WHERE id = ?", obj.id)
         sendFollowUp(obj.session_id!, message, obj)
@@ -238,12 +239,18 @@ function workerLogPath(sessionId: string): string {
  * unreadable pair simply means "not a startup failure" and the caller falls
  * through to the ordinary no-op rules.
  */
+/** The card's TRUSTED project checkout (session-git validates its worktree against it), or null. */
+function trustedProjectDir(objective: Objective): string | null {
+  if (!objective.project) return null
+  try { return resolveWorkdir(objective) } catch { return null }
+}
+
 function readStartupFailure(sessionId: string): StartupFailure | null {
   try {
     let jsonl = ''
-    try { jsonl = fs.readFileSync(workerTranscriptPath(sessionId), 'utf-8') } catch { jsonl = '' }
+    try { jsonl = readTranscriptSync(workerTranscriptPath(sessionId), 'utf-8') } catch { jsonl = '' }
     let log = ''
-    try { log = fs.readFileSync(workerLogPath(sessionId), 'utf-8') } catch { log = '' }
+    try { log = readTranscriptSync(workerLogPath(sessionId), 'utf-8') } catch { log = '' }
     return detectStartupFailure({ jsonlLines: jsonl.split('\n').filter(l => l.trim()), logText: log })
   } catch {
     return null
@@ -548,7 +555,7 @@ export async function pollActiveSessions(): Promise<void> {
     if (objective.status === 'working') {
       try {
         scanForKnowledgeWrites(objective.session_id, objective.id)
-      } catch (err) {
+      } catch {
         // Non-fatal — don't break polling if knowledge scan fails
       }
 
@@ -565,7 +572,7 @@ export async function pollActiveSessions(): Promise<void> {
         // unconditionally (a no-op for a card that holds no session_leases rows).
         heartbeatSessionLeasesForObjective(getDb(), objective.id)
         scanForScopeBleed(objective)
-      } catch (err) {
+      } catch {
         // Non-fatal — guardrail telemetry must never break the poll loop.
       }
     }
@@ -905,7 +912,7 @@ export async function pollActiveSessions(): Promise<void> {
         !isPrAutolinkKilled(db)
       ) {
         try {
-          const transcript = fs.readFileSync(workerTranscriptPath(objective.session_id!), 'utf-8')
+          const transcript = readTranscriptSync(workerTranscriptPath(objective.session_id!), 'utf-8')
           const linked = await relinkPrFromTranscript(db, objective, transcript.split('\n'), realGhExec)
           if (linked.linked) {
             if (linked.pr_number != null) objective.pr_number = linked.pr_number
@@ -955,6 +962,12 @@ export async function pollActiveSessions(): Promise<void> {
               startupFailure: intel.toolCalls === 0 && !intel.completedWithAnswer
                 ? readStartupFailure(objective.session_id!)
                 : null,
+              // obj 902410 — real evidence the card already carries a linked
+              // PR, or its worktree is dirty / has commits the transcript's
+              // Write/Edit-only file count can't see (a shell write, a bare
+              // `git commit`). Checked against the actual git state, never
+              // guessed from shell command text.
+              hasRealChanges: hasLinkedPr(objective) || worktreeHasRealChanges(worktreePathForObjective(objective), trustedProjectDir(objective)),
             },
             // obj 900322 (C4) — the budget is the MAX of the in-memory map and the
             // durable counter. The map alone was reset by every deploy (and

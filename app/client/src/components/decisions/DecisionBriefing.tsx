@@ -11,6 +11,7 @@ import { api, ApiError } from '../../lib/api'
 import { Badge, Button, cn } from '../ui'
 import { DECISION_QA_POLL_MS, DecisionQA, notifyNeedsYouChanged } from './DecisionQA'
 import { CardThreadLink, DecisionLinkList, LinkedText, OwnAnswerForm } from './DecisionLinks'
+import { confirmDecisionAnswered, markDecisionAnswered, unmarkDecisionAnswered } from './needsYouStore'
 
 /* Decision briefing (obj 901059).
 
@@ -35,6 +36,41 @@ export interface DecisionDecideResponse {
 }
 
 const POLL_MS = DECISION_QA_POLL_MS
+
+/** The body of POST /api/decisions/:id/decide. */
+export interface DecideBody {
+  choice: string
+  note?: string
+  answer?: string
+  reopen?: boolean
+}
+
+/**
+ * The ONE way the app answers a decision (obj 902452): the card page panel,
+ * the Needs you pop-up and every inline Needs-you row call this, so an answer
+ * given anywhere goes down the same server path (`applyDecision`).
+ */
+/**
+ * Every answer path (card panel, Needs you pop-up and stack, inline rows, bot
+ * chat) goes through here, so every Needs you badge drops the moment the person
+ * answers (obj 902546): the decision leaves the shared store before the request
+ * goes out, comes back if it fails, and stays out if the server says it was
+ * already cleared (`decision_stale`).
+ */
+export async function postDecision(id: number, body: DecideBody): Promise<DecisionDecideResponse> {
+  markDecisionAnswered(id)
+  try {
+    const r = await api.post<DecisionDecideResponse>(`/decisions/${id}/decide`, body)
+    if (r?.decision && r.decision.state === 'open') unmarkDecisionAnswered(id)
+    else confirmDecisionAnswered(id)
+    return r
+  } catch (e) {
+    const code = e instanceof ApiError ? (e.body as { code?: string } | null)?.code : undefined
+    if (code === 'decision_stale') confirmDecisionAnswered(id)
+    else unmarkDecisionAnswered(id)
+    throw e
+  }
+}
 
 export function useDecision(id: number | null, initial?: DecisionView | null) {
   const [decision, setDecision] = useState<DecisionView | null>(initial ?? null)
@@ -170,7 +206,7 @@ export function DecisionBriefing({
     setBusy(opts.reopen ? 'reopen' : choice)
     setError(null)
     try {
-      const r = await api.post<DecisionDecideResponse>(`/decisions/${decision.id}/decide`, {
+      const r = await postDecision(decision.id, {
         choice,
         ...(opts.answer ? { answer: opts.answer } : note.trim() ? { note: note.trim() } : {}),
         ...(opts.reopen ? { reopen: true } : {}),
@@ -210,7 +246,8 @@ export function DecisionBriefing({
         <span className={cn('h-1.5 w-1.5 rounded-full', open ? 'bg-status-human' : 'bg-fg-3')} aria-hidden="true" />
         <span className={cn('text-xs font-semibold uppercase tracking-eyebrow', open ? 'text-status-human' : 'text-fg-3')}>{eyebrow}</span>
         <span className="ml-auto min-w-0">
-          <CardThreadLink objectiveId={decision.objective_id} />
+          {/* obj 902219: a decision on a loop as a whole has no card thread. */}
+          {decision.objective_id != null && <CardThreadLink objectiveId={decision.objective_id} />}
         </span>
       </div>
 

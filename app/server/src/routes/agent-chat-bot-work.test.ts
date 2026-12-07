@@ -196,6 +196,11 @@ beforeAll(async () => {
   db.prepare("UPDATE objectives SET status = 'done' WHERE id = ?").run(ids.picked)
   spend(ids.picked, 1.25)
   ids.wakeReview = card({ status: 'review', routine_id: routineId, job_disposition: 'needs_review', last_session_summary: '## Report\nNeeds a budget decision.' })
+  // obj 902452: a job that ended asking reaches Needs you through its ANSWERABLE decision row.
+  db.prepare(
+    `INSERT INTO decisions (objective_id, workspace, source, state, question, options)
+     SELECT id, workspace, 'job_disposition', 'open', 'Raise the budget to $40?', ? FROM objectives WHERE id = ?`,
+  ).run(JSON.stringify([{ key: 'A', label: 'Raise it', pros: [], cons: [], next: 'I raise it.' }, { key: 'B', label: 'Keep it', pros: [], cons: [], next: 'I hold.' }]), ids.wakeReview)
   ids.wakeSales = card({ status: 'done', routine_id: routineId, workspace: 'sales' })
 
   const k = createAgentKey({ id: ADMIN, role: 'admin' }, { label: 'remote-bot' })
@@ -237,7 +242,10 @@ describe('Work tab: grouping and ownership', () => {
     const r = await call('/agents/cto/work')
     const decision = r.json.groups.review.find((c: Loose) => c.id === ids.decision)
     expect(decision).toBeTruthy()
-    expect(decision.needs_you).toEqual(['decision'])
+    // obj 902432: the review stage of a bot's own card is the owner bot's; it
+    // reaches Needs you only through a real decision the bot raises.
+    expect(decision.needs_you).toEqual([])
+    expect(decision.bots_handling).toBe('owner_bot_review')
   })
 
   it('carries the PR link and spend against the ceiling: the per-effort default, or an explicit one', async () => {
@@ -260,14 +268,20 @@ describe('"Needs you": the four reasons, counted once', () => {
     expect(reasons[ids.denied]).toEqual(['approval_beyond_grant'])
     expect(reasons[ids.deniedThenUsed]).toEqual([])
     expect(reasons[ids.overCeiling]).toEqual(['over_ceiling'])
-    expect(reasons[ids.decision]).toEqual(['decision'])
+    expect(reasons[ids.decision]).toEqual([]) // obj 902432: the owner bot's own review, not a person ask
     expect(reasons[ids.wakeReview]).toEqual(['decision'])
     expect(reasons[ids.blocked]).toEqual(['blocker'])
     expect(reasons[ids.aiReview]).toEqual([])
     expect(reasons[ids.queued]).toEqual([])
-    expect(r.json.counts).toEqual({ running: 5, review: 3, queued: 1, done: 2, needs_you: 5 })
+    // obj 902441: review_only marks a card in Needs you ONLY for a review sign-off. Since obj 902432
+    // the bot's own sign-offs are not in Needs you at all, so none here; the wake that ended asking is a real ask.
+    const reviewOnly = Object.fromEntries(all.map((c: Loose) => [c.id, c.review_only]))
+    expect(reviewOnly[ids.decision]).toBe(false)
+    expect(reviewOnly[ids.wakeReview]).toBe(false)
+    expect(reviewOnly[ids.overCeiling]).toBe(false)
+    expect(r.json.counts).toEqual({ running: 5, review: 3, queued: 1, done: 2, needs_you: 4, review_only: 0 })
     expect(r.json.state).toBe('waiting')
-    expect(r.json.line).toMatch(/^5 need you · 5 running · 3 in review$/)
+    expect(r.json.line).toMatch(/^4 need you · 5 running · 3 in review$/)
   })
 
   it('the sidebar status covers every bot and totals needs-you across bots, each card once', async () => {
@@ -280,7 +294,9 @@ describe('"Needs you": the four reasons, counted once', () => {
       // Dev: its own running card + the shared blocked card (owner_bot) — both in ops.
       expect(r.json.bots.dev.counts.needs_you).toBe(1)
       expect(r.json.bots.dev.line).toBe(`Needs you on #${ids.blocked} · 2 running`)
-      expect(r.json.needs_you_total).toBe(5)
+      expect(r.json.needs_you_total).toBe(4)
+      // obj 902441: none of those is there only for a review sign-off.
+      expect(r.json.review_only_total).toBe(0)
     } finally {
       getDb().prepare('UPDATE objectives SET owner_bot = NULL WHERE id = ?').run(ids.blocked)
     }
@@ -381,7 +397,7 @@ describe('workspace scoping', () => {
     expect(all.length).toBeGreaterThan(0)
     expect(all.every((c: Loose) => c.workspace === 'ops')).toBe(true)
     expect(all.map((c: Loose) => c.id)).not.toContain(ids.overCeiling)
-    expect(r.json.counts.needs_you).toBe(4)
+    expect(r.json.counts.needs_you).toBe(3)
   })
 
   it('a member with own-visibility and no card of their own sees the workspace but none of the bot\'s cards', async () => {
@@ -390,7 +406,7 @@ describe('workspace scoping', () => {
     expect(r.status).toBe(200)
     expect(r.json.workspaces).toEqual(['ops'])
     expect(r.json.groups).toEqual({ running: [], review: [], queued: [], done: [] })
-    expect(r.json.counts).toEqual({ running: 0, review: 0, queued: 0, done: 0, needs_you: 0 })
+    expect(r.json.counts).toEqual({ running: 0, review: 0, queued: 0, done: 0, needs_you: 0, review_only: 0 })
     expect(r.json.line).toBe('Idle')
   })
 
@@ -407,7 +423,7 @@ describe('workspace scoping', () => {
     try {
       const r = await call('/agents/dev/work')
       expect(r.json.workspaces).toEqual([])
-      expect(r.json.counts).toEqual({ running: 0, review: 0, queued: 0, done: 0, needs_you: 0 })
+      expect(r.json.counts).toEqual({ running: 0, review: 0, queued: 0, done: 0, needs_you: 0, review_only: 0 })
     } finally {
       setBotWorkspaces('dev', ['ops'], 'test')
     }
@@ -443,7 +459,7 @@ describe('Activity feed', () => {
     expect(s.shipped.map((c: Loose) => c.id).sort()).toEqual([ids.doneRecent, ids.picked].sort())
     expect(s.spent_usd).toBeGreaterThan(0)
     expect(s.next.queued).toEqual([{ id: ids.queued, title: 'Queued thing' }])
-    expect(s.next.needs_you).toBe(5)
+    expect(s.next.needs_you).toBe(4)
   })
 
   it('an entry expands into the full run', async () => {
@@ -512,6 +528,27 @@ describe('chat routing: only the four need-a-person reasons reach the main chat'
     expect(attentionText('CTO', { ...meta, reason: 'blocker' })).toMatch(/blocked on card #7/)
   })
 
+  it('obj 902219: a card in a loop gets no needs-you chat post while loops are on (its decision belongs to the loop)', () => {
+    const db = getDb()
+    runBotAttentionTick(db, bots) // settle anything earlier tests left
+    const before = chat().length
+    const inLoop = card({ status: 'working', session_id: 'live-loop', source_job_id: ids.wakeReview, title: 'Loop card' })
+    const loopId = Number(db.prepare(
+      "INSERT INTO loops (workspace, title, goal, owner_bot, origin_kind) VALUES ('ops', 'KB update', 'The KB is current', 'cto', 'manual')",
+    ).run().lastInsertRowid)
+    db.prepare("INSERT INTO loop_cards (objective_id, loop_id, linked_by) VALUES (?, ?, 'user:1')").run(inLoop, loopId)
+    setObjectiveCeiling(db, inLoop, { costUsd: 1 })
+    spend(inLoop, 2)
+    db.prepare("INSERT INTO settings (key, value) VALUES ('loops_enabled', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value").run()
+    expect(runBotAttentionTick(db, bots).posted).toBe(0)
+    expect(chat()).toHaveLength(before)
+    // Loops off: nobody can see a loop, so the chat post is the signal again (today's behaviour).
+    db.prepare("UPDATE settings SET value = '0' WHERE key = 'loops_enabled'").run()
+    expect(runBotAttentionTick(db, bots).posted).toBe(1)
+    const last = chat().at(-1)
+    expect(JSON.parse(last.meta)).toMatchObject({ objective_id: inLoop, reason: 'over_ceiling' })
+  })
+
   it('a High Agency card is not delivered to the chat thread on completion; a chat-filed card still is', () => {
     const db = getDb()
     enqueueBotThreadDeliveries(db) // anchor the cursor
@@ -578,7 +615,7 @@ describe('card visibility: a member sees only what the board list shows them', (
     expect(idsIn(g.queued)).toEqual([ids.queued]) // objective_assignees
     expect(idsIn(g.done)).toEqual([ids.doneRecent]) // created by them
     // The counts, the dot and the line are built from the same cards — nothing they cannot open.
-    expect(r.json.counts).toEqual({ running: 2, review: 1, queued: 1, done: 1, needs_you: 2 })
+    expect(r.json.counts).toEqual({ running: 2, review: 1, queued: 1, done: 1, needs_you: 2, review_only: 0 })
     expect(r.json.line).toBe('2 need you · 2 running · 1 in review')
     for (const hidden of [ids.running, ids.decision, ids.aiReview, ids.denied, ids.deniedThenUsed, ids.picked, hiddenKid]) {
       expect(cardsOf(g).map((c: Loose) => c.id)).not.toContain(hidden)
@@ -622,10 +659,10 @@ describe('card visibility: a member sees only what the board list shows them', (
   it('the sidebar: counts and the "Needs you" total cover only cards they can open', async () => {
     const r = await call('/bot-status', { as: MEMBER })
     expect(r.status).toBe(200)
-    expect(r.json.bots.cto.counts).toEqual({ running: 2, review: 1, queued: 1, done: 1, needs_you: 2 })
+    expect(r.json.bots.cto.counts).toEqual({ running: 2, review: 1, queued: 1, done: 1, needs_you: 2, review_only: 0 })
     expect(r.json.bots.cto.state).toBe('waiting')
     // Dev's only card is not theirs.
-    expect(r.json.bots.dev.counts).toEqual({ running: 0, review: 0, queued: 0, done: 0, needs_you: 0 })
+    expect(r.json.bots.dev.counts).toEqual({ running: 0, review: 0, queued: 0, done: 0, needs_you: 0, review_only: 0 })
     expect(r.json.bots.dev.state).toBe('idle')
     expect(r.json.bots.dev.line).toBe('Idle')
     expect(r.json.needs_you_total).toBe(2) // the blocked card + the wake waiting on a decision

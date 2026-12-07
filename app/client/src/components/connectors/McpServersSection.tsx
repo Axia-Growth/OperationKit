@@ -7,17 +7,13 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import type { McpErrorKind, McpOAuthStartResponse, McpServerSummary } from '@operationkit/shared'
-import { api, ApiError } from '../../lib/api'
+import { api } from '../../lib/api'
+import { errText } from '../../lib/format'
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, RowActions, SectionHeader, Skeleton, useConfirm } from '../ui'
 import { ConnectMcpServerDialog } from './ConnectMcpServerDialog'
 import { McpToolList } from './McpToolList'
 import { authLabel, errorHint, errorTitle, mcpOAuthReturnCopy, serverInfoLine, statusBadge } from './mcpServerCopy'
 import { Select } from '../ui/Select'
-
-function errText(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return (err.body as { error?: string } | null)?.error || err.message || fallback
-  return err instanceof Error ? err.message : fallback
-}
 
 type TestOutcome = { ok: boolean; kind?: McpErrorKind; error?: string }
 

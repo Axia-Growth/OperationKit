@@ -31,7 +31,7 @@ vi.mock('../services/session-control.js', async importOriginal => ({
 }))
 
 const { getDb, initDb } = await import('../db/index.js')
-const { default: decisionsRouter } = await import('./decisions.js')
+const { default: decisionsRouter, foldBotEntries } = await import('./decisions.js')
 const { default: objectivesRouter } = await import('./objectives.js')
 const { mintSessionToken } = await import('../lib/session-trust.js')
 const { raiseDecision, getDecision } = await import('../services/decisions.js')
@@ -40,6 +40,7 @@ const {
   maybeSweepStaleDecisions,
   listDecisionQueue,
   decisionQueueCount,
+  decisionQueueEntries,
   resolveNeedsYouMessages,
   staleReasonFor,
 } = await import('../services/decision-queue.js')
@@ -316,6 +317,38 @@ describe('the Needs you queue and its badge count', () => {
     expect((await call('GET', '/api/decisions/queue/count', { cookie: memberCookie })).json.count).toBe(2)
     expect(await queueIds(adminCookie)).toEqual(expect.arrayContaining([mine, assigned, theirs]))
     expect(decisionQueueCount(getDb(), { id: 2, role: 'member' })).toBe(2)
+  })
+
+  it('obj 902547: the count splits by bot, unowned asks land in other, and the parts add up to the badge', async () => {
+    raise(card('review', { owner_bot: 'scout' }))
+    raise(card('review', { agent_context: 'scout' }))
+    raise(card('working', { agent_context: 'dev-bot' }))
+    raise(card('review')) // general card, no bot: other
+    raise(card('review'), { agent_slug: 'dev-bot' }) // no card bot, the raising bot counts
+    const entries = decisionQueueEntries(getDb(), { id: 1, role: 'admin' })
+    const byBot: Record<string, number> = {}
+    for (const e of entries) byBot[e.bot ?? '(none)'] = (byBot[e.bot ?? '(none)'] ?? 0) + 1
+    expect(byBot).toEqual({ scout: 2, 'dev-bot': 2, '(none)': 1 })
+    expect(decisionQueueCount(getDb(), { id: 1, role: 'admin' })).toBe(entries.length)
+    const r = (await call('GET', '/api/decisions/queue/count', { cookie: adminCookie })).json
+    expect(r.count).toBe(5)
+    expect(r.ids).toHaveLength(5)
+    // No chat bots installed in this test: every raw bot key is "other", and bot_of covers each id.
+    const sum = Object.values(r.by_bot as Record<string, number>).reduce((a, b) => a + b, 0) + r.other
+    expect(sum).toBe(r.count)
+    expect(Object.keys(r.bot_of).map(Number).sort()).toEqual([...r.ids].sort())
+    // Same number the stack shows.
+    expect((await queueIds(adminCookie)).length).toBe(r.count)
+  })
+
+  it('obj 902547: foldBotEntries maps names to chat slugs and folds unknown bots into other', () => {
+    const agents = [{ slug: 'example-cto', name: 'Example CTO' }, { slug: 'scout', name: 'Scout' }]
+    const entries = [{ id: 1, bot: 'scout' }, { id: 2, bot: 'scout' }, { id: 3, bot: 'example cto' }, { id: 4, bot: 'Outside Grok' }, { id: 5, bot: null }]
+    expect(foldBotEntries(entries, agents)).toEqual({
+      by_bot: { scout: 2, 'example-cto': 1 },
+      other: 2,
+      bot_of: { 1: 'scout', 2: 'scout', 3: 'example-cto', 4: null, 5: null },
+    })
   })
 
   it('is a person\'s queue: a worker session token is refused', async () => {

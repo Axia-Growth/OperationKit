@@ -7,7 +7,9 @@
  *
  *  1. `grant` — the card is waiting on a signature the delegation-grant system
  *     already names (obj 900839, services/delegated-approvals.ts). Today that is
- *     `merge`: a card with an open pull request. The bot must hold an ACTIVE
+ *     `merge`: a card with an open pull request. The card must be the bot's OWN
+ *     (`cardOwnerBot`, obj 902408 — the same rule as chat, standing merge and
+ *     the agent-key merge door), and the bot must hold an ACTIVE
  *     grant for exactly that action in the card's workspace, issued by the
  *     person who owns the bot's agent key, who must still be an admin. This
  *     module issues nothing — it reads `findActiveGrant`, the same lookup the
@@ -128,7 +130,25 @@ export function botApprovalEligibility(db: Database, input: EligibilityInput): B
     return no('money_path', `Card #${card.id} is on the money path (billing/payments); it always needs the owner.`, bot)
   }
 
+  // One rule for "whose card is this" (services/bots/card-owner.ts): owner_bot
+  // when set, else the bot behind agent_context (never the default slug). It
+  // also carries the PR 797 guard: a registered bot that only shares the display
+  // name of the chat bot that filed and works the card is not its owner.
+  const isOwn = cardOwnerBot(card, db)?.botId === bot
+
   if (need === 'merge') {
+    // obj 902408 — a merge grant covers only the bot's OWN cards, the same rule
+    // chat (grant-merge-tool.ts), standing merge (standing-merge.ts) and the
+    // agent-key merge door (agentKeyMergeOwnCardRefusal, obj 902378) apply.
+    // Another bot's card, or a card no bot owns, stays with a person even when
+    // the bot holds an active merge grant in the workspace.
+    if (!isOwn) {
+      return no(
+        'not_bot_owned',
+        `Card #${card.id} has an open pull request and is not one of ${bot}'s own cards, so ${bot}'s merge grant does not cover it. A person approves it.`,
+        bot,
+      )
+    }
     const grant = input.keyOwnerUserId != null && workspace
       ? findActiveGrant(db, { botName: bot, workspace, action: 'merge', grantorUserId: input.keyOwnerUserId, now: input.now })
       : null
@@ -150,11 +170,6 @@ export function botApprovalEligibility(db: Database, input: EligibilityInput): B
   }
 
   // need === 'close': nothing gated pending. Only the bot's own, reviewed work.
-  // One rule for "whose card is this" (services/bots/card-owner.ts): owner_bot
-  // when set, else the bot behind agent_context (never the default slug). It
-  // also carries the PR 797 guard: a registered bot that only shares the display
-  // name of the chat bot that filed and works the card is not its owner.
-  const isOwn = cardOwnerBot(card, db)?.botId === bot
   if (!isOwn) {
     return no('not_bot_owned', `Card #${card.id} is not ${bot}'s own work, and ${bot} holds no grant that covers it. A person approves it.`, bot)
   }

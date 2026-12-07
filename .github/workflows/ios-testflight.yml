@@ -1,0 +1,250 @@
+name: ios-testflight
+
+# Signed iPhone build + TestFlight upload of the Operation Kit shell (obj 902334).
+#
+# READY, NOT ARMED. Until the four Apple secrets below exist, the first job sees
+# they are missing, writes a notice, and the signing job is skipped: nothing is
+# built, signed or uploaded, and no value is ever printed. Setup and the
+# first-time steps: docs/mobile/ios-app.md.
+#
+# GitHub Actions secrets (Settings → Secrets and variables → Actions → Secrets):
+#   APPLE_TEAM_ID     10-character Apple Developer Team ID
+#   ASC_KEY_ID        App Store Connect API key: Key ID
+#   ASC_ISSUER_ID     App Store Connect API key: Issuer ID (a UUID)
+#   ASC_KEY_P8        the .p8 file's contents (the PEM text, or that text base64-encoded)
+# Repository variables (public values, not secrets):
+#   OK_IOS_APP_URL    the install's https origin the app opens
+#   OK_IOS_EXTRA_NAV_HOSTS  optional, comma-separated exact hosts the app may open
+#                     in place (e.g. <team>.cloudflareaccess.com for Access sign-in)
+#
+# When it runs:
+#   * a push to main that changes the native shell (mobile/**). The shell opens
+#     the live site, so a web-only deploy reaches the app with NO new build;
+#   * repository_dispatch `operationkit-deployed`: the hook for "right after a
+#     main deploy" (fire it from the deploy with `gh api repos/<owner>/<repo>/dispatches
+#     -f event_type=operationkit-deployed`);
+#   * by hand (Actions → ios-testflight → Run workflow).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/ios-testflight.yml'
+  repository_dispatch:
+    types: [operationkit-deployed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-testflight
+  cancel-in-progress: false
+
+jobs:
+  credentials:
+    name: Apple credentials present?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - id: check
+        name: Check the Apple secrets (presence and shape only; values never printed)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          OK_IOS_APP_URL: ${{ vars.OK_IOS_APP_URL }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "$APPLE_TEAM_ID" ] || missing+=(APPLE_TEAM_ID)
+          [ -n "$ASC_KEY_ID" ] || missing+=(ASC_KEY_ID)
+          [ -n "$ASC_ISSUER_ID" ] || missing+=(ASC_ISSUER_ID)
+          [ -n "$ASC_KEY_P8" ] || missing+=(ASC_KEY_P8)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            msg="TestFlight upload skipped: Actions secret(s) not set: ${missing[*]}. Nothing was built or uploaded. See docs/mobile/ios-app.md."
+            echo "::notice title=TestFlight not set up yet::$msg"
+            echo "### TestFlight: not set up yet" >> "$GITHUB_STEP_SUMMARY"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          bad=()
+          [[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || bad+=("APPLE_TEAM_ID (want 10 letters/digits)")
+          [[ "$ASC_KEY_ID" =~ ^[A-Z0-9]{8,12}$ ]] || bad+=("ASC_KEY_ID (want the 10-character Key ID)")
+          [[ "$ASC_ISSUER_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || bad+=("ASC_ISSUER_ID (want a UUID)")
+          [[ "$OK_IOS_APP_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]] || bad+=("repository variable OK_IOS_APP_URL (want https://your-install-host)")
+          if [ "${#bad[@]}" -gt 0 ]; then
+            for b in "${bad[@]}"; do echo "::error title=TestFlight setup::Wrong shape: $b"; done
+            exit 1
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+  testflight:
+    name: Sign and upload to TestFlight
+    needs: credentials
+    if: needs.credentials.outputs.ready == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      OK_IOS_APP_URL: ${{ vars.OK_IOS_APP_URL }}
+      OK_IOS_EXTRA_NAV_HOSTS: ${{ vars.OK_IOS_EXTRA_NAV_HOSTS }}
+      BUILD_NUMBER: ${{ github.run_number }}
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Use the newest Xcode on the runner
+        run: |
+          set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1 || true)"
+          if [ -n "$xcode" ]; then sudo xcode-select -s "$xcode/Contents/Developer"; fi
+          xcodebuild -version
+      - run: npm ci --no-audit --no-fund
+      - name: Sync the Capacitor iOS project
+        run: npm run sync
+
+      - name: Write the App Store Connect key to a private temp file
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/asc"
+          mkdir -p "$dir"
+          key="$dir/AuthKey_${ASC_KEY_ID}.p8"
+          if printf '%s' "$ASC_KEY_P8" | grep -q 'BEGIN PRIVATE KEY'; then
+            printf '%s\n' "$ASC_KEY_P8" > "$key"
+          else
+            printf '%s' "$ASC_KEY_P8" | base64 --decode > "$key" 2>/dev/null || true
+          fi
+          if ! grep -q 'BEGIN PRIVATE KEY' "$key"; then
+            rm -f "$key"
+            echo "::error title=TestFlight setup::ASC_KEY_P8 is not a .p8 key (paste the whole file, or its base64)."
+            exit 1
+          fi
+          echo "ASC_KEY_PATH=$key" >> "$GITHUB_ENV"
+
+      # Two-stage signing, so no device and no development profile is ever needed
+      # (the team has no registered devices; obj 902557):
+      #   1. ARCHIVE is ad-hoc signed ("-") with manual style, no provisioning
+      #      profile and NO Apple account access: no -allowProvisioningUpdates and
+      #      no App Store Connect key on this command. Automatic signing at archive
+      #      time always uses an Apple Development identity, asks for an iOS App
+      #      Development profile and fails with "Your team has no devices" (runs
+      #      47785425210, 47805993260), and every such run minted a new "Apple
+      #      Development: Created via API" certificate. Ad-hoc applies to every
+      #      target, the Capacitor SPM packages included, harmlessly; unlike
+      #      CODE_SIGNING_ALLOWED=NO it still embeds App.entitlements (push), which
+      #      the step after the archive checks.
+      #   2. EXPORT (method app-store-connect) is where the real distribution
+      #      signing happens: Xcode cloud-managed signing, through the App Store
+      #      Connect key, creates or reuses the cloud-managed Apple Distribution
+      #      certificate and the App Store profile (no device needed) and rewrites
+      #      aps-environment to production. No certificate, CSR or .p12 is made or
+      #      kept by this workflow. Cloud-managed distribution certificates need
+      #      the key to have the Admin role.
+      # project.pbxproj is unchanged (Automatic, no Release identity); the
+      # command-line values below override it for this archive only.
+      - name: Archive (ad-hoc signed, no profile, no Apple account access)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/OperationKit.xcarchive" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGNING_REQUIRED=NO \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            PROVISIONING_PROFILE="" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            -quiet archive
+
+      - name: Check the archived app carries its entitlements (push)
+        run: |
+          set -euo pipefail
+          apps="$RUNNER_TEMP/OperationKit.xcarchive/Products/Applications"
+          app="$apps/App.app"
+          if [ ! -d "$app" ]; then
+            app="$(find "$apps" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -1 || true)"
+          fi
+          if [ -z "$app" ] || [ ! -d "$app" ]; then
+            echo "::error title=TestFlight archive::No .app found under $apps."
+            exit 1
+          fi
+          ents="$RUNNER_TEMP/archived-entitlements.plist"
+          codesign -d --entitlements - --xml "$app" > "$ents" 2>/dev/null || codesign -d --entitlements - "$app" > "$ents" 2>/dev/null || true
+          echo "Entitlement keys in $(basename "$app"):"
+          grep -o '<key>[^<]*</key>' "$ents" | sed -e 's/<key>//' -e 's#</key>##' -e 's/^/  /' || true
+          if ! grep -q 'aps-environment' "$ents"; then
+            rm -f "$ents"
+            echo "::error title=TestFlight archive::The archived app has no aps-environment entitlement, so push would be lost at export. The ad-hoc archive must embed App/App.entitlements."
+            exit 1
+          fi
+          rm -f "$ents"
+
+      - name: Export and upload to TestFlight (cloud-managed distribution signing)
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          opts="$RUNNER_TEMP/ExportOptions.plist"
+          cat > "$opts" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          PLIST
+          log="$RUNNER_TEMP/export.log"
+          set +e
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/OperationKit.xcarchive" \
+            -exportOptionsPlist "$opts" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee "$log"
+          status="${PIPESTATUS[0]}"
+          set -e
+          if [ "$status" -ne 0 ]; then
+            if grep -qiE 'cloud signing permission|cloud[- ]managed (distribution )?certificate|access to cloud' "$log"; then
+              echo "::error title=TestFlight export::Cloud signing permission error: the App Store Connect API key needs the Admin role (cloud-managed distribution certificates require it). Make a key with the Admin role and replace the ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8 secrets."
+            else
+              echo "::error title=TestFlight export::xcodebuild -exportArchive failed (exit $status); see the log above."
+            fi
+            rm -f "$log"
+            exit "$status"
+          fi
+          rm -f "$log"
+          echo "### TestFlight: build $BUILD_NUMBER uploaded" >> "$GITHUB_STEP_SUMMARY"
+          echo "App Store Connect processes it for a few minutes, then it shows in TestFlight." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the key and the export options
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc" "$RUNNER_TEMP/ExportOptions.plist"

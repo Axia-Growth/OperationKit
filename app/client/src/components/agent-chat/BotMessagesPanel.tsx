@@ -108,7 +108,7 @@ export function BotMessagesPanel({
       setList(Array.isArray(r?.conversations) ? r.conversations : [])
       setError(null)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load bot messages')
+      setError(e instanceof Error ? e.message : 'Could not load agent messages')
     }
   }, [agent.slug])
 
@@ -146,11 +146,11 @@ export function BotMessagesPanel({
   const other = c ? (c.initiator_slug === agent.slug ? c.recipient_slug : c.initiator_slug) : null
 
   return (
-    <section id={id} aria-label={`Bot messages for ${agent.name}`} className="max-h-[60vh] overflow-y-auto border-b border-line bg-surface-1 px-3 py-4 sm:px-6">
+    <section id={id} aria-label={`Agent messages for ${agent.name}`} className="max-h-[60vh] overflow-y-auto border-b border-line bg-surface-1 px-3 py-4 sm:px-6">
       <div className="mx-auto max-w-[760px] space-y-3">
         <div className="flex items-start gap-2">
           {conversationId !== null && (
-            <Button variant="ghost" size="sm" onClick={() => onPick(null)} aria-label="Back to all bot messages">
+            <Button variant="ghost" size="sm" onClick={() => onPick(null)} aria-label="Back to all agent messages">
               <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
               All
             </Button>
@@ -163,15 +163,15 @@ export function BotMessagesPanel({
                   <ArrowLeftRight aria-hidden="true" className="h-4 w-4 text-fg-3" /><span className="sr-only">and</span>
                   {botOf(names, other).name}
                 </span>
-              ) : 'Bot messages'}
+              ) : 'Agent messages'}
             </h3>
             <p className="text-sm text-fg-2">
               {c
-                ? `Bot conversation #${c.id} · ${c.workspace}${c.subject ? ` · ${c.subject}` : ''}`
-                : `Threads between ${agent.name} and other bots. A bot messages another bot; the other bot answers on the same thread. Read-only.`}
+                ? `Agent conversation #${c.id} · ${c.workspace}${c.subject ? ` · ${c.subject}` : ''}`
+                : `Threads between ${agent.name} and other agents. An agent messages another agent; the other agent answers on the same thread. Read-only.`}
             </p>
           </div>
-          <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close bot messages">
+          <Button variant="ghost" size="sm" onClick={onClose} aria-label="Close agent messages">
             Close
           </Button>
         </div>
@@ -181,11 +181,11 @@ export function BotMessagesPanel({
         {conversationId === null && !list && !error && <SkeletonText lines={3} />}
         {conversationId === null && list && list.length === 0 && (
           <p className="text-sm text-fg-2">
-            No bot messages yet. When {agent.name} messages another bot (or another bot messages {agent.name}), the thread shows up here.
+            No agent messages yet. When {agent.name} messages another agent (or another agent messages {agent.name}), the thread shows up here.
           </p>
         )}
         {conversationId === null && list && list.length > 0 && (
-          <ul className="divide-y divide-line-soft rounded-lg border border-line" aria-label="Bot conversations">
+          <ul className="divide-y divide-line-soft rounded-lg border border-line" aria-label="Agent conversations">
             {list.map(x => {
               const o = x.initiator_slug === agent.slug ? x.recipient_slug : x.initiator_slug
               const ob = botOf(names, o)
@@ -215,7 +215,7 @@ export function BotMessagesPanel({
 
         {conversationId !== null && !thread && !error && <SkeletonText lines={4} />}
         {thread && (
-          <div className="flex flex-col gap-3" aria-label="Bot thread" aria-live="polite">
+          <div className="flex flex-col gap-3" aria-label="Agent thread" aria-live="polite">
             {thread.messages.map(e => (
               <Entry key={e.id} e={e} names={names} self={agent.slug} />
             ))}

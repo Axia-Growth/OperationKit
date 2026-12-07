@@ -115,7 +115,7 @@ describe('SecretAccessSection', () => {
     await render(true)
     await click(tickBox('EXA_API_KEY'))
     await type(hostBox('EXA_API_KEY'), 'eu.exa.example')
-    const mode = q<HTMLSelectElement>('[aria-label="What the bot may do with EXA_API_KEY"]')
+    const mode = q<HTMLSelectElement>('[aria-label="What the agent may do with EXA_API_KEY"]')
     await act(async () => { mode.value = 'write'; mode.dispatchEvent(new Event('change', { bubbles: true })) })
     await click(button('Save secret access'))
     expect(puts()[0].body.grants).toEqual([{ name: 'EXA_API_KEY', hosts: ['eu.exa.example'], methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] }])

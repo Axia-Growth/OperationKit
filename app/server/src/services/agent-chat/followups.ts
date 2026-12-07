@@ -26,9 +26,11 @@
 //    with no message from the person.
 import crypto from 'crypto'
 import { getDb } from '../../db/index.js'
-import { logActivity } from '../../routes/feed.js'
+import { sqlTime } from '../../lib/sqlite-util.js'
+import { logActivity } from '../activity-log.js'
 import { laneThreadId, MAIN_LANE, type ChatLane } from './threads.js'
-import { agentHasTool, getBoardCard, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tools.js'
+import { getBoardCard } from './board-read-tools.js'
+import { agentHasTool, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tool-types.js'
 
 export const FOLLOWUP_TOOL = 'followups'
 export const FOLLOWUP_FNS: ReadonlySet<string> = new Set(['schedule_followup', 'list_followups', 'cancel_followup'])
@@ -45,7 +47,8 @@ export const MAX_FOLLOWUP_NOTE = 1000
 export const DEFAULT_MAX_PENDING = 5
 export const DEFAULT_MAX_HOPS = 6
 
-export type FollowupStatus = 'pending' | 'running' | 'fired' | 'failed' | 'cancelled' | 'dropped'
+import type { FollowupInfo, FollowupStatus } from '@operationkit/shared'
+export type { FollowupInfo, FollowupStatus } from '@operationkit/shared'
 
 export interface FollowupRow {
   id: number
@@ -68,25 +71,6 @@ export interface FollowupRow {
   lease_until: string | null
   last_error: string | null
   reply_message_id: number | null
-  created_at: string
-  fired_at: string | null
-  finished_at: string | null
-}
-
-/** What the chat UI and the activity log get for one follow-up. Times are ISO 8601 (UTC). */
-export interface FollowupInfo {
-  id: number
-  status: FollowupStatus
-  note: string
-  card_id: number | null
-  when_card_changes: boolean
-  due_at: string
-  hop: number
-  thread_id: number | null
-  /** 'due' | 'card_changed' once it fired. */
-  fire_reason: string | null
-  /** Why it was dropped / failed, or who cancelled it. */
-  end_reason: string | null
   created_at: string
   fired_at: string | null
   finished_at: string | null
@@ -122,10 +106,6 @@ export function maxFollowupHops(): number {
 }
 
 // ── time ──
-
-export function sqlTime(d: Date): string {
-  return d.toISOString().replace('T', ' ').slice(0, 19)
-}
 
 /** A stored 'YYYY-MM-DD HH:MM:SS' (UTC) as ISO 8601. */
 export function isoTime(sql: string | null): string | null {

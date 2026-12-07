@@ -10,7 +10,7 @@
  * scrollWidth/clientWidth went 1078/298 → 298/298):
  *   - the tile rule: min-width:0, max-width:100%, overflow:hidden, overflow-wrap:anywhere
  *   - the title and the summary/decision text break long tokens anywhere
- *   - long single-token chips (project, project name, workspace) truncate
+ *   - the meta and footer rows never wrap (obj 902553): they clip and truncate
  * The lane-list half (overflow-x hidden) is asserted in PreviewBoard.needsYou.test.tsx.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -81,7 +81,7 @@ describe('Board card never grows past its lane (obj 901131)', () => {
     'a %s card with a very long unbroken title and URL wraps or truncates every long token',
     status => {
       flushSync(() => root.render(
-        <PreviewCard objective={longCard(status)} onOpen={() => {}} onEdit={() => {}} onChangeStatus={() => {}} showOrgChip />,
+        <PreviewCard objective={longCard(status)} children={[longCard('done')]} onOpen={() => {}} onChangeStatus={() => {}} />,
       ))
       const tile = container.querySelector('article')!
       expect(tile.classList.contains('cc-ws-card')).toBe(true)
@@ -91,24 +91,31 @@ describe('Board card never grows past its lane (obj 901131)', () => {
       expect(title.className).toMatch(/\[overflow-wrap:anywhere\]/)
       expect(title.className).toMatch(/\bmin-w-0\b/)
 
-      const summary = container.querySelector('[data-testid="card-summary"]')!
-      expect(summary.textContent).toContain(LONG_URL)
-      expect(summary.className).toMatch(/\[overflow-wrap:anywhere\]/)
-      expect(summary.className).toMatch(/\bline-clamp-2\b/)
+      // obj 902312: the Calm board card carries no summary (it lives in the
+      // card drawer), so a long summary cannot widen the tile either.
+      expect(container.querySelector('[data-testid="card-summary"]')).toBeNull()
 
-      // Single-token chips: each long label sits in a truncating box that may shrink.
-      const project = Array.from(container.querySelectorAll('span')).find(s => s.getAttribute('title') === LONG_TOKEN)!
-      expect(project.className).toMatch(/\btruncate\b/)
-      for (const id of ['project-chip', 'org-chip']) {
-        const chip = container.querySelector(`[data-testid="${id}"]`)!
-        expect(chip.className).toMatch(/\bmin-w-0\b/)
-        expect(chip.className).toMatch(/\bmax-w-full\b/)
-        expect(chip.querySelector('span.truncate')?.textContent).toBe(LONG_TOKEN)
+      // obj 902553: no repo / project / workspace line on the card face any more
+      // (it lives in the drawer), so a long one cannot widen the tile either.
+      expect(container.textContent).not.toContain(LONG_TOKEN)
+      expect(container.querySelector('[data-testid="project-chip"]')).toBeNull()
+      expect(container.querySelector('[data-testid="org-chip"]')).toBeNull()
+
+      // The meta and footer rows never wrap: they clip, and the owner truncates.
+      for (const id of ['card-row-meta', 'card-row-footer']) {
+        const row = container.querySelector(`[data-testid="${id}"]`)!
+        expect(row.className).toMatch(/\bflex-nowrap\b/)
+        expect(row.className).toMatch(/\bwhitespace-nowrap\b/)
+        expect(row.className).toMatch(/\boverflow-hidden\b/)
+        expect(row.className).toMatch(/\bmin-w-0\b/)
       }
+      const owner = container.querySelector('[data-testid="owner-tag"]')!
+      expect(owner.className).toMatch(/\bmin-w-0\b/)
+      expect(owner.querySelector('span.truncate')?.textContent).toBe('someone-with-a-very-long-username-that-never-breaks')
 
       // Every flex row in the tile may shrink below its content.
       const pr = container.querySelector(`a[href="${LONG_URL}"]`)!
-      expect(pr.className).toMatch(/\bmax-w-full\b/)
+      expect(pr.querySelector('span.truncate')).not.toBeNull()
       expect(pr.parentElement!.className).toMatch(/\bmin-w-0\b/)
     },
   )

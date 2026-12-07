@@ -66,7 +66,7 @@ import type { AuthRequest } from '../middleware/auth.js'
 import { getUserWorkspaces, userHasWorkspace } from '../middleware/workspace.js'
 import { sessionOrRequireAuth } from '../middleware/session-file-access.js'
 import { broadcast } from '../ws/index.js'
-import { logActivity } from './feed.js'
+import { logActivity } from '../services/activity-log.js'
 import {
   saveFlowVersion, flowsEnabled, flowDefinitionSha256, recordedFlowApprovals, withRecordedApprovals, listOpenWaits,
   listRegisteredFlowTools, getRegisteredFlowTool,

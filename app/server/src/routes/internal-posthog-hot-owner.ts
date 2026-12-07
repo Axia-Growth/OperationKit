@@ -10,6 +10,7 @@ import {
   isWithinSchedule,
 } from '../services/posthog-hot-owner-scheduler.js'
 import { HOT_OWNER_KEY_ENV_VAR } from '../lib/posthog-hot-owner-sync.js'
+import { asyncHandler } from '../lib/async-handler.js'
 
 // PostHog hot_owner sync: status + manual run + the enabled flag (obj 900091).
 // Localhost-only AND shared-secret gated on the mutating routes, same split as
@@ -54,11 +55,11 @@ router.patch('/settings', (req, res) => {
 
 // POST /api/internal/posthog-hot-owner-sync/run-now — fire immediately, bypassing the
 // schedule window (not the enabled flag's secret gate — an explicit operator action).
-router.post('/run-now', async (req, res) => {
+router.post('/run-now', asyncHandler(async (req, res) => {
   if (!requireInternalSecret(req, res)) return
   const dryRun = (req.body as { dry_run?: boolean })?.dry_run === true
   const result = await runOnce('run-now', dryRun)
   res.status(result.ok ? 200 : 500).json(result)
-})
+}))
 
 export default router

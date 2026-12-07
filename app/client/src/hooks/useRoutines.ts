@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { api, ApiError } from '../lib/api'
 
 // Enriched routine definition as returned by GET /api/admin/routines.
 // Workspace/title/cadence/next_run_at are derived server-side (workspace lives
@@ -87,6 +88,11 @@ interface UseRoutinesResult {
   resume: (id: number) => Promise<{ ok: boolean; error?: string }>
 }
 
+function errorBody<T extends object>(e: unknown): Partial<T> {
+  if (e instanceof ApiError && e.body && typeof e.body === 'object') return e.body as Partial<T>
+  return {}
+}
+
 /**
  * Fetches the scheduled-routine definitions for the Jobs tab (admin-only).
  * Read-mostly; refresh() re-pulls so next-run / last-run stay current and
@@ -101,19 +107,14 @@ export function useRoutines(): UseRoutinesResult {
 
   const refresh = useCallback(async () => {
     try {
-      const [rRoutines, rStrategies] = await Promise.all([
-        fetch('/api/admin/routines', { credentials: 'include' }),
-        fetch('/api/admin/strategies', { credentials: 'include' }),
+      const [data, sdata] = await Promise.all([
+        api.get<{ routines_enabled: boolean; routines: RoutineSummary[] }>('/admin/routines'),
+        // Strategy list is best-effort — the routines table renders without it.
+        api.get<{ strategies: StrategyOption[] }>('/admin/strategies').catch(() => null),
       ])
-      if (!rRoutines.ok) throw new Error(`HTTP ${rRoutines.status}`)
-      const data = await rRoutines.json() as { routines_enabled: boolean; routines: RoutineSummary[] }
       setRoutines(Array.isArray(data.routines) ? data.routines : [])
       setRoutinesEnabled(!!data.routines_enabled)
-      // Strategy list is best-effort — the routines table renders without it.
-      if (rStrategies.ok) {
-        const sdata = await rStrategies.json() as { strategies: StrategyOption[] }
-        setStrategies(Array.isArray(sdata.strategies) ? sdata.strategies : [])
-      }
+      if (sdata) setStrategies(Array.isArray(sdata.strategies) ? sdata.strategies : [])
       setError(null)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load scheduled tasks')
@@ -127,40 +128,50 @@ export function useRoutines(): UseRoutinesResult {
   }, [refresh])
 
   const runNow = useCallback(async (id: number) => {
-    const r = await fetch(`/api/admin/routines/${id}/run-now`, {
-      method: 'POST',
-      credentials: 'include',
-    })
-    const body = await r.json().catch(() => ({})) as { ok?: boolean; reason?: string; error?: string; objective_id?: number }
-    // run-now returns 201 ok / 409 guard-blocked / 4xx-5xx error. Re-pull so the
-    // pending count + next-run reflect the new run.
-    void refresh()
-    return { ok: r.status === 201 && body.ok !== false, reason: body.reason || body.error, objective_id: body.objective_id }
+    try {
+      const body = await api.post<{ ok?: boolean; reason?: string; error?: string; objective_id?: number }>(
+        `/admin/routines/${id}/run-now`,
+      )
+      // run-now returns 201 ok / 409 guard-blocked / 4xx-5xx error. Re-pull so the
+      // pending count + next-run reflect the new run.
+      void refresh()
+      return { ok: body.ok !== false, reason: body.reason || body.error, objective_id: body.objective_id }
+    } catch (e) {
+      if (e instanceof ApiError) {
+        const body = errorBody<{ reason?: string; error?: string; objective_id?: number }>(e)
+        void refresh()
+        return { ok: false, reason: body.reason || body.error || e.message, objective_id: body.objective_id }
+      }
+      return { ok: false, reason: e instanceof Error ? e.message : 'Run failed' }
+    }
   }, [refresh])
 
   const createStrategyJob = useCallback(async (input: StrategyJobInput) => {
     try {
-      const r = await fetch('/api/admin/strategy-jobs', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(input),
-      })
-      const body = await r.json().catch(() => ({})) as { error?: string }
+      await api.post('/admin/strategy-jobs', input)
       void refresh()
-      return { ok: r.status === 201, error: body.error }
+      return { ok: true }
     } catch (e) {
+      if (e instanceof ApiError) {
+        const body = errorBody<{ error?: string }>(e)
+        void refresh()
+        return { ok: false, error: body.error || e.message }
+      }
       return { ok: false, error: e instanceof Error ? e.message : 'Could not create the scheduled task' }
     }
   }, [refresh])
 
   const resume = useCallback(async (id: number) => {
     try {
-      const r = await fetch(`/api/admin/routines/${id}/resume`, { method: 'POST', credentials: 'include' })
-      const body = await r.json().catch(() => ({})) as { error?: string }
+      await api.post(`/admin/routines/${id}/resume`)
       void refresh()
-      return { ok: r.ok, error: body.error }
+      return { ok: true }
     } catch (e) {
+      if (e instanceof ApiError) {
+        const body = errorBody<{ error?: string }>(e)
+        void refresh()
+        return { ok: false, error: body.error || e.message }
+      }
       return { ok: false, error: e instanceof Error ? e.message : 'Could not resume the scheduled task' }
     }
   }, [refresh])

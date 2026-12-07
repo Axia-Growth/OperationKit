@@ -14,6 +14,7 @@ import { api } from '../../lib/api'
 import { Alert, Badge, ProgressBar, Skeleton, cn } from '../ui'
 import { BotStatusDot, ago, usd } from './BotLiveStatus'
 import type { ChatAgentInfo } from './types'
+import { InlineDecisionList } from '../decisions/InlineDecision'
 
 /* The bot's Work tab (obj 900947): every card the bot owns, grouped Running /
    In review / Queued / Recently done. Each card shows spend against its
@@ -53,16 +54,21 @@ export function SpendMeter({ spent, ceiling, source }: { spent: number; ceiling:
   )
 }
 
-function WorkCardRow({ c }: { c: BotWorkCard }) {
+function WorkCardRow({ c, onChanged }: { c: BotWorkCard; onChanged?: () => void }) {
+  // obj 902441: a card in Needs you only for its review sign-off reads "Ready for
+  // your sign-off", the same split as the chat header's Needs-you chip.
+  const asks = c.review_only ? [] : c.needs_you
+  const ids = c.decision_ids ?? []
   return (
     <li
       data-testid="work-card"
       data-card={c.id}
       className={cn(
-        'flex flex-col gap-1.5 rounded-lg border bg-surface-1 px-3 py-2.5 sm:flex-row sm:items-center sm:gap-3',
-        c.needs_you.length > 0 ? 'border-status-human/40' : 'border-line',
+        'flex flex-col rounded-lg border bg-surface-1',
+        asks.length > 0 ? 'border-status-human/40' : 'border-line',
       )}
     >
+    <div className="flex flex-col gap-1.5 px-3 py-2.5 sm:flex-row sm:items-center sm:gap-3">
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
           <Link
@@ -79,12 +85,12 @@ function WorkCardRow({ c }: { c: BotWorkCard }) {
         </div>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-        {c.needs_you.map(r => (
+        {asks.map(r => (
           <Badge key={r} tone="accent" className="border-status-human/40 bg-status-human/10 text-status-human">
             {NEEDS_YOU_LABELS[r]}
           </Badge>
         ))}
-        {c.group === 'review' && c.needs_you.length === 0 && c.review_stage && c.review_stage !== 'not_review' && (
+        {c.group === 'review' && asks.length === 0 && c.review_stage && c.review_stage !== 'not_review' && (
           <span data-testid="work-card-review-stage">
             <Badge tone="neutral">{REVIEW_STAGE_LABELS[c.review_stage]}</Badge>
           </span>
@@ -103,6 +109,9 @@ function WorkCardRow({ c }: { c: BotWorkCard }) {
           </a>
         )}
       </div>
+    </div>
+      {/* obj 902452: the decision itself, with its buttons, on the row that needs it. */}
+      {ids.length > 0 && <InlineDecisionList ids={ids} className="border-t border-line" onAnswered={onChanged} />}
     </li>
   )
 }
@@ -115,7 +124,7 @@ export function BotWorkTab({ agent }: { agent: Pick<ChatAgentInfo, 'slug' | 'nam
       setView(await api.get<BotWorkView>(`/agent-chat/agents/${encodeURIComponent(agent.slug)}/work`))
       setError(null)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load this bot\'s work')
+      setError(e instanceof Error ? e.message : 'Could not load this agent\'s work')
     }
   }, [agent.slug])
   useEffect(() => {
@@ -162,7 +171,7 @@ export function BotWorkTab({ agent }: { agent: Pick<ChatAgentInfo, 'slug' | 'nam
             </h3>
             {cards.length > 0 ? (
               <ul className="space-y-1.5">
-                {cards.map(c => <WorkCardRow key={c.id} c={c} />)}
+                {cards.map(c => <WorkCardRow key={c.id} c={c} onChanged={() => void load()} />)}
               </ul>
             ) : (
               <p className="rounded-lg border border-dashed border-line px-3 py-2.5 text-sm text-fg-3">{EMPTY_TEXT[g]}</p>

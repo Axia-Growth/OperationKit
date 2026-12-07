@@ -2,9 +2,40 @@
  * Contactbook threads + model registry — extracted from db/index.ts (behavior frozen).
  */
 import type Database from 'better-sqlite3'
-import { notify } from '../../services/notifier.js'
 import { CLAUDE_MODEL_CATALOG, type ClaudeCatalogEntry } from '../../lib/claude-model-catalog.js'
-import { ANTIGRAVITY_SEED_MODELS } from '../../services/antigravity-engine.js'
+import { ANTIGRAVITY_SEED_MODELS } from '../../lib/antigravity-catalog.js'
+import { checkInLiterals, rebuildTableWithOverrides, storedSql } from '../table-rebuild.js'
+
+/**
+ * An alert the schema pass wants raised (obj 902473, audit F9). The db layer
+ * must not import the notifier: notifier -> ws/index -> node-pty made every
+ * test that touches the DB need native node-pty. initDb() collects these and
+ * `services/boot-alerts.ts` raises them once the server is up.
+ */
+export interface BootAlert {
+  severity: 'high'
+  source: string
+  title: string
+  message: string
+  dedup_key: string
+}
+
+const ENGINE_COLUMN = "engine TEXT NOT NULL DEFAULT 'claude' CHECK(engine IN ('claude', 'codex', 'grok', 'antigravity'))"
+
+/** Does the stored `models.engine` CHECK accept `engine`? (No CHECK = yes.) */
+function engineAllowed(db: Database.Database, engine: string): boolean {
+  const literals = checkInLiterals(storedSql(db, 'models') ?? '', 'engine')
+  return !literals || literals.includes(engine)
+}
+
+/** Rebuild `models` with the current engine CHECK, every other column kept. */
+function widenEngineCheck(db: Database.Database): void {
+  rebuildTableWithOverrides(db, 'models', { overrides: { engine: ENGINE_COLUMN } })
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_models_one_default ON models(is_default) WHERE is_default = 1;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_models_one_planner ON models(is_planner) WHERE is_planner = 1;
+  `)
+}
 
 /**
  * Make every `seed: true` entry of the curated Claude catalog selectable, ONCE
@@ -57,7 +88,8 @@ export function seedCatalogModels(db: Database.Database, catalog: readonly Claud
   return applied
 }
 
-export function initModelsSchema(db: Database.Database): void {
+export function initModelsSchema(db: Database.Database): BootAlert[] {
+  const alerts: BootAlert[] = []
   // contactbook_threads — per-chat history for the telegram-contactbook sibling +
   // /api/internal/contactbook/history. Existed in prod (created out-of-band) but
   // was never in initDb, so fresh installs + the test DB 500'd on first use.
@@ -96,39 +128,10 @@ export function initModelsSchema(db: Database.Database): void {
   `)
   // Existing DBs may still have CHECK(engine IN ('claude','codex')). Rebuild
   // before any grok insert (including first-seed on an empty-but-preexisting table).
-  const grokAllowed = (() => {
-    try {
-      db.prepare("INSERT INTO models (id,label,engine,enabled,is_default,is_planner,sort_order) VALUES ('__grok_probe__','x','grok',0,0,0,999)").run()
-      db.prepare("DELETE FROM models WHERE id = '__grok_probe__'").run()
-      return true
-    } catch {
-      return false
-    }
-  })()
-  if (!grokAllowed) {
-    db.pragma('foreign_keys = OFF')
-    db.exec(`
-      DROP INDEX IF EXISTS idx_models_one_default;
-      DROP INDEX IF EXISTS idx_models_one_planner;
-      CREATE TABLE models_grok_mig (
-        id TEXT PRIMARY KEY,
-        label TEXT NOT NULL,
-        engine TEXT NOT NULL DEFAULT 'claude' CHECK(engine IN ('claude', 'codex', 'grok', 'antigravity')),
-        enabled INTEGER NOT NULL DEFAULT 1,
-        is_default INTEGER NOT NULL DEFAULT 0,
-        is_planner INTEGER NOT NULL DEFAULT 0,
-        sort_order INTEGER NOT NULL DEFAULT 100,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      INSERT INTO models_grok_mig SELECT id, label, engine, enabled, is_default, is_planner, sort_order, created_at, updated_at FROM models;
-      DROP TABLE models;
-      ALTER TABLE models_grok_mig RENAME TO models;
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_models_one_default ON models(is_default) WHERE is_default = 1;
-      CREATE UNIQUE INDEX IF NOT EXISTS idx_models_one_planner ON models(is_planner) WHERE is_planner = 1;
-    `)
-    db.pragma('foreign_keys = ON')
-  }
+  // obj 902488: read the stored CHECK instead of a probe INSERT+DELETE, and
+  // rebuild through the shared safe rebuild (one transaction, foreign keys off,
+  // every other column / index / constraint kept).
+  if (!engineAllowed(db, 'grok')) widenEngineCheck(db)
   // First-seed + one-time Fable→Opus cutover. Tied to the empty-table check so a
   // restart never clobbers Operator's later toggles.
   const modelCount = (db.prepare('SELECT COUNT(*) AS n FROM models').get() as { n: number }).n
@@ -299,12 +302,9 @@ export function initModelsSchema(db: Database.Database): void {
           `NOT auto-repointed — raising a high-severity alert (audit 2026-07-04). ` +
           `Re-enable the model or reassign manually (would-be default: ${def}).`,
         )
-        // Raise via the existing notifier alert mechanism (same path drift-guard
-        // uses). notify() writes the alert row synchronously (before its first
-        // await) and then best-effort emails/broadcasts; we don't await it. The
-        // notifier↔db import cycle is safe: both only call each other at runtime,
-        // never at module-eval, so the bindings are resolved by the time initDb runs.
-        void notify({
+        // Returned to initDb(), which hands it to services/boot-alerts.ts after
+        // boot (obj 902473): the db layer no longer imports the notifier.
+        alerts.push({
           severity: 'high',
           source: 'disabled-model-rescue',
           title: `${stranded.length} in-flight objective(s) on a disabled model`,
@@ -314,60 +314,24 @@ export function initModelsSchema(db: Database.Database): void {
             `corrupt attribution). Re-enable the model or reassign these objectives manually. ` +
             `Registry default is ${def}.`,
           dedup_key: 'disabled-model-rescue:in-flight',
-          url: 'https://cc.example.com',
         })
       }
     }
   } catch (err) {
     console.error('[db] disabled-model rescue failed (non-fatal):', err)
   }
-
+  return alerts
 }
 
 /**
  * Older DBs carry CHECK(engine IN ('claude','codex','grok')). SQLite cannot
- * alter a CHECK, so the table is rebuilt with the same columns (read from
- * PRAGMA, so later columns such as source/discovered_at/last_seen_at survive)
- * and the wider CHECK. No-op when the probe insert already succeeds.
+ * alter a CHECK, so the table is rebuilt from its stored SQL with only the
+ * engine column replaced (later columns such as source/discovered_at/
+ * last_seen_at survive). No-op when the stored CHECK already allows it.
  */
 export function ensureAntigravityEngine(db: Database.Database): void {
-  const allowed = (() => {
-    try {
-      db.prepare("INSERT INTO models (id,label,engine,enabled,is_default,is_planner,sort_order) VALUES ('__agy_probe__','x','antigravity',0,0,0,999)").run()
-      db.prepare("DELETE FROM models WHERE id = '__agy_probe__'").run()
-      return true
-    } catch {
-      return false
-    }
-  })()
-  if (allowed) return
-  const cols = db.prepare('PRAGMA table_info(models)').all() as { name: string; type: string; notnull: number; dflt_value: string | null; pk: number }[]
-  const defs = cols.map(c => {
-    if (c.name === 'engine') return "engine TEXT NOT NULL DEFAULT 'claude' CHECK(engine IN ('claude', 'codex', 'grok', 'antigravity'))"
-    const parts = [c.name, c.type || 'TEXT']
-    if (c.pk) parts.push('PRIMARY KEY')
-    if (c.notnull && !c.pk) parts.push('NOT NULL')
-    if (c.dflt_value !== null) parts.push(`DEFAULT ${/^[A-Za-z_]+\(/.test(c.dflt_value) ? `(${c.dflt_value})` : c.dflt_value}`)
-    return parts.join(' ')
-  })
-  const names = cols.map(c => c.name).join(', ')
-  db.pragma('foreign_keys = OFF')
-  try {
-    db.transaction(() => {
-      db.exec(`
-        DROP INDEX IF EXISTS idx_models_one_default;
-        DROP INDEX IF EXISTS idx_models_one_planner;
-        CREATE TABLE models_agy_mig (${defs.join(', ')});
-        INSERT INTO models_agy_mig (${names}) SELECT ${names} FROM models;
-        DROP TABLE models;
-        ALTER TABLE models_agy_mig RENAME TO models;
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_models_one_default ON models(is_default) WHERE is_default = 1;
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_models_one_planner ON models(is_planner) WHERE is_planner = 1;
-      `)
-    })()
-  } finally {
-    db.pragma('foreign_keys = ON')
-  }
+  if (engineAllowed(db, 'antigravity')) return
+  widenEngineCheck(db)
   console.log("[db] models: engine CHECK widened for 'antigravity'")
 }
 

@@ -119,7 +119,7 @@ describe('prov-column — origin written at insert, not inferred', () => {
 
   it('stamps origin=strategy on a delegator-spawned child (internal batch)', async () => {
     const parent = await post({ title: 'root strategy', workspace: WS, agent_context: 'cto', delegate_mode: true, is_strategy: true })
-    const { status, json } = await batchCreate([
+    const { status } = await batchCreate([
       { title: 'spawned child', workspace: WS, agent_context: 'cto', parent_id: parent.json.id },
     ])
     expect(status).toBe(201)
@@ -252,7 +252,10 @@ describe('prov-backfill — idempotent classification of legacy rows', () => {
     const manualId = Number(manual.lastInsertRowid)
 
     // Force all to the un-backfilled baseline to simulate pre-migration state.
+    // The backfills run once per database since obj 902488, so the pre-migration
+    // state also has no schema_migrations marker for them.
     getDb().prepare("UPDATE objectives SET origin = 'manual', strategy_id = NULL").run()
+    getDb().prepare("DELETE FROM schema_migrations WHERE name IN ('objectives_origin_backfill_v1', 'objectives_strategy_id_backfill_v1')").run()
 
     initDb() // re-run migration → backfill
 
@@ -265,7 +268,8 @@ describe('prov-backfill — idempotent classification of legacy rows', () => {
     // resolves to it.
     expect(row(childId).strategy_id).toBe(delegatorId)
 
-    // Second run changes nothing.
+    // Second run changes nothing (the markers are set; even without them the
+    // backfill only touches rows still at the default).
     const before = getDb().prepare('SELECT id, origin, strategy_id FROM objectives ORDER BY id').all()
     initDb()
     const after = getDb().prepare('SELECT id, origin, strategy_id FROM objectives ORDER BY id').all()

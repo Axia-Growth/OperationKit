@@ -35,9 +35,10 @@
 import type { Database } from 'better-sqlite3'
 import { getInitialStatus } from '@operationkit/shared'
 import { depthForParent } from '../../lib/objective-depth.js'
+import { linkInheritedLoop } from '../loops/cards.js'
 import { findOpenDuplicate, isDuplicateGuardEnabled, recordDedupe } from '../../lib/objective-dedupe.js'
 import { authorizeBotJob, type AuthorizeRefusal, type BotJobPrincipal } from './bot-authorization.js'
-import { claimBotJobSession, decideBotJobStart, type StartDecision } from './bot-job-start.js'
+import { decideBotJobStart, type StartDecision } from './bot-job-start.js'
 import { defaultModelIdIn } from '../model-registry.js'
 
 /** The only job mode the MVP supports. Read-only is the whole security story. */
@@ -95,6 +96,11 @@ export interface CreateBotJobInput {
   /** Skip the title duplicate guard (never skips idempotency). */
   force?: boolean
   now?: Date
+  /**
+   * obj 902221: run inside the filing transaction, right after the insert (chat
+   * create_objective links the card to its loop here). A throw rolls the card back.
+   */
+  afterInsert?: (db: Database, objectiveId: number) => void
 }
 
 export type CreateBotJobResult =
@@ -115,18 +121,6 @@ export function findJobByIdempotency(db: Database, userId: number, agentSlug: st
       .prepare('SELECT * FROM bot_job_origins WHERE thread_user_id = ? AND thread_agent_slug = ? AND idempotency_key = ?')
       .get(userId, agentSlug, key) as BotJobOrigin | undefined) ?? null
   )
-}
-
-/** Every job this thread filed, newest first. The thread's own view of its work. */
-export function listThreadJobs(db: Database, userId: number, agentSlug: string, limit = 20): (BotJobOrigin & { title: string; status: string })[] {
-  return db
-    .prepare(
-      `SELECT g.*, o.title, o.status
-         FROM bot_job_origins g JOIN objectives o ON o.id = g.objective_id
-        WHERE g.thread_user_id = ? AND g.thread_agent_slug = ?
-        ORDER BY g.objective_id DESC LIMIT ?`,
-    )
-    .all(userId, agentSlug, limit) as (BotJobOrigin & { title: string; status: string })[]
 }
 
 export function createBotJob(db: Database, input: CreateBotJobInput): CreateBotJobResult {
@@ -219,6 +213,8 @@ export function createBotJob(db: Database, input: CreateBotJobInput): CreateBotJ
         trimmed(input.completionGoal, 2000) || null,
       )
     const id = Number(info.lastInsertRowid)
+    linkInheritedLoop(db, id) // obj 902217: a child of a loop card joins its loop
+    input.afterInsert?.(db, id)
     // The thread linkage the existing chat UI already reads.
     db.prepare('INSERT OR IGNORE INTO agent_chat_cards (objective_id, user_id, agent_slug) VALUES (?, ?, ?)').run(id, principal.userId, principal.agentSlug)
     // owner_bot is NOT NULL on this table: '' = a chat bot outside the registry
@@ -244,57 +240,4 @@ export function createBotJob(db: Database, input: CreateBotJobInput): CreateBotJ
     start,
     origin: getJobOrigin(db, created.id)!,
   }
-}
-
-// ── follow-up (gate G9) ──────────────────────────────────────────────────────
-//
-// "Do it for Q3 too" in the same conversation must reach the SAME job. Two
-// failure modes it has to avoid, and they pull in opposite directions:
-//
-//   - file a second card (the board fills with near-duplicates and the person
-//     now has two places to look), or
-//   - spawn a second worker on the one card (two sessions, one branch, and the
-//     reaper kills whichever one it finds second — losing its work).
-//
-// So the follow-up resolves to an EXISTING job and then takes the SAME
-// `obj:<id>` identity lease every other spawn path takes. A live holder means
-// ATTACH — hand the message to the running worker. A dead holder means the
-// lease is taken over and the job resumes in place. Neither branch creates
-// anything.
-
-export type FollowUpAction = 'attach' | 'resume'
-
-export type FollowUpResult =
-  | { ok: true; objectiveId: number; action: FollowUpAction; sessionId: string; reason: string }
-  | { ok: false; code: 'unknown_job' | 'not_your_thread' | 'terminal' | 'invalid'; error: string }
-
-export interface FollowUpInput {
-  userId: number
-  agentSlug: string
-  objectiveId: number
-  message: string
-  /** The session id the caller would spawn if nothing were running. */
-  sessionId: string
-  isAlive: (sessionId: string) => boolean
-}
-
-export function followUpBotJob(db: Database, input: FollowUpInput): FollowUpResult {
-  if (!input.message?.trim()) return { ok: false, code: 'invalid', error: 'A follow-up needs a message.' }
-  const origin = getJobOrigin(db, input.objectiveId)
-  if (!origin) return { ok: false, code: 'unknown_job', error: `Card #${input.objectiveId} was not filed as a bot job.` }
-  // The thread is the authorization. A different conversation — even the same
-  // person with a different bot — is not this job's thread.
-  if (origin.thread_user_id !== input.userId || origin.thread_agent_slug !== input.agentSlug) {
-    return { ok: false, code: 'not_your_thread', error: `Card #${input.objectiveId} belongs to a different conversation.` }
-  }
-  const row = db.prepare('SELECT status FROM objectives WHERE id = ?').get(input.objectiveId) as { status: string } | undefined
-  if (!row) return { ok: false, code: 'unknown_job', error: `Card #${input.objectiveId} no longer exists.` }
-  if (row.status === 'cancelled') {
-    return { ok: false, code: 'terminal', error: `Card #${input.objectiveId} was cancelled. File a new job rather than reviving it.` }
-  }
-
-  const claim = claimBotJobSession(db, input.objectiveId, input.sessionId, input.isAlive)
-  return claim.outcome === 'attach'
-    ? { ok: true, objectiveId: input.objectiveId, action: 'attach', sessionId: claim.sessionId, reason: `A worker is already live on #${input.objectiveId}; the follow-up goes to it. No second card, no second worker.` }
-    : { ok: true, objectiveId: input.objectiveId, action: 'resume', sessionId: claim.sessionId, reason: `No live worker on #${input.objectiveId}; it resumes in place under the same card.` }
 }

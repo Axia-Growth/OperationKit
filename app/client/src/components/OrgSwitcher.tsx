@@ -27,6 +27,10 @@ interface OrgSwitcherProps {
   triggerClassName?: string
   /** Panel alignment. */
   align?: 'left' | 'right' | 'center'
+  /** Panel side: the sidebar opens it to the right (obj 902359). */
+  side?: 'bottom' | 'right'
+  /** Icon-only trigger for the collapsed sidebar. */
+  iconOnly?: boolean
 }
 
 /**
@@ -45,8 +49,8 @@ export function slugifyOrg(name: string): string {
 }
 
 /**
- * The global organization switcher — lives in the top bar next to "Jump to"
- * and scopes every org-aware page (board, archive, Knowledge, Jobs, Agents).
+ * The global organization switcher — lives in the left sidebar under the brand
+ * (obj 902359; the phone keeps it in its top bar) and scopes every org-aware page (board, archive, Knowledge, Jobs, Agents).
  *
  * History: obj 900197 added an always-visible org chip row ON the board
  * because the old top-bar dropdown vanished whenever the caller had one
@@ -57,7 +61,7 @@ export function slugifyOrg(name: string): string {
  */
 export function OrgSwitcher({
   organizations, selected, onChange, canCreate = false, onCreate, loading = false,
-  triggerClassName, align = 'center',
+  triggerClassName, align = 'center', side, iconOnly,
 }: OrgSwitcherProps) {
   const [creating, setCreating] = useState(false)
   const [draft, setDraft] = useState('')
@@ -117,9 +121,11 @@ export function OrgSwitcher({
       label="Workspace"
       value={value}
       ariaLabel={`Workspace: ${value}`}
-      title="Workspace — scopes the whole app"
-      icon={<Building2 className="h-3.5 w-3.5 shrink-0 text-fg-3" aria-hidden="true" />}
+      title={iconOnly ? `Workspace: ${value}` : 'Workspace — scopes the whole app'}
+      icon={<Building2 className={iconOnly ? 'h-4 w-4 shrink-0 text-fg-2' : 'h-3.5 w-3.5 shrink-0 text-fg-3'} aria-hidden="true" />}
       align={align}
+      side={side}
+      iconOnly={iconOnly}
       panelClassName="w-60"
       triggerClassName={triggerClassName}
     >

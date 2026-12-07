@@ -172,6 +172,10 @@ export function ThreadTimeline({ objectiveId, status, onStatus, scrollContainerR
 
   const working = status === 'working'
   const fetchingTimeline = useRef(false)
+  // obj 902477 (F13): bumped when the objective changes. A timeline or slice
+  // response requested for the previous objective is dropped when it lands, so
+  // it can never overwrite the new objective's thread.
+  const requestGen = useRef(0)
   // Last message count the server reported. Sent back as ?known=<count> so an
   // unchanged session short-circuits to a tiny body instead of re-shipping the
   // whole segment list every poll. A ref (not state) so the poll callback stays
@@ -201,18 +205,23 @@ export function ThreadTimeline({ objectiveId, status, onStatus, scrollContainerR
     const k = `${startIndex}:${endIndex}`
     if (inFlight.current.has(k)) return
     if (!force && sliceCache.current.has(k)) return
-    inFlight.current.add(k)
+    // Hold this objective's cache and in-flight set: after a switch they are
+    // replaced, so a late slice lands in the old (discarded) maps.
+    const cache = sliceCache.current
+    const flight = inFlight.current
+    const gen = requestGen.current
+    flight.add(k)
     bumpSlices(n => n + 1) // reflect loading state
     try {
       const data = await api.get<{ messages: SessionMessage[] }>(
         `/objectives/${objectiveId}/output?from=${startIndex}&to=${endIndex}`,
       )
-      sliceCache.current.set(k, data.messages || [])
+      cache.set(k, data.messages || [])
     } catch {
       // Leave uncached so a later poll/click can retry.
     } finally {
-      inFlight.current.delete(k)
-      bumpSlices(n => n + 1)
+      flight.delete(k)
+      if (gen === requestGen.current) bumpSlices(n => n + 1)
     }
   }, [objectiveId])
 
@@ -227,10 +236,13 @@ export function ThreadTimeline({ objectiveId, status, onStatus, scrollContainerR
     }
     if (fetchingTimeline.current) return
     fetchingTimeline.current = true
+    const gen = requestGen.current
     try {
       const data = await api.get<ThreadTimelineData | ThreadTimelineUnchanged>(
         `/objectives/${objectiveId}/output?view=timeline&known=${lastCountRef.current}`,
       )
+      // The viewer switched objectives while this was in flight: stale.
+      if (gen !== requestGen.current) return
       setLoaded(true)
       if (data.status && data.status !== status) onStatus?.(data.status)
       // Bump the poll tick every completed poll so the live trailing gap
@@ -244,14 +256,19 @@ export function ThreadTimeline({ objectiveId, status, onStatus, scrollContainerR
       setSegments(full.segments || [])
       setTotal(full.total ?? 0)
     } catch {
-      setLoaded(true)
+      if (gen === requestGen.current) setLoaded(true)
     } finally {
-      fetchingTimeline.current = false
+      // A stale request must not clear the new objective's in-flight flag.
+      if (gen === requestGen.current) fetchingTimeline.current = false
     }
   }, [objectiveId, status, onStatus, scrollContainerRef])
 
   // Reset all per-objective state when the objective changes.
   useEffect(() => {
+    requestGen.current += 1
+    // The old objective's fetch may still be in flight; it must not block the
+    // new objective's first fetch (the SSE effect below runs right after this).
+    fetchingTimeline.current = false
     setSegments([])
     setTotal(0)
     setLoaded(false)
@@ -335,6 +352,10 @@ export function ThreadTimeline({ objectiveId, status, onStatus, scrollContainerR
           if (es && es.readyState === EventSource.CLOSED) {
             es.close()
             es = null
+            // obj 902477 (F13): the 10s backstop belongs to the stream; with the
+            // stream gone the 2s poll replaces it, so stop it (it used to run on
+            // beside the poll until unmount).
+            if (safetyPoll) { clearInterval(safetyPoll); safetyPoll = null }
             startFallbackPoll()
           } else {
             reportConn('connecting')

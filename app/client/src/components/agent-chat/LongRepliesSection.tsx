@@ -120,7 +120,7 @@ export function LongRepliesSection({ agent, isAdmin }: { agent: ChatAgentInfo; i
         A reply that needs many steps keeps working in the background after about {t?.defaults.foreground_seconds ?? 20} seconds. You can
         leave the page: each action shows in the chat as it happens and the answer is posted there when it is done. If the reply reaches
         the limit below it stops and says what it did, what it did not do and the next step. This sets how long one reply may run. It
-        does not change what the bot is allowed to do.
+        does not change what the agent is allowed to do.
       </p>
       {error && <Alert tone="alarm">{error}</Alert>}
       {t && !t.install_enabled && (

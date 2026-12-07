@@ -10,7 +10,7 @@ import type { Objective, PlanningMessage, SessionMessage } from '@operationkit/s
 import { getSessionOutput, sendFollowUp, spawnPlannerSession, stopPlannerSession, startSession } from '../services/session-manager.js'
 import { MAX_CONCURRENT_SESSIONS } from '@operationkit/shared'
 import { broadcast } from '../ws/index.js'
-import { mapObjective, requireOwnership } from './objectives-helpers.js'
+import { mapObjective, requireOwnership } from '../services/objectives-helpers.js'
 import { noteStartReason } from '../services/session-start-reasons.js'
 
 // ── Planning Stage ───────────────────────────────────────────────────────────

@@ -3,6 +3,12 @@ import { clearChatCache } from '../components/agent-chat/chat-cache'
 import { __resetKbCacheMemory, clearKbCache } from '../lib/kbCache'
 import { __resetKbResource } from '../lib/kbResource'
 
+// Module-level stores register a reset here when a test loads them (obj 902546:
+// the Needs you store). Run after every test so one test's counts never leak.
+afterEach(() => {
+  for (const reset of (globalThis as { __ccTestResets?: Array<() => void> }).__ccTestResets ?? []) reset()
+})
+
 // jsdom stubs UI SDK needs (top-layer popups, animations, layout reads), per
 // the ui-sdk skill's testing guide. Assigned, not `??=`: jsdom ships some of
 // these without the behaviour that matters.

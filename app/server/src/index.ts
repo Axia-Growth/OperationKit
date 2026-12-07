@@ -6,15 +6,19 @@ import cors from 'cors'
 import { createServer } from 'http'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import { initDb, getDb } from './db/index.js'
+import { initDb, getDb, takeBootAlerts } from './db/index.js'
+import { publishBootAlerts } from './services/boot-alerts.js'
 import { initWebSocket } from './ws/index.js'
 import { startPoller } from './services/state-poller.js'
 import { logPreviewSpoolHealth } from './services/preview-spool.js'
 import authRouter from './routes/auth.js'
 import brandingRouter, { renderBrandedIndex } from './routes/branding.js'
+import { pwaPublicRouter, homeScreenAppRouter } from './routes/home-screen-app.js'
+import { nativePushRouter } from './routes/native-push.js'
 import { mountSpaFallback } from './lib/spa-fallback.js'
 import agentKeyWebhooksRouter from './routes/agent-key-webhooks.js'
 import { startAgentWebhooks } from './services/agent-webhooks.js'
+import loopsRouter from './routes/loops.js'
 import { agentKeyGuard } from './middleware/agent-key-guard.js'
 import objectivesRouter from './routes/objectives.js'
 import boardTriageRouter from './routes/board-triage.js'
@@ -27,6 +31,9 @@ import feedRouter from './routes/feed.js'
 import shellRouter from './routes/shell.js'
 import docsRouter from './routes/docs.js'
 import filesRouter from './routes/files.js'
+import memoryRouter from './routes/memory.js'
+import memoryCallsRouter from './routes/memory-calls.js'
+import memoryPrivacyRouter from './routes/memory-privacy.js'
 import cardBrowserSessionRouter from './routes/card-browser-session.js'
 import secretsBrokerRouter from './routes/secrets-broker.js'
 import sessionBrokerRouter from './routes/session-broker.js'
@@ -78,7 +85,6 @@ import githubWebhookRouter from './routes/github-webhook.js'
 import changelogRouter, { internalChangelogRouter } from './routes/changelog.js'
 import publicDevRouter from './routes/public-dev.js'
 import devChangelogRouter from './routes/dev-changelog.js'
-import { devIngestCors } from './middleware/dev-ingest-token.js'
 import userGithubTokenRouter from './routes/user-github-token.js'
 import secretsRouter from './routes/secrets.js'
 import userGoogleRouter from './routes/user-google.js'
@@ -93,16 +99,16 @@ import resourceAssignmentsRouter from './routes/resource-assignments.js'
 import projectsRouter from './routes/projects.js'
 import { isLocalhost } from './lib/is-localhost.js'
 import { internalApiGate } from './middleware/internal-api-gate.js'
-import { requireAuth, requireAdmin, assertJwtSecret, type AuthRequest } from './middleware/auth.js'
+import { requireAuth, assertJwtSecret, type AuthRequest } from './middleware/auth.js'
 import { createLlmGatewayRouter } from './routes/llm-gateway.js'
 import { securityHeaders } from './middleware/security-headers.js'
 import { getUserWorkspaces } from './middleware/workspace.js'
+import { checkObjectiveAccess } from './lib/objective-access.js'
 import { WORKSPACES_JSON } from './config.js'
 import { readWorkspacesConfig, filterWorkspacesConfig } from './lib/workspaces-config.js'
 import { hydrateProcessEnvFromSecretsStore } from './services/secrets-store.js'
 import { kekStatus } from './services/secrets-kek.js'
 import {
-  getIntelForObjective,
   requeueParsedSessions,
   backfillDailyUsage,
 } from './services/session-intel-pipeline.js'
@@ -118,8 +124,12 @@ import { notifyBotMessage } from './services/agent-chat/sidebar-live.js'
 import { recoverInterruptedTurns } from './services/agent-chat/long-turns.js'
 import { startFollowupDelivery } from './services/agent-chat/followup-wake.js'
 import { startDevOpsTicks } from './services/dev-ops/tick.js'
-import { startOpenLoopsDigestHook } from './services/agent-chat/open-loops-hook.js'
+import { startBotJournalRollHook } from './services/agent-chat/bot-memory-hook.js'
 import { startChatDeployReconciler } from './services/agent-chat/chat-deploy-report.js'
+import { startMemoryIngest } from './services/memory-log/ingest/tick.js'
+import { startLoopSweep } from './services/loops/sweep-host.js'
+import { startMemoryConsolidate } from './services/memory-log/consolidate.js'
+import { startMemoryRetention } from './services/memory-log/retention.js'
 
 import { startStandingMergeSweeper } from './services/standing-merge.js'
 import { startHighAgencySupervisor } from './services/high-agency-supervisor-scheduler.js'
@@ -128,7 +138,6 @@ import { listAgents } from './services/agent-chat/engine.js'
 import { startFlowEngine } from './services/flow-engine.js'
 import { startCanaryHarnessScheduler } from './services/canary-harness.js'
 import { startKitchenLoop } from './services/kitchen-loop.js'
-import { startBriefingNudgeScheduler } from './services/briefing-nudge.js'
 import { startPostHogHotOwnerScheduler } from './services/posthog-hot-owner-scheduler.js'
 import { startCiFeedbackBridge } from './services/ci-feedback-bridge.js'
 import { startDevFeedbackBridge } from './services/dev-feedback-bridge.js'
@@ -177,6 +186,9 @@ try {
 // Replaces the old `doppler secrets get` boot fetch. Must run after initDb.
 const hydrated = hydrateProcessEnvFromSecretsStore()
 if (hydrated > 0) console.log(`[startup] Loaded ${hydrated} secret(s) from the native store`)
+// Alerts the schema pass queued (obj 902473): raised here, after the secrets
+// hydrate, so the link uses the install's public URL.
+publishBootAlerts(takeBootAlerts())
 // D2 (obj 900540): say where the secrets KEK came from, and shout if that place is
 // legacy or session-visible. Location only — never key material.
 {
@@ -204,7 +216,9 @@ import { detectScratchInstance } from './services/scratch-instance.js'
 import { startDecisionCardEndHook } from './services/decision-card-end.js'
 import { setBriefingModel } from './services/decision-autobrief.js'
 import { extractUsageForSessionId, setQueueDrainCallback } from './services/session-manager.js'
+import { internalApiHeaders } from './lib/internal-api-headers.js'
 import { startKbSemanticScheduler } from './services/kb-semantic/service.js'
+import { startVaultIndexPagesScheduler } from './services/vault-index-pages.js'
 try {
   const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
   const rows = getDb().prepare(
@@ -286,11 +300,15 @@ app.use('/api/objectives', needsSecretRouter)  // obj 718944: /:id/needs-secret 
 app.use('/api/objectives', objectivesRouter)
 app.use('/api/sessions', sessionsRouter)  // obj 901867: Running work — a person's sessions in ONE workspace (read-only)
 app.use('/api/decisions', decisionsRouter)  // obj 901059: decision briefings, Q&A threads, outcome, learning log (worker CC_SESSION_TOKEN or login)
+app.use('/api/loops', loopsRouter)  // obj 902218: loops (bot-owned projects a person signs off): feed, summary, detail, owner-bot writes, browser-only close; off until settings.loops_enabled='1'
 app.use('/api/board-triage', boardTriageRouter)  // Needs You bulk triage: people in the browser only, audited per batch + per card (obj 900869)
 app.use('/api/costs', costsRouter)  // /api/costs/summary, /daily, /by-objective, /by-account
 app.use('/api', feedRouter)  // /api/projects/:project/feed, /api/feed/all
 app.use('/api/docs', docsRouter)  // /api/docs/tree, /api/docs/file
 app.use('/api/files', filesRouter)  // read-only workspace-scoped search/stat/download of non-markdown files (obj 715485)
+app.use('/api/memory', memoryCallsRouter)  // call intake for the event log: mci_ token or a member in the browser; Granola/Supercut/phone/upload (obj 902184; writes off until settings.memory_call_ingest_enabled='1')
+app.use('/api/memory', memoryPrivacyRouter)  // forget a person / company / my messages, call visibility moves, retention: recorded purges that really remove bytes (obj 902185; admin in the browser)
+app.use('/api/memory', memoryRouter)  // read-only event-log search: FTS + read + constrained SQL, workspace from the caller (obj 902183; off until settings.memory_tools_enabled='1')
 app.use('/api/card-browser', cardBrowserSessionRouter)  // POST /session: a card's browser gets a short-lived, read-only sign-in to the public site (CC_SESSION_TOKEN only; obj 901106)
 app.use('/api/secrets-broker', secretsBrokerRouter)  // use-without-reveal: list secret names + host-allowlisted HTTPS proxy (obj 715532)
 app.use('/api/session-broker', sessionBrokerRouter)  // card sessions reach GitHub / Google / workspace MCP without holding the credential (obj 901743)
@@ -369,20 +387,24 @@ app.use(
 // Public ingest surface: called from ANOTHER platform's browser by the feedback
 // widget, so it is authenticated by a per-workspace ingest token (NOT a CC
 // session, NOT OBJECTIVES_API_TOKEN) and needs its own CORS handling.
-// `devIngestCors` runs first so the preflight OPTIONS is answered before the
+// The router runs `devIngestCors` first (inside the router, so the feed's
+// `:workspace` param is bound) and answers the preflight OPTIONS before the
 // token gate rejects it. The router owns its own express.json({limit:'1mb'}) —
 // tighter than the global 2mb at :181 — because console_log/route_history are
 // the only large fields and both are truncated server-side.
 //
 // This must sit AFTER the raw-body GitHub webhook mount above (so the JSON
 // parser is never applied to webhook bytes) and BEFORE any SPA catch-all.
-app.use('/api/public', devIngestCors, publicDevRouter)     // P1-P4: ingest, attachment, "my requests", per-workspace changelog feed
+app.use('/api/public', publicDevRouter)     // P1-P4: ingest, attachment, "my requests", per-workspace changelog feed
 // Admin surface: CC session + admin gate (triage is Operator-only by decision; there
 // is deliberately NO per-workspace ACL).
 app.use('/api/dev-changelog', devChangelogRouter)          // A12-A16: internal changelog list/edit/publish/retranslate/notify
 
 // Product name + logo for the sign-in page (no auth; obj 719935)
 app.use('/api/branding', brandingRouter)
+app.use('/api/pwa', pwaPublicRouter)  // obj 902333: PUBLIC (Access bypass): Home Screen app start_url, pairing, Access-session refresh. Needs the device's pass cookie; same-origin redirects only
+app.use('/api/home-screen-app', homeScreenAppRouter)  // obj 902333: signed in + behind Access: pairing codes, this-device enrol, list/revoke passes
+app.use('/api/native-push', nativePushRouter)  // obj 902334: signed in + behind Access: iPhone app push status, register/forget a phone (off until switched on with an APNs key)
 
 // Health check
 app.get('/api/health', (_req, res) => {
@@ -397,7 +419,7 @@ app.use('/api/agent', agentControlRouter)
 
 // Legacy workspaces project-metadata config (projects[], knowledge{}, context).
 // Kept under /api/workspaces-config so the new DB-backed /api/workspaces can own
-// the workspace list. ObjectiveModal/ConfigPage/ProjectFeed read this for project rosters.
+// the workspace list. ObjectiveModal/ProjectFeed read this for project rosters.
 app.get('/api/workspaces-config', requireAuth, (req: AuthRequest, res) => {
   // A missing workspaces.json (fresh install) is an empty roster -> 200 (obj 901202).
   const config = readWorkspacesConfig(WORKSPACES_JSON)
@@ -409,45 +431,6 @@ app.get('/api/workspaces-config', requireAuth, (req: AuthRequest, res) => {
   // Phase 5: members only see their own workspaces' project rosters.
   const allowed = user.role === 'admin' ? null : new Set(getUserWorkspaces(user.id).map(w => w.workspace))
   res.json(filterWorkspacesConfig(config, allowed))
-})
-
-// Phase 5: per-objective intel exposes session summaries, blockers, and
-// file ops. Members must own the objective (or be admins) to see it. Returns
-// the error string to surface (404 vs 403), or null on pass.
-function checkObjectiveAccess(req: AuthRequest, objectiveId: number): { status: number; error: string } | null {
-  const user = req.user!
-  if (user.role === 'admin') return null
-  const db = getDb()
-  const row = db
-    .prepare('SELECT workspace, created_by, assigned_user_id FROM objectives WHERE id = ?')
-    .get(objectiveId) as { workspace: string; created_by: number | null; assigned_user_id: number | null } | undefined
-  if (!row) return { status: 404, error: 'Objective not found' }
-  const memberships = new Set(getUserWorkspaces(user.id).map(w => w.workspace))
-  if (!memberships.has(row.workspace)) return { status: 403, error: 'No access to this objective' }
-  if (row.created_by !== user.id && row.assigned_user_id !== user.id) {
-    // Check the multi-assignee join table before denying — this caller may be
-    // one of several listed assignees even when they're not the primary.
-    const extra = db
-      .prepare('SELECT 1 FROM objective_assignees WHERE objective_id = ? AND user_id = ?')
-      .get(objectiveId, user.id)
-    if (!extra) return { status: 403, error: 'No access to this objective' }
-  }
-  return null
-}
-
-// Get all session intel for an objective
-app.get('/api/objectives/:id/intel', requireAuth, (req: AuthRequest, res) => {
-  const id = parseInt(req.params.id as string)
-  if (!Number.isFinite(id)) {
-    res.status(400).json({ error: 'invalid id' })
-    return
-  }
-  const err = checkObjectiveAccess(req, id)
-  if (err) {
-    res.status(err.status).json({ error: err.error })
-    return
-  }
-  res.json(getIntelForObjective(id))
 })
 
 // Get session events timeline for an objective
@@ -528,6 +511,8 @@ if (scratchVerdict.scratch) {
   // obj 900816: knowledge-base embeddings — resume interrupted backfills, then a
   // reconcile pass every 15 min (catches writes made outside the server).
   startKbSemanticScheduler()
+  // obj 902491 (audit F28): keep workspace index.md and active.md fresh on a timer.
+  startVaultIndexPagesScheduler()
   // Start state poller
   startPoller()
 
@@ -579,14 +564,30 @@ if (scratchVerdict.scratch) {
   // Operation Kit Dev operator tools (obj 901424): merge updated branches once CI is
   // green, and settle update.sh deploys after the restart they cause. Host only.
   startDevOpsTicks()
-  // Open-loop tracking (obj 901382): when a High Agency wake of a bot that tracks
-  // loops ends, post its waiting-on-owner list into the bot's chat thread. Host
-  // only. Off: settings.open_loops_bots = '0'.
-  startOpenLoopsDigestHook()
+  // Bot memory (obj 901500): when a High Agency wake ends, archive the oldest
+  // journal entries. Host only. (The open-loops digest that shared this hook was
+  // removed in obj 902226.)
+  startBotJournalRollHook()
   // Deploy on your word (obj 901393): after a chat deploy restarts the server,
   // settle it (live / rolled back / failed) and post the outcome into the same
   // chat thread, plus a card line on each card it made live. Host only.
   startChatDeployReconciler()
+  // Event-log ingest (obj 902181, docs/design/EVENT-LOG-MEMORY.md §5): tails the
+  // board, audit, run, transcript and chat tables into the append-only memory
+  // files every 15s. Host only. OFF until settings.memory_log_enabled = '1'.
+  startMemoryIngest()
+  // Nightly pointer pass over the event log (obj 902188, EVENT-LOG-MEMORY.md §11):
+  // incremental, cited journal updates from a per-bot cursor, no model.
+  // Host only. OFF until settings.memory_consolidate_enabled = '1', and writes only
+  // for bots on memory_derived_notes_bots. Never starts or edits a routine.
+  startMemoryConsolidate()
+  startMemoryRetention()  // nightly retention purges (obj 902185); a no-op while every memory_retention_days:* setting is empty
+  // Loop sweep (obj 902224, docs/design/LOOPS.md §8.6): every 5 minutes, no model —
+  // mirror linked cards' moves onto their loop, mark loops stuck / unstuck and wake
+  // the owner, idle nudges for High Agency bots, withdraw loop-only decisions on
+  // closed loops, and the loops:* bell alerts. Host only. A no-op until
+  // settings.loops_enabled = '1'.
+  startLoopSweep()
 
   // Standing merge (obj 901388): a bot's own passed PR is merged under the owner's
   // merge grant without being asked, ONLY when that grant has "Merge without asking
@@ -611,9 +612,6 @@ if (scratchVerdict.scratch) {
   // six-phase machine in SHADOW only — dry-run ideate, read-only oracle, drift
   // snapshots, logged-only pause gates. Nothing emits to the board.
   startKitchenLoop()
-
-  // Start Assistant morning-nudge scheduler (daily 07:00 America/New_York Telegram digest)
-  startBriefingNudgeScheduler()
 
   // Start the PostHog hot_owner sync schedule (obj 900091) — weekdays 08:00-19:30
   // America/New_York, every 30 min. Deterministic, no LLM spawn. Gated independently
@@ -696,7 +694,9 @@ if (scratchVerdict.scratch) {
   setQueueDrainCallback((objectiveId) => {
     fetch(`http://localhost:${PORT}/api/internal/objectives/${objectiveId}/status`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      // F10 (obj 902474): send X-Internal-Secret like every other loopback call,
+      // or the drain 403s once INTERNAL_API_REQUIRE_SECRET=1 is on.
+      headers: internalApiHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ status: 'working', reason: 'queue_drain', actor: 'account-queue' }),
     })
       .then(async (r) => {

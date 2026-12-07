@@ -154,7 +154,7 @@ export async function probePreviewLoginRoute(host: string): Promise<LoginRoutePr
 }
 
 /** Resurrects an objective exactly like the human `working`-from-`review` reopen
- *  path (routes/objectives-status.ts `startsFromReviewLike`): spawn a fresh worker
+ *  path (services/objectives-status-service.ts `startsFromReviewLike`): spawn a fresh worker
  *  session and flip status→working, so the NORMAL re-review cycle (worker →
  *  reviewer → verdict) fires on its own. Injected so decision logic is testable. */
 export type StartWorkingSession = (objective: Objective) => Promise<string>

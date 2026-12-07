@@ -985,6 +985,14 @@ per month for `BACKUP_KEEP_MONTHLY` months (defaults **7 / 4 / 6**, at most 17
 snapshots; snapshots are grouped by host and tag, so the policy applies across
 nights). Pruning old data runs on Sundays.
 
+**Event-log memory is kept 30 days.** `memory.tar.gz` (bot and call memory) stays in
+a backup for `MEMORY_BACKUP_KEEP_DAYS` (default **30**) and no longer, so a person
+forgotten on request is also gone from backups. An older local folder loses it, and
+off the server it travels in its own restic snapshot (tag `operationkit-memory`)
+that restic forgets after the same number of days. Restoring a folder whose memory
+has aged out keeps the install's current memory files
+(`docs/wiki/Event-Log-Privacy.md`).
+
 **Large home (tens of GB): `BACKUP_HOME="offsite"`.** By default every nightly
 folder holds a fresh `home.tar.gz`. For a big home that is slow, keeps
 `BACKUP_KEEP_LOCAL` full copies on the server's own disk, and uploads almost all of

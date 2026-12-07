@@ -15,6 +15,7 @@ import {
   getContactByPath,
   createContact,
   patchContact,
+  readContactFile,
   applyExtractDiff,
   serializeFrontmatter,
   splitContactFile,
@@ -518,6 +519,40 @@ describe('patchContact', () => {
   it('throws when the contact does not exist', () => {
     expect(() => patchContact(db, vaultRoot, 'workspaces/example/contacts/missing.md', { email: 'x@y.com' }))
       .toThrow(/not found/)
+  })
+})
+
+describe('contact file paths stay inside the vault (CodeQL js/path-injection, obj 902541)', () => {
+  const CONTACT = '---\ntype: contact\nname: "Outside Person"\n---\nbody'
+
+  it('reads, parses and patches a contact inside the vault', () => {
+    writeFile('contacts/inside.md', CONTACT)
+    expect(readContactFile(vaultRoot, 'contacts/inside.md')?.content).toBe(CONTACT)
+    expect(parseContactFile(vaultRoot, path.join(vaultRoot, 'contacts/inside.md'))?.vault_path).toBe('contacts/inside.md')
+  })
+
+  it('refuses a contact file outside the vault, by traversal or absolute path', () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-contacts-outside-'))
+    const outside = path.join(outsideDir, 'victim.md')
+    fs.writeFileSync(outside, CONTACT)
+    const traversal = path.relative(vaultRoot, outside)
+    expect(traversal.startsWith('..')).toBe(true)
+    expect(parseContactFile(vaultRoot, outside)).toBeNull()
+    expect(parseContactFile(vaultRoot, path.join(vaultRoot, traversal))).toBeNull()
+    expect(readContactFile(vaultRoot, traversal)).toBeNull()
+    expect(readContactFile(vaultRoot, outside)).toBeNull()
+    expect(() => patchContact(db, vaultRoot, traversal, { email: 'x@y.com' })).toThrow(/not found/)
+    expect(fs.readFileSync(outside, 'utf-8')).toBe(CONTACT)
+    fs.rmSync(outsideDir, { recursive: true, force: true })
+  })
+
+  it('never reads the vault root itself as a contact file', () => {
+    // A root that is a FILE would otherwise be read back through vault path "".
+    const rootFile = path.join(vaultRoot, 'contacts', 'root-file.md')
+    writeFile('contacts/root-file.md', CONTACT)
+    expect(readContactFile(rootFile, '')).toBeNull()
+    expect(readContactFile(rootFile, '.')).toBeNull()
+    expect(parseContactFile(rootFile, rootFile)).toBeNull()
   })
 })
 

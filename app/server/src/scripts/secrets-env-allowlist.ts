@@ -34,7 +34,8 @@ import {
 } from '../services/secret-env-policy.js'
 import { getDb } from '../db/index.js'
 import { EXAMPLE_BOT_PACKS, botSessionScopeEnabled, describePack } from '../services/bot-session-scope.js'
-import { readSettingFlag, SESSION_SECRET_ACCESS_FLAG } from '../lib/session-trust.js'
+import { SESSION_SECRET_ACCESS_FLAG } from '../lib/session-trust.js'
+import { readFlag } from '../lib/settings.js'
 
 export function parseArgs(argv: string[]): { cmd: string; flags: Record<string, string | true>; rest: string[] } {
   const [cmd = 'status', ...tail] = argv
@@ -70,7 +71,7 @@ export function run(argv: string[], out: (s: string) => void = console.log): num
       out(`mode: ${getSessionEnvMode()}`)
       out(`allowlist entries: ${listAllowlist().length}`)
       out(`migration log rows: ${n}`)
-      out(`broker for non-allowlisted names (session_secret_access): ${readSettingFlag(SESSION_SECRET_ACCESS_FLAG) ? 'on' : 'OFF'}`)
+      out(`broker for non-allowlisted names (session_secret_access): ${readFlag(getDb, SESSION_SECRET_ACCESS_FLAG) ? 'on' : 'OFF'}`)
       return 0
     }
     case 'report': {
@@ -154,7 +155,7 @@ export function run(argv: string[], out: (s: string) => void = console.log): num
       if (!isSessionEnvMode(m)) throw new Error('mode migration|enforce')
       setSessionEnvMode(m, null, 'cli')
       out(`mode: ${getSessionEnvMode()}`)
-      if (m === 'enforce' && !readSettingFlag(SESSION_SECRET_ACCESS_FLAG)) {
+      if (m === 'enforce' && !readFlag(getDb, SESSION_SECRET_ACCESS_FLAG)) {
         out('NOTE: session_secret_access is OFF, so sessions cannot reach non-allowlisted names through the broker either.')
       }
       return 0

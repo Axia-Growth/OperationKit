@@ -29,6 +29,7 @@
  * main in what the server pulls?" is answered by the sync PR's state.
  */
 import { getDb } from '../../db/index.js'
+import { cardOwnerResolver, ownerHasSlug } from '../bots/card-owner.js'
 import { buildCommit } from '../../lib/build-info.js'
 import type { ExecFn } from '../ci-green-gate-decide.js'
 import { repoFromPrUrl } from '../ci-green-gate-run.js'
@@ -117,11 +118,15 @@ export function endStateRepos(botSlug: string, env: NodeJS.ProcessEnv = process.
   let privateRepo = repoOrNull((env.CC_DEV_OPS_PRIVATE_REPO || '').trim() || setting('dev_ops_private_repo'))
   if (!privateRepo) {
     try {
-      const row = getDb().prepare(
-        `SELECT pr_url FROM objectives
-          WHERE pr_url LIKE 'https://github.com/%' AND deleted_at IS NULL AND (agent_context = ? OR owner_bot = ?)
-          ORDER BY id DESC LIMIT 1`,
-      ).get(botSlug, botSlug) as { pr_url?: string } | undefined
+      // The bot's newest card with a PR, by the shared ownership rule (cardOwnerBot).
+      const db = getDb()
+      const owner = cardOwnerResolver(db, { actingBot: { slug: botSlug, name: botSlug } })
+      const rows = db.prepare(
+        `SELECT id, pr_url, agent_context, owner_bot FROM objectives
+          WHERE pr_url LIKE 'https://github.com/%' AND deleted_at IS NULL AND (agent_context = ? OR (owner_bot IS NOT NULL AND owner_bot != ''))
+          ORDER BY id DESC LIMIT 200`,
+      ).all(botSlug) as { id: number; pr_url?: string; agent_context: string | null; owner_bot: string | null }[]
+      const row = rows.find(r => ownerHasSlug(owner(r), botSlug))
       privateRepo = repoOrNull(repoFromPrUrl(row?.pr_url) ?? '')
     } catch {
       privateRepo = null

@@ -31,6 +31,8 @@
  * Nothing here decides, sends, reopens or approves anything.
  */
 import type Database from 'better-sqlite3'
+import { clip } from '@operationkit/shared'
+import { parseModelJsonObject } from '../lib/model-json.js'
 import {
   DECISION_LIMITS,
   validateDecisionBriefing,
@@ -41,6 +43,8 @@ import {
 import { frameAndScan } from './injection-telemetry.js'
 import { cardOwnerBot } from './bots/card-owner.js'
 import { getDecision, redactDecisionText } from './decisions.js'
+import { kickDecisionPush } from './native-push.js'
+import { noteDecisionsChanged } from './decision-live.js'
 
 /** Flag on a decision whose briefing the server wrote (model or fallback). */
 export const AUTO_BRIEFING_FLAG = 'auto_briefing'
@@ -71,11 +75,6 @@ let modelOverride: BriefingModel | null | undefined
 /** Tests: replace the model (null = "no model available", undefined restores the real one). */
 export function setBriefingModel(m: BriefingModel | null | undefined): void {
   modelOverride = m
-}
-
-function clip(s: string, max: number): string {
-  const t = s.replace(/\s+/g, ' ').trim()
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t
 }
 
 function botLabel(m: AutoBriefMaterial): string {
@@ -123,45 +122,13 @@ export function autoBriefPrompt(m: AutoBriefMaterial): { system: string; user: s
   return { system, user: redactDecisionText(user) }
 }
 
-/** Pull the first JSON object out of a model reply. */
-function firstJsonObject(text: string): Record<string, unknown> | null {
-  const start = text.indexOf('{')
-  if (start < 0) return null
-  let depth = 0
-  let inStr = false
-  let esc = false
-  for (let i = start; i < text.length; i++) {
-    const c = text[i]
-    if (inStr) {
-      if (esc) esc = false
-      else if (c === '\\') esc = true
-      else if (c === '"') inStr = false
-      continue
-    }
-    if (c === '"') inStr = true
-    else if (c === '{') depth++
-    else if (c === '}') {
-      depth--
-      if (depth === 0) {
-        try {
-          const v = JSON.parse(text.slice(start, i + 1))
-          return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
-        } catch {
-          return null
-        }
-      }
-    }
-  }
-  return null
-}
-
 /** Parse + validate a model reply. Null = unusable (the caller falls back). */
 export function parseBriefingDraft(text: string): BriefingDraft | null {
-  const obj = firstJsonObject(text ?? '')
+  const obj = parseModelJsonObject(text ?? '')
   if (!obj) return null
   const kind = String(obj.kind ?? '').toLowerCase()
   if (kind === 'fyi') {
-    const summary = typeof obj.summary === 'string' ? clip(obj.summary, 600) : ''
+    const summary = typeof obj.summary === 'string' ? clip(obj.summary, 600, { collapseWhitespace: true }) : ''
     return summary ? { kind: 'fyi', summary } : null
   }
   if (kind !== 'decision') return null
@@ -191,10 +158,10 @@ export function fallbackBriefing(m: AutoBriefMaterial): DecisionBriefing {
     || (m.decision.briefing.context && m.decision.briefing.context.trim())
     || (m.objective?.last_session_summary ? String(m.objective.last_session_summary) : '')
     || `${bot} stopped ${card} for your review without a note.`
-  const context = clip(`${lead(source, DECISION_LIMITS.contextMax - 80)} (${bot} stopped ${card} for your review; this briefing was written from its note.)`, DECISION_LIMITS.contextMax)
+  const context = clip(`${lead(source, DECISION_LIMITS.contextMax - 80)} (${bot} stopped ${card} for your review; this briefing was written from its note.)`, DECISION_LIMITS.contextMax, { collapseWhitespace: true })
   const v = validateDecisionBriefing({
     context,
-    question: clip(`Should ${bot} go ahead with what it proposes on ${card}?`, DECISION_LIMITS.questionMax),
+    question: clip(`Should ${bot} go ahead with what it proposes on ${card}?`, DECISION_LIMITS.questionMax, { collapseWhitespace: true }),
     options: [
       { key: 'A', label: 'Go ahead as proposed', pros: ['The work continues without waiting'], cons: ['Nothing is reviewed further first'], next: `${bot} goes ahead with what its note proposes.` },
       { key: 'B', label: 'Hold', pros: ['Nothing changes until you say so'], cons: ['The work waits for you'], next: `${bot} stops this line of work and waits for your instructions.` },
@@ -241,6 +208,9 @@ export function writeBriefing(db: Database.Database, d: DecisionView, b: Decisio
     .run(addFlags(d.flags, flags), redactDecisionText(b.context), redactDecisionText(b.question), redactDecisionText(JSON.stringify(b.options)), b.recommended, redactDecisionText(b.recommended_why), d.id)
   if (!res.changes) return null
   db.prepare("INSERT INTO decision_messages (decision_id, role, author, body, status) VALUES (?, 'system', NULL, ?, NULL)").run(d.id, opts.why)
+  // Now it is in the Needs you stack: the iPhone app push (obj 902334; off unless switched on).
+  kickDecisionPush(db, d.id)
+  noteDecisionsChanged(db, [d.id])
   return getDecision(db, d.id)
 }
 
@@ -257,6 +227,7 @@ export function routeAsFyi(db: Database.Database, d: DecisionView, objective: Ob
   if (!res.changes) return false
   db.prepare("INSERT INTO decision_messages (decision_id, role, author, body, status) VALUES (?, 'system', NULL, ?, NULL)")
     .run(d.id, `Nothing to decide here, so this left Needs you and went to the activity feed: ${summary}`)
+  noteDecisionsChanged(db, [d.id])
   // A job that only reported finishes as complete, so no Needs you surface
   // (Jobs board lane, bot chat post) keeps asking about it.
   if (objective && (objective as Objective & { job_disposition?: string | null }).job_disposition === 'needs_review') {
@@ -277,7 +248,8 @@ export type AutoBriefResult =
 
 const inFlight = new Set<number>()
 
-function loadObjective(db: Database.Database, id: number): Objective | null {
+function loadObjective(db: Database.Database, id: number | null): Objective | null {
+  if (id == null) return null
   return (db.prepare('SELECT * FROM objectives WHERE id = ?').get(id) as Objective | undefined) ?? null
 }
 

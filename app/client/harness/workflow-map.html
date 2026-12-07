@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en" class="h-full">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Workflow map harness (obj 902548)</title>
+    <script>
+      var t = new URLSearchParams(location.search).get('theme');
+      document.documentElement.setAttribute('data-theme', t === 'light' ? 'light' : 'dark');
+      try { localStorage.setItem('cc-theme', t === 'light' ? 'light' : 'dark') } catch (e) {}
+    </script>
+  </head>
+  <body class="h-full" style="background:var(--surface-0);color:var(--fg-0)"><div id="root"></div><script type="module" src="./workflow-map.tsx"></script></body>
+</html>

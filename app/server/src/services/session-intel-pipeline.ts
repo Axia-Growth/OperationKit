@@ -9,11 +9,14 @@ import path from 'path'
 import { getDb } from '../db/index.js'
 import { captureDocPattern, captureLayout, type CaptureLayout } from '../lib/vault-layout.js'
 import { broadcast } from '../ws/index.js'
-import { logActivity } from '../routes/feed.js'
+import { logActivity } from './activity-log.js'
 import { wakeDelegator } from './delegation.js'
 import type { Objective, SessionIntel } from '@operationkit/shared'
 import { extractDeterministic } from './session-intel-parse.js'
 import { generateSummary } from './session-intel-summary.js'
+import { checkStatusClaims } from './status-claims-check.js'
+import { docsApiCaptureSaves } from './capture-saves.js'
+import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
 
 // ── Extraction Queue ──
 
@@ -29,22 +32,35 @@ const extractionQueue: QueueItem[] = []
 let drainTimer: ReturnType<typeof setInterval> | null = null
 
 /**
- * Should this session be flagged as a vault capture gap? Pure, no I/O.
- * A gap = at least one extracted "decision" AND no capture doc written in the
- * vault (second-brain/.../decisions/*.md; the folder comes from lib/vault-layout.ts)
- * AND the objective is NOT a recurring scheduled job (`routine_id` set).
- * Recurring jobs over-extract their own task description into decisions[].
+ * Should this session be flagged as a vault capture gap?
+ * A gap = at least one extracted "decision" AND no capture doc saved AND the
+ * objective is NOT a recurring scheduled job (`routine_id` set). Recurring jobs
+ * over-extract their own task description into decisions[].
+ *
+ * A capture doc counts as saved when either is true (obj 902290):
+ *  - the session touched one on disk: `<knowledge base root>/.../decisions/*.md`
+ *    (the folder comes from lib/vault-layout.ts). The root is this install's
+ *    `knowledgeBaseRoot()`, whatever it is called; the old `second-brain` name
+ *    keeps matching, so a session that passed before still passes.
+ *  - the session saved one through the docs API (`capture.docsApiSaves`, from
+ *    services/capture-saves.ts). A sandboxed session can only save this way.
  */
 export function isCaptureGap(
   decisionCount: number,
   routineId: number | null | undefined,
   filesTouched: string[],
   layout?: CaptureLayout,
+  capture: { kbRoot?: string; docsApiSaves?: string[] } = {},
 ): boolean {
   if (decisionCount <= 0) return false
   if (routineId != null) return false
-  const captureDoc = captureDocPattern(layout ?? captureLayout())
-  return !filesTouched.some(f => captureDoc.test(f))
+  if (capture.docsApiSaves && capture.docsApiSaves.length > 0) return false
+  const resolvedLayout = layout ?? captureLayout()
+  const captureDocs = [
+    captureDocPattern(resolvedLayout),
+    captureDocPattern(resolvedLayout, capture.kbRoot ?? knowledgeBaseRoot()),
+  ]
+  return !filesTouched.some(f => captureDocs.some(p => p.test(f)))
 }
 
 /**
@@ -274,6 +290,8 @@ async function processExtraction(item: QueueItem): Promise<void> {
   const summary = await generateSummary(intel, objective, isReviewSession, reviewVerdict, isDelegatorSession)
 
   if (summary) {
+    // obj 901976: "green" / "mergeable" only from a check made now; ai: fail and BLOCKED always shown.
+    summary.summary = (await checkStatusClaims(db, summary.summary, { objectiveId })).text
     db.prepare(`
       UPDATE session_intel SET
         summary = ?,
@@ -323,7 +341,8 @@ async function processExtraction(item: QueueItem): Promise<void> {
     // builds a PARTIAL objective literal that omits it.
     const jobMarker = db.prepare('SELECT routine_id FROM objectives WHERE id = ?')
       .get(objectiveId) as { routine_id?: number | null } | undefined
-    if (isCaptureGap(summary.decisions.length, jobMarker?.routine_id, [...intel.filesCreated, ...intel.filesModified])) {
+    const docsApiSaves = docsApiCaptureSaves(db, objectiveId, intel.startedAt, endedAt)
+    if (isCaptureGap(summary.decisions.length, jobMarker?.routine_id, [...intel.filesCreated, ...intel.filesModified], undefined, { docsApiSaves })) {
       db.prepare(
         'INSERT INTO session_events (session_id, objective_id, event_type, description, metadata) VALUES (?, ?, ?, ?, ?)'
       ).run(
@@ -359,7 +378,8 @@ async function processExtraction(item: QueueItem): Promise<void> {
     // message so the card is never left with a null last_session_summary
     // (obj 712954: null board-wide since 2026-09-18). extraction_status stays
     // 'parsed' — this is not an LLM summary, and a later re-extract can upgrade it.
-    const fallback = fallbackSummaryFromResult(intel.finalResultText)
+    const raw = fallbackSummaryFromResult(intel.finalResultText)
+    const fallback = raw ? (await checkStatusClaims(db, raw, { objectiveId })).text : raw
     if (fallback) {
       db.prepare('UPDATE session_intel SET summary = ? WHERE session_id = ?').run(fallback, sessionId)
       db.prepare(`

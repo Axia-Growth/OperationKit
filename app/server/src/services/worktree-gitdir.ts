@@ -160,11 +160,31 @@ export function repairWorktreePointer(worktreePath: string, commonDir: string): 
   const registered = findRegisteredAdminDir(worktreePath, commonDir)
   if (!registered) return { action: 'unrecoverable', reason: state.reason, detail: state.detail }
   // Also re-seat commondir, which may be the broken part.
-  try { fs.writeFileSync(path.join(registered, 'commondir'), '../..\n') } catch {}
-  fs.writeFileSync(path.join(strip(worktreePath), '.git'), `gitdir: ${registered}\n`)
+  try { replaceFileNoFollow(path.join(registered, 'commondir'), '../..\n') } catch {}
+  try {
+    replaceFileNoFollow(path.join(strip(worktreePath), '.git'), `gitdir: ${registered}\n`)
+  } catch (err) {
+    return { action: 'unrecoverable', reason: state.reason, detail: `could not rewrite ${worktreePath}/.git: ${(err as Error).message}` }
+  }
   const after = checkWorktreePointer(worktreePath, commonDir)
   if (!after.ok) return { action: 'unrecoverable', reason: after.reason, detail: after.detail }
   return { action: 'repaired', adminDir: after.adminDir, was: state.reason }
+}
+
+/**
+ * Write `content` at `p` WITHOUT following whatever is there now (obj 902465).
+ * The session owns the worktree (and the admin dir), so `p` may be a planted
+ * symlink to a host file; a plain `writeFileSync` as root would overwrite that
+ * file. Unlink first (removes a link, never its target), then create with
+ * O_EXCL, which refuses any link that reappears in between. A directory at `p`
+ * is never removed.
+ */
+export function replaceFileNoFollow(p: string, content: string): void {
+  let st: fs.Stats | null = null
+  try { st = fs.lstatSync(p) } catch { st = null }
+  if (st?.isDirectory()) throw new Error(`${p} is a directory`)
+  if (st) fs.unlinkSync(p)
+  fs.writeFileSync(p, content, { flag: 'wx', mode: 0o644 })
 }
 
 function isDir(p: string): boolean {

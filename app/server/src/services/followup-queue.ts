@@ -30,6 +30,7 @@
 import fs from 'fs'
 import type Database from 'better-sqlite3'
 import type { MessageSender, Objective } from '@operationkit/shared'
+import { readFlag, readSetting } from '../lib/settings.js'
 export { initFollowUpQueueSchema } from '../db/schema/followup-queue.js'
 
 export const FOLLOWUP_QUEUE_ENABLED_KEY = 'followup_queue_enabled'
@@ -49,22 +50,13 @@ export interface QueuedFollowUp {
   created_at: string
 }
 
-function readSetting(db: Database.Database, key: string): string | undefined {
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined
-    return row?.value
-  } catch {
-    return undefined
-  }
-}
-
 export interface FollowUpQueueConfig {
   enabled: boolean
   staleMs: number
 }
 
 export function resolveFollowUpQueueConfig(db: Database.Database): FollowUpQueueConfig {
-  const enabled = readSetting(db, FOLLOWUP_QUEUE_ENABLED_KEY) !== '0'
+  const enabled = readFlag(db, FOLLOWUP_QUEUE_ENABLED_KEY, true)
   const raw = Number(readSetting(db, FOLLOWUP_QUEUE_STALE_KEY))
   const minutes = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_STALE_MINUTES
   return { enabled, staleMs: minutes * 60_000 }

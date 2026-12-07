@@ -39,7 +39,7 @@ import { seatDisplayTimeZone, seatRotationSettings } from '../seat-rotation-sett
 import { getModelEngine } from '../model-registry.js'
 import { looksLikeAntigravityModel } from '../antigravity-engine.js'
 import { CHAT_PROVIDERS, type ChatAgent, type ChatProviderId } from './agent-defs.js'
-import type { ToolSpec } from './tools.js'
+import type { ToolSpec } from './tool-types.js'
 import { demoReply } from './demo-provider.js'
 
 export type ChatMessage = OAIMessage

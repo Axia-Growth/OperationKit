@@ -23,6 +23,9 @@
 // that ignores this helper — it cannot happen by forgetting a filter, because a
 // query without the filter does not compile into any of the call sites.
 import { getDb } from '../../db/index.js'
+import type { ChatThreadRow, ReplyThreadSummary } from '@operationkit/shared'
+
+export type { ChatThreadRow, ReplyThreadSummary } from '@operationkit/shared'
 
 /** Which conversation of a (person, bot) pair a message belongs to. */
 export type ChatLane = { kind: 'main' } | { kind: 'thread'; id: number }
@@ -32,20 +35,6 @@ export const MAIN_LANE: ChatLane = { kind: 'main' }
 /** Default ceiling on OPEN side threads per (person, bot). Archived never count. */
 export const DEFAULT_MAX_THREADS_PER_BOT = 10
 export const MAX_THREAD_TITLE = 120
-
-export interface ChatThreadRow {
-  id: number
-  title: string
-  pinned: boolean
-  archived: boolean
-  last_active_at: string | null
-  created_at: string
-  updated_at: string
-  /** Messages in this lane — what the UI shows next to the title. */
-  message_count: number
-  /** obj 901373: set on a REPLY thread — the message it hangs off. null = a named side thread. */
-  parent_message_id: number | null
-}
 
 /** A rejected thread operation — routes turn this into a 400/409 a person can act on. */
 export class ThreadRejected extends Error {
@@ -330,12 +319,6 @@ export function replyParentOf(userId: number, slug: string, lane: ChatLane): Rep
   if (!found) return null
   const { queued: _queued, ...parent } = found
   return parent
-}
-
-export interface ReplyThreadSummary {
-  thread_id: number
-  reply_count: number
-  last_reply_at: string | null
 }
 
 /**

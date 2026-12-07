@@ -7,7 +7,7 @@
  *   POST   /outcome-proposals/:id/approve   {proposal?, file_anyway?} → file the cards and start the outcome card
  *   POST   /outcome-proposals/:id/discard
  *   GET    /outcome-rules?workspace=        standing outcome rules for a workspace
- *   POST   /outcome-rules                   {workspace, text, applies_to} → save one
+ *   POST   /outcome-rules                   {workspace, text, applies_to, why, revisit?} → save one (why required for a new rule, obj 902361)
  *   DELETE /outcome-rules/:id               remove one (soft delete)
  *
  * A proposal belongs to the person who was chatting; only they see or change
@@ -17,10 +17,9 @@
  * board's own Start (`runStatusChange`), so every rail those have applies.
  */
 import { Router, type Response } from 'express'
-import type { AuthRequest } from '../middleware/auth.js'
+import { isBrowserPerson, type AuthRequest } from '../middleware/auth.js'
 import { getDb } from '../db/index.js'
 import { userHasWorkspace } from '../middleware/workspace.js'
-import { authenticatedViaCookie } from '../lib/message-provenance.js'
 import {
   addRule,
   approveProposal,
@@ -34,17 +33,12 @@ import {
 } from '../services/outcome-intake.js'
 import { findAgent } from '../services/agent-chat/engine.js'
 import { agentHasTool, createCard, ToolUseError, type ToolContext } from '../services/agent-chat/tools.js'
-import { runStatusChange } from './objectives-status.js'
+import { runStatusChange } from '../services/objectives-status-service.js'
 
 const router: Router = Router()
 
 type Db = Parameters<typeof getProposal>[0]
 const db = (): Db => getDb() as unknown as Db
-
-/** The person, in the browser — never an API key or a bearer token. */
-function signedInBrowser(req: AuthRequest): boolean {
-  return !!req.user && !req.agentKey && req.authVia !== 'agent_api_key' && req.authVia !== 'legacy_api_key' && authenticatedViaCookie(req)
-}
 
 function idParam(req: AuthRequest): number | null {
   const n = Number(req.params.id)
@@ -88,7 +82,7 @@ function view(req: AuthRequest, row: ProposalRow) {
     decided_at: row.decided_at,
     cards,
     rules: listRules(db(), row.workspace),
-    can_edit: row.status === 'pending' && signedInBrowser(req),
+    can_edit: row.status === 'pending' && isBrowserPerson(req),
   }
 }
 
@@ -99,7 +93,7 @@ router.get('/outcome-proposals/:id', (req: AuthRequest, res) => {
 })
 
 router.put('/outcome-proposals/:id', (req: AuthRequest, res) => {
-  if (!signedInBrowser(req)) {
+  if (!isBrowserPerson(req)) {
     res.status(403).json({ error: 'Only the person, signed in to the app, can edit this breakdown' })
     return
   }
@@ -114,7 +108,7 @@ router.put('/outcome-proposals/:id', (req: AuthRequest, res) => {
 })
 
 router.post('/outcome-proposals/:id/discard', (req: AuthRequest, res) => {
-  if (!signedInBrowser(req)) {
+  if (!isBrowserPerson(req)) {
     res.status(403).json({ error: 'Only the person, signed in to the app, can discard this breakdown' })
     return
   }
@@ -129,7 +123,7 @@ router.post('/outcome-proposals/:id/discard', (req: AuthRequest, res) => {
 })
 
 router.post('/outcome-proposals/:id/approve', async (req: AuthRequest, res) => {
-  if (!signedInBrowser(req)) {
+  if (!isBrowserPerson(req)) {
     res.status(403).json({ error: 'Only the person, signed in to the app, can approve this breakdown. A bot or an API key never approves its own proposal.' })
     return
   }
@@ -217,26 +211,27 @@ router.get('/outcome-rules', (req: AuthRequest, res) => {
 })
 
 router.post('/outcome-rules', (req: AuthRequest, res) => {
-  if (!signedInBrowser(req)) {
+  if (!isBrowserPerson(req)) {
     res.status(403).json({ error: 'Only a person, signed in to the app, can save a standing rule' })
     return
   }
-  const b = (req.body ?? {}) as { workspace?: unknown; text?: unknown; applies_to?: unknown }
+  const b = (req.body ?? {}) as { workspace?: unknown; text?: unknown; applies_to?: unknown; why?: unknown; revisit?: unknown }
   const ws = typeof b.workspace === 'string' ? b.workspace.trim() : ''
   if (!ws || !canReadWorkspace(req, ws)) {
     res.status(403).json({ error: 'You are not a member of that workspace' })
     return
   }
-  const out = addRule(db(), { workspace: ws, text: b.text, appliesTo: b.applies_to, userId: req.user!.id })
+  // The app's save path: a NEW rule must say why (an existing rule with the same words is returned as is).
+  const out = addRule(db(), { workspace: ws, text: b.text, appliesTo: b.applies_to, why: b.why, revisit: b.revisit, requireWhy: true, userId: req.user!.id })
   if (!out.ok) {
-    res.status(400).json({ error: out.error })
+    res.status(400).json({ error: out.error, ...(out.code ? { code: out.code } : {}) })
     return
   }
   res.status(out.existing ? 200 : 201).json({ rule: out.rule, existing: out.existing, rules: listRules(db(), ws) })
 })
 
 router.delete('/outcome-rules/:id', (req: AuthRequest, res) => {
-  if (!signedInBrowser(req)) {
+  if (!isBrowserPerson(req)) {
     res.status(403).json({ error: 'Only a person, signed in to the app, can remove a standing rule' })
     return
   }

@@ -20,6 +20,13 @@
  * never by a bot on its own. Removal is a soft delete (`deleted_at`) so a card
  * that froze a rule into its criteria can still say where it came from.
  *
+ * Since obj 902361 a rule also carries `why` (one sentence: the reason),
+ * `revisit` (a `YYYY-MM-DD` date or a condition) and `last_confirmed` (when a
+ * person last confirmed it still holds). All three are nullable columns added
+ * with ALTER TABLE ADD COLUMN, so every row saved before stays valid and its
+ * `last_confirmed` is NULL = unknown — never back-filled with created_at or
+ * today (a date we do not know is not invented).
+ *
  * Both tables hold free text a bot or person typed, so they are in
  * SCRUBBED_TABLES (a secret-shaped value never lands in them).
  */
@@ -57,4 +64,12 @@ export function initOutcomeIntakeSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_outcome_rules_ws ON outcome_rules(workspace, deleted_at);
   `)
+  // obj 902361: additive, nullable. Existing rows keep NULL (= no reason recorded, last confirmed unknown).
+  const cols = new Set((db.prepare('PRAGMA table_info(outcome_rules)').all() as { name: string }[]).map(c => c.name))
+  for (const col of OUTCOME_RULE_REASON_COLUMNS) {
+    if (!cols.has(col)) db.exec(`ALTER TABLE outcome_rules ADD COLUMN ${col} TEXT`)
+  }
 }
+
+/** The reason columns obj 902361 added to `outcome_rules` (all nullable TEXT). */
+export const OUTCOME_RULE_REASON_COLUMNS = ['why', 'revisit', 'last_confirmed'] as const

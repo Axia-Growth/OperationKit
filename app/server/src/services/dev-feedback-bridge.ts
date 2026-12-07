@@ -2,8 +2,9 @@
  * dev_feedback ↔ CC-objective bridge (obj 711117 W4; multi-workspace obj 712905).
  *
  * Bridges each platform's dev_feedback table with Command Center board
- * objectives. The bridge iterates DEV_FEEDBACK_INSTANCES (one per workspace:
- * example2, example-project) and runs two idempotent passes per instance every tick.
+ * objectives. The bridge iterates `devFeedbackInstances()` (one per workspace,
+ * read from the operator-only seed — obj 902485: no platform is hardcoded here,
+ * so a fresh install has none) and runs two idempotent passes per instance every tick.
  * An instance whose required env is missing is skipped with a log line naming
  * the missing vars — it never blocks the other instances.
  *
@@ -25,8 +26,8 @@
  *
  * Idempotency guards:
  *   - Intake: objectives (dev_feedback_source, dev_feedback_uuid) UNIQUE index
- *     prevents duplicates. dev_feedback_source is the instance workspace, so a
- *     WS uuid and a EXAMPLE2 uuid can never collide (and Pass B only ever pushes an
+ *     prevents duplicates. dev_feedback_source is the instance workspace, so
+ *     uuids from two platforms can never collide (and Pass B only ever pushes an
  *     instance's own rows back to that instance's platform)
  *     even when the process crashes between objective creation and sync POST.
  *     On the next run the pending endpoint returns only rows with
@@ -36,16 +37,13 @@
  *     known kanban_status stored on the CC objective row; the platform sync
  *     endpoint is idempotent regardless.
  *
- * Config (per instance — see DEV_FEEDBACK_INSTANCES):
- *   example2:
- *     EXAMPLE2_PLATFORM_BASE_URL   — base URL of the example2 platform (e.g. https://app.example2.ai)
- *     EXAMPLE2_INTERNAL_API_SECRET — shared secret for x-internal-secret header
- *   example-project (Supabase edge function `dev-feedback-internal`):
- *     WS_DEV_FEEDBACK_INTERNAL_SECRET — x-internal-secret (== Supabase secret DEV_FEEDBACK_INTERNAL_SECRET)
- *     WS_DEV_FEEDBACK_BASE_URL  — https://<project-ref>.supabase.co/functions/v1/dev-feedback-internal
- *                                 (CC global secret; kept out of source so the OSS publish gate passes)
- *     WS_DEV_FEEDBACK_ANON_KEY  — optional; sent as `Authorization: Bearer` + `apikey`
- *                                 (needed unless the function is deployed --no-verify-jwt)
+ * Config (per instance — `dev_feedback_instances` in the operator seed,
+ * `db/operator-seed.ts`; shape in `app/server/seed.operator.example.json`):
+ *   baseUrlEnv  — env var holding the platform base URL (or defaultBaseUrl)
+ *   secretEnv   — env var holding the x-internal-secret value
+ *   bearerEnv   — optional; sent as `Authorization: Bearer` + `apikey`
+ *                 (a Supabase edge function needs it unless deployed --no-verify-jwt)
+ *   URLs and secrets stay in env (the Secrets store), never in the seed.
  *   shared:
  *     DEV_FEEDBACK_BRIDGE_TICK_MS — poll cadence in ms (default 120_000 = 2 min)
  *     DEV_FEEDBACK_BRIDGE_ENABLED — set to 'false' to disable (default enabled)
@@ -55,8 +53,8 @@
  */
 
 import { getDb } from '../db/index.js'
-import { broadcast } from '../ws/index.js'
 import { internalApiHeaders } from '../lib/internal-api-headers.js'
+import { loadOperatorSeed } from '../db/operator-seed.js'
 
 const PORT = parseInt(process.env.PORT || '3002', 10)
 
@@ -79,37 +77,20 @@ export interface DevFeedbackInstance {
   /** Optional env var; when set its value is sent as `Authorization: Bearer <v>` and `apikey: <v>`. */
   bearerEnv?: string
   /**
-   * Include the dev_feedback `id` in Pass B status pushes. The example2 sync
-   * route resolves by cc_objective_id (historic payload kept byte-identical);
-   * the WS edge-function contract requires `id`.
+   * Include the dev_feedback `id` in Pass B status pushes. Some platform sync
+   * routes resolve by cc_objective_id alone (historic payload kept byte-identical);
+   * others require `id`.
    */
   statusPushIncludesId: boolean
 }
 
-export const EXAMPLE2_INSTANCE: DevFeedbackInstance = {
-  workspace: 'example2',
-  project: 'example3-platform',
-  agentContext: 'cto',
-  baseUrlEnv: 'EXAMPLE2_PLATFORM_BASE_URL',
-  pendingPath: '/api/internal/dev-feedback/pending',
-  syncPath: '/api/internal/dev-feedback/sync',
-  secretEnv: 'EXAMPLE2_INTERNAL_API_SECRET',
-  statusPushIncludesId: false,
+/**
+ * The platforms this install bridges, from the operator-only seed. Read per call
+ * (the seed is a small file) so a changed seed applies on the next tick.
+ */
+export function devFeedbackInstances(): readonly DevFeedbackInstance[] {
+  return loadOperatorSeed().dev_feedback_instances
 }
-
-export const EXAMPLE_PROJECT_INSTANCE: DevFeedbackInstance = {
-  workspace: 'example-project',
-  project: 'example-project-platform',
-  agentContext: 'cto',
-  baseUrlEnv: 'WS_DEV_FEEDBACK_BASE_URL',
-  pendingPath: '/pending',
-  syncPath: '/sync',
-  secretEnv: 'WS_DEV_FEEDBACK_INTERNAL_SECRET',
-  bearerEnv: 'WS_DEV_FEEDBACK_ANON_KEY',
-  statusPushIncludesId: true,
-}
-
-export const DEV_FEEDBACK_INSTANCES: readonly DevFeedbackInstance[] = [EXAMPLE2_INSTANCE, EXAMPLE_PROJECT_INSTANCE]
 
 /** An instance with its env resolved — what the passes actually run against. */
 export interface ResolvedInstance {
@@ -150,11 +131,6 @@ export function validateInstanceConfig(
   return null
 }
 
-/** Back-compat: validate the example2 instance (pre-712905 signature). */
-export function validateConfig(env: NodeJS.ProcessEnv = process.env): string | null {
-  return validateInstanceConfig(EXAMPLE2_INSTANCE, env)
-}
-
 /** Resolve an instance's env, or null when required env is missing. */
 export function resolveInstance(
   inst: DevFeedbackInstance,
@@ -173,12 +149,6 @@ export function resolveInstance(
     secret: env[inst.secretEnv]!,
     headers,
   }
-}
-
-/** Accept the legacy (baseUrl, secret) call shape → example2 instance. */
-function toResolved(target: string | ResolvedInstance, secret?: string): ResolvedInstance {
-  if (typeof target !== 'string') return target
-  return { def: EXAMPLE2_INSTANCE, baseUrl: target, secret: secret ?? '', headers: {} }
 }
 
 // ── Status mapping (pure, testable) ──────────────────────────────────────────
@@ -300,10 +270,8 @@ async function postSync(
  * If a prior run created the objective but failed to sync, re-tries the sync POST.
  */
 export async function runIntakePass(
-  target: string | ResolvedInstance,
-  secret?: string,
+  inst: ResolvedInstance,
 ): Promise<{ created: number; synced: number; skipped: number }> {
-  const inst = toResolved(target, secret)
   const { workspace } = inst.def
   const items = await fetchPending(inst)
   let created = 0
@@ -392,10 +360,8 @@ interface BridgedObjective {
  * Only POSTs when the mapped kanban status differs from what the platform knows.
  */
 export async function runStatusPushPass(
-  target: string | ResolvedInstance,
-  secret?: string,
+  inst: ResolvedInstance,
 ): Promise<{ pushed: number; skipped: number; errors: number }> {
-  const inst = toResolved(target, secret)
   const { workspace } = inst.def
   const db = getDb()
   const rows = db
@@ -499,7 +465,7 @@ export async function runDevFeedbackBridge(
   env: NodeJS.ProcessEnv = process.env,
   opts: { workspace?: string; instances?: readonly DevFeedbackInstance[] } = {},
 ): Promise<BridgeRunResult> {
-  const all = opts.instances ?? DEV_FEEDBACK_INSTANCES
+  const all = opts.instances ?? devFeedbackInstances()
   const selected = opts.workspace ? all.filter((i) => i.workspace === opts.workspace) : all
   if (opts.workspace && selected.length === 0) {
     throw new Error(`unknown dev-feedback workspace '${opts.workspace}' (known: ${all.map((i) => i.workspace).join(', ')})`)
@@ -536,7 +502,7 @@ export function startDevFeedbackBridge(): void {
   const tickMs = parseInt(process.env.DEV_FEEDBACK_BRIDGE_TICK_MS || '', 10)
   const resolvedTickMs = Number.isInteger(tickMs) && tickMs > 0 ? tickMs : DEFAULT_TICK_MS
 
-  for (const inst of DEV_FEEDBACK_INSTANCES) {
+  for (const inst of devFeedbackInstances()) {
     const configErr = validateInstanceConfig(inst)
     // Log but don't crash the server — env vars might be set later via secrets hydration.
     if (configErr && instanceConfigured(inst)) console.log(`[dev-feedback-bridge] startup: ${configErr}`)

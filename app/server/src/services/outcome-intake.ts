@@ -35,6 +35,7 @@ import {
   type ProposalStatus,
   type RuleScope,
 } from '../../../shared/outcome-intake.js'
+import { isRuleRevisitDue, normalizeRuleRevisit, normalizeRuleWhy } from '../../../shared/memory-log.js'
 import { registerFanout } from './fanout.js'
 
 export interface ProposalRow {
@@ -112,35 +113,54 @@ const sentence = (t: string): string => (/[.!?]$/.test(t.trim()) ? t.trim() : `$
 
 // ── standing rules ──
 
+const RULE_COLUMNS = 'id, workspace, text, applies_to, created_by, created_at, why, revisit, last_confirmed'
+
 export function listRules(db: Database, workspace: string): OutcomeRule[] {
   ensure(db)
   return db
-    .prepare('SELECT id, workspace, text, applies_to, created_by, created_at FROM outcome_rules WHERE workspace = ? AND deleted_at IS NULL ORDER BY id')
+    .prepare(`SELECT ${RULE_COLUMNS} FROM outcome_rules WHERE workspace = ? AND deleted_at IS NULL ORDER BY id`)
     .all(workspace) as OutcomeRule[]
 }
 
-export type AddRuleResult = { ok: true; rule: OutcomeRule; existing: boolean } | { ok: false; error: string }
+export type AddRuleResult = { ok: true; rule: OutcomeRule; existing: boolean } | { ok: false; error: string; code?: 'why_required' }
 
-/** Save a standing rule for a workspace. The same words twice return the rule already saved. */
+export const RULE_WHY_REQUIRED_ERROR =
+  'A new standing rule needs its why: one sentence on why it should apply to every card (e.g. "reviewers cannot run the app, so they judge UI changes from screenshots").'
+
+/**
+ * Save a standing rule for a workspace. The same words twice return the rule already saved.
+ *
+ * obj 902361: `why` and `revisit` are stored with it, and `last_confirmed` is set to
+ * now, because every caller is a person's own browser click (the rule route and the
+ * approve click) — saving a rule IS confirming it. `requireWhy` (the app's paths)
+ * refuses a NEW rule with no reason; an existing rule with the same words is
+ * returned unchanged either way.
+ */
 export function addRule(
   db: Database,
-  input: { workspace: string; text: unknown; appliesTo?: unknown; userId: number | null; sourceProposalId?: number | null },
+  input: {
+    workspace: string; text: unknown; appliesTo?: unknown; userId: number | null; sourceProposalId?: number | null
+    why?: unknown; revisit?: unknown; requireWhy?: boolean
+  },
 ): AddRuleResult {
   ensure(db)
   const text = normalizeRuleText(input.text)
   if (!text) return { ok: false, error: 'A standing rule needs its text, e.g. "before-and-after screenshots in the pull request".' }
+  const why = normalizeRuleWhy(input.why)
+  const revisit = normalizeRuleRevisit(input.revisit)
   const appliesTo: RuleScope = normalizeRuleScope(input.appliesTo)
   const current = listRules(db, input.workspace)
   const same = current.find(r => r.text.toLowerCase() === text.toLowerCase())
   if (same) return { ok: true, rule: same, existing: true }
+  if (input.requireWhy && !why) return { ok: false, code: 'why_required', error: RULE_WHY_REQUIRED_ERROR }
   if (current.length >= MAX_RULES_PER_WORKSPACE) {
     return { ok: false, error: `This workspace already has ${MAX_RULES_PER_WORKSPACE} standing rules. Remove one first.` }
   }
   const info = db
-    .prepare('INSERT INTO outcome_rules (workspace, text, applies_to, created_by, source_proposal_id) VALUES (?, ?, ?, ?, ?)')
-    .run(input.workspace, text, appliesTo, input.userId, input.sourceProposalId ?? null)
+    .prepare("INSERT INTO outcome_rules (workspace, text, applies_to, created_by, source_proposal_id, why, revisit, last_confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))")
+    .run(input.workspace, text, appliesTo, input.userId, input.sourceProposalId ?? null, why || null, revisit || null)
   const rule = db
-    .prepare('SELECT id, workspace, text, applies_to, created_by, created_at FROM outcome_rules WHERE id = ?')
+    .prepare(`SELECT ${RULE_COLUMNS} FROM outcome_rules WHERE id = ?`)
     .get(Number(info.lastInsertRowid)) as OutcomeRule
   return { ok: true, rule, existing: false }
 }
@@ -158,7 +178,7 @@ export function removeRule(db: Database, input: { id: number; workspace?: string
 
 export function getRule(db: Database, id: number): (OutcomeRule & { deleted_at: string | null }) | null {
   ensure(db)
-  return (db.prepare('SELECT id, workspace, text, applies_to, created_by, created_at, deleted_at FROM outcome_rules WHERE id = ?').get(id) as (OutcomeRule & { deleted_at: string | null }) | undefined) ?? null
+  return (db.prepare(`SELECT ${RULE_COLUMNS}, deleted_at FROM outcome_rules WHERE id = ?`).get(id) as (OutcomeRule & { deleted_at: string | null }) | undefined) ?? null
 }
 
 // ── edit / discard ──
@@ -274,7 +294,7 @@ export async function approveProposal(
   // rule that applies into the criteria (the reviewer grades them by id).
   for (const s of p.suggested_rules) {
     if (!s.save) continue
-    addRule(db, { workspace: row.workspace, text: s.text, appliesTo: s.applies_to, userId: opts.userId, sourceProposalId: id })
+    addRule(db, { workspace: row.workspace, text: s.text, appliesTo: s.applies_to, userId: opts.userId, sourceProposalId: id, why: s.why, revisit: s.revisit, requireWhy: true })
   }
   const skip = new Set(p.skip_rule_ids)
   const rules = listRules(db, row.workspace).filter(r => !skip.has(r.id))
@@ -391,13 +411,14 @@ export function standingRulesPromptLines(
   const frozen = new Set(Array.isArray(criteria) ? (criteria as { id?: unknown }[]).map(c => String(c?.id ?? '')) : [])
   const open = rules.filter(r => !frozen.has(`rule-${r.id}`))
   if (open.length === 0) return []
-  const items = open.map(r => `- ${r.applies_to === 'pr' ? 'Every pull request: ' : ''}${r.text}`)
+  const items = open.map(r => standingRuleLine(r))
   return audience === 'worker'
     ? [
         '',
         '## Standing outcome rules for this workspace',
         '',
         'The people who run this workspace set these rules for EVERY card. They are part of your definition of done, and the reviewer checks them. A rule marked "Every pull request" applies only if you open one.',
+        STANDING_RULE_REASON_WORKER,
         '',
         ...items,
       ]
@@ -406,7 +427,31 @@ export function standingRulesPromptLines(
         '## Standing outcome rules (set for every card in this workspace)',
         '',
         'Grade these exactly like acceptance criteria. A rule marked "Every pull request" applies only when this card opened a pull request; otherwise skip it. A rule that applies and is not met is a FAIL.',
+        STANDING_RULE_REASON_REVIEWER,
         '',
         ...items,
       ]
+}
+
+/** obj 902361 (audit P2): what to do when a rule's reason does not fit this card. */
+export const STANDING_RULE_REASON_WORKER =
+  "If a rule's reason clearly does not apply to this card, follow the rule anyway and say so in your summary, or raise a decision; never silently skip it."
+export const STANDING_RULE_REASON_REVIEWER =
+  "A rule whose reason does not seem to apply to this card is still graded the same way; say so in your findings so the people who set it can revisit it."
+
+/** Shown in place of a reason for a rule saved before rules carried one. */
+export const NO_RULE_REASON = '(no reason recorded)'
+
+/**
+ * One standing rule as a prompt line: `- <text> — why: <why> (revisit: <revisit>)`.
+ * No why = `(no reason recorded)`; a revisit date that has come says so, so the
+ * model knows the rule is due a second look (it still applies until a person
+ * changes it).
+ */
+export function standingRuleLine(r: Pick<OutcomeRule, 'text' | 'applies_to' | 'why' | 'revisit'>, now: number = Date.now()): string {
+  const head = `- ${r.applies_to === 'pr' ? 'Every pull request: ' : ''}${r.text}`
+  const why = normalizeRuleWhy(r.why)
+  const revisit = normalizeRuleRevisit(r.revisit)
+  const revisitPart = revisit ? ` (revisit: ${revisit}${isRuleRevisitDue(revisit, now) ? ' — date passed, still applies until a person changes it' : ''})` : ''
+  return why ? `${head} — why: ${why}${revisitPart}` : `${head} ${NO_RULE_REASON}${revisitPart}`
 }

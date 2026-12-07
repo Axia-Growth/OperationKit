@@ -20,6 +20,7 @@
 import fs from 'fs'
 import path from 'path'
 import crypto from 'crypto'
+import { noteKbChanged } from './kb-semantic/service.js'
 
 export interface VaultCollision {
   /** Path relative to the source root. */
@@ -94,6 +95,7 @@ export function moveVaultTree(
       if (apply) {
         fs.mkdirSync(path.dirname(to), { recursive: true })
         fs.copyFileSync(from, to)
+        noteKbChanged(to)
       }
       copied++
       continue
@@ -104,8 +106,10 @@ export function moveVaultTree(
     }
     const landedAs = collisionName(rel, srcSlug)
     if (apply) {
-      fs.mkdirSync(path.dirname(path.join(dest, landedAs)), { recursive: true })
-      fs.copyFileSync(from, path.join(dest, landedAs))
+      const landedAbs = path.join(dest, landedAs)
+      fs.mkdirSync(path.dirname(landedAbs), { recursive: true })
+      fs.copyFileSync(from, landedAbs)
+      noteKbChanged(landedAbs)
     }
     collisions.push({ relPath: rel, kind: 'renamed', landedAs })
   }
@@ -132,5 +136,7 @@ export function retireSourceTree(plan: VaultMovePlan, srcSlug: string): string {
   const target = path.join(path.dirname(plan.src), `_archived-${srcSlug}`)
   if (fs.existsSync(target)) throw new Error(`refusing to retire: '${target}' already exists`)
   fs.renameSync(plan.src, target)
+  const moved = listFiles(target).flatMap(rel => [path.join(plan.src, rel), path.join(target, rel)])
+  noteKbChanged(...(moved.length ? moved : [plan.src, target]))
   return target
 }

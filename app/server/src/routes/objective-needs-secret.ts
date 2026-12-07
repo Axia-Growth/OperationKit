@@ -25,17 +25,16 @@
 import { Router, type NextFunction, type Response } from 'express'
 import type { NeedsSecretItem, Objective, SecretRequestScope } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
-import { requireAuth, type AuthRequest } from '../middleware/auth.js'
-import { parseNeedsSecret, requireOwnership } from './objectives-helpers.js'
-import { logActivity } from './feed.js'
+import { isBrowserPerson, requireAuth, type AuthRequest } from '../middleware/auth.js'
+import { parseNeedsSecret, requireOwnership } from '../services/objectives-helpers.js'
+import { logActivity } from '../services/activity-log.js'
 import { canAccessScope } from './secrets.js'
-import { authenticatedViaCookie } from '../lib/message-provenance.js'
 import {
   SESSION_SECRET_ACCESS_FLAG,
-  readSettingFlag,
   sessionTokenFromHeaders,
   verifySessionToken,
 } from '../lib/session-trust.js'
+import { readFlag } from '../lib/settings.js'
 import {
   SECRET_NAME_RE,
   fulfilSecret,
@@ -50,6 +49,8 @@ import {
 } from '../services/secret-requests.js'
 import { resolveWriteWorkspace } from '../services/workspaces.js'
 import { resolvePublicBaseUrl } from '../lib/public-url.js'
+import { sessionTokenRequestRefusal } from '../lib/session-token-guard.js'
+import { visibilityClause } from '../lib/agent-control.js'
 import { triageSecretRequest } from '../services/full-auto.js'
 import { resolveSecretNames } from '../services/secrets-store.js'
 import { resolveActingUserId, sessionSecretKeyFilter } from '../services/session-spawn-env.js'
@@ -67,7 +68,7 @@ interface NeedsSecretRequest extends AuthRequest {
 }
 
 function flagOn(_req: AuthRequest, res: Response, next: NextFunction): void {
-  if (!readSettingFlag(SESSION_SECRET_ACCESS_FLAG)) {
+  if (!readFlag(getDb, SESSION_SECRET_ACCESS_FLAG)) {
     res.status(404).json({ error: 'Not found' })
     return
   }
@@ -81,6 +82,13 @@ function workerOrOwner(req: NeedsSecretRequest, res: Response, next: NextFunctio
     const claims = verifySessionToken(token)
     if (!claims || claims.objectiveId !== Number(req.params.id)) {
       res.status(403).json({ error: 'Session token is not valid for this objective' })
+      return
+    }
+    // Audit F4: every route behind this gate writes (raise / request / clear),
+    // so an off-box replay and a reviewer's read-only token are refused.
+    const refusal = sessionTokenRequestRefusal(req, claims, { write: true })
+    if (refusal) {
+      res.status(refusal.status).json({ error: refusal.error, code: refusal.code })
       return
     }
     req.sessionObjectiveId = claims.objectiveId
@@ -244,11 +252,11 @@ router.delete('/:id/needs-secret/:name', flagOn, workerOrOwner, (req: NeedsSecre
  */
 export function ownerWriteError(req: AuthRequest, objective: Objective, scope: SecretRequestScope): string | null {
   const denied = 'Only the owner or an admin, signed in to the web UI, can add a secret'
-  if (req.agentKey || !authenticatedViaCookie(req) || !req.user) return denied
-  if (req.user.role === 'admin') return null
+  if (!isBrowserPerson(req)) return denied
+  if (req.user!.role === 'admin') return null
   if (requireOwnership(req, objective)) return denied
-  const storeScope = storeScopeFor(scope, resolveWriteWorkspace(objective.workspace), req.user.id)
-  return canAccessScope(req.user, storeScope) ? null : `You cannot write ${scope} secrets`
+  const storeScope = storeScopeFor(scope, resolveWriteWorkspace(objective.workspace), req.user!.id)
+  return canAccessScope(req.user!, storeScope) ? null : `You cannot write ${scope} secrets`
 }
 
 function ownerWrite(req: AuthRequest, res: Response, mode: 'fill' | 'add'): void {
@@ -307,11 +315,20 @@ function controlUser(req: AuthRequest) {
   return { id: req.user!.id, role: req.user!.role, allowWorkspaces: req.agentKey?.workspaces ?? null }
 }
 
+function visibleToCaller(req: AuthRequest, id: number): boolean {
+  const vis = visibilityClause(controlUser(req))
+  if (!vis) return false
+  return !!getDb()
+    .prepare(`SELECT 1 FROM objectives o WHERE o.id = ? AND o.deleted_at IS NULL AND ${vis.sql}`)
+    .get(id, ...vis.params)
+}
+
 // GET /api/objectives/:id/secret-requests — open requests on one card (names only).
 router.get('/:id/secret-requests', flagOn, requireAuth, (req: AuthRequest, res) => {
   const id = Number(req.params.id)
-  const objective = Number.isInteger(id) ? loadObjective(String(id)) : undefined
-  if (!objective) {
+  // Audit F4: a card the caller cannot see answers exactly like a missing one,
+  // so this route is not an oracle for which card numbers exist.
+  if (!Number.isInteger(id) || !visibleToCaller(req, id)) {
     res.status(404).json({ error: 'Objective not found' })
     return
   }

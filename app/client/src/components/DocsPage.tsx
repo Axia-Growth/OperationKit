@@ -1,18 +1,24 @@
-// Context — the knowledge base (served at /knowledge; /docs redirects here; labelled Context since obj 900675). Reads and edits the
-// markdown folders the server exposes through /api/docs.
+// Memory — the knowledge base (served at /knowledge; /docs redirects here; labelled Context since obj 900675,
+// Memory since the Calm redesign, obj 902314). Three views: the knowledge graph with a "Viewing as" role
+// filter (default), Tags and access (who can see what), and Notes (the list, page tree and editor). Reads
+// and edits the markdown folders the server exposes through /api/docs.
 import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ChevronRight, FileText, Folder, FolderOpen, Menu, Network, Save, Upload } from 'lucide-react'
+import { ArrowLeft, ChevronRight, FileText, Folder, FolderOpen, Menu, Save, Upload } from 'lucide-react'
 import { Tree, TreeGroup, TreeItem, TreeItemIndicator, TreeItemLabel } from '@ui-sdk/react/tree'
 import { api } from '../lib/api'
 import { prefetchKb, useKbResource, whenIdle } from '../lib/kbResource'
-import { KB_IMPORT_ENABLED, KB_TREE, kbGraphSpec, lastGraphWorkspace, type KbTreeNode as TreeNode, type KnowledgeFolder } from '../lib/kbContextData'
+import { KB_IMPORT_ENABLED, KB_TREE, MEMORY_GRAPH_STEP, kbGraphSpec, lastGraphWorkspace, type KbTreeNode as TreeNode, type KnowledgeFolder } from '../lib/kbContextData'
 import { readKbCache } from '../lib/kbCache'
-import { AppHeader, Button, EmptyState, SaveIndicator, Skeleton, SkeletonText } from './ui'
+import { AppHeader, Button, EmptyState, SaveIndicator, Skeleton, SkeletonText, Tabs } from './ui'
+import { Select } from './ui/Select'
 import { EditorSkeleton } from './EditorSkeleton'
 import { Modal } from './ui/Modal'
 import { KnowledgeImportPanel, useKnowledgeImportEnabled } from './KnowledgeImport'
 import { KbSetupStep } from './kb-setup/KbSetupStep'
 import { KnowledgeGraphPane } from './kb-wiki/KnowledgeGraphPane'
+import { MemoryAccessView } from './memory/MemoryAccessView'
+import { MemoryNotesList } from './memory/MemoryNotesList'
+import { useMemoryWorkspace } from './memory/useMemoryWorkspace'
 import { useNavigate } from '../context/nav'
 import './docs-page.css'
 import { KbSearchPanel } from './kb-search/KbSearchPanel'
@@ -121,18 +127,24 @@ export function DocsPage({ workspace = 'all' }: { workspace?: string }) {
   const kbRoot = treeRes.data?.root ?? ''
   const folders = useMemo(() => treeRes.data?.folders ?? [], [treeRes.data])
   const treeLoading = treeRes.loading
-  // The graph of how every page connects (obj 900674) is the page's default
-  // view: shown until a page is opened, and again from the toolbar's Graph toggle.
-  const [graphOn, setGraphOn] = useState(true)
-  const showGraph = importOn && graphOn && !importing
+  // Memory's three views (obj 902314): the graph is the default; Tags and
+  // access and the notes list sit beside it. The graph and access views read
+  // /api/kb-wiki, which exists only with file import on — without it the page
+  // is the notes view alone, as before.
+  type MemoryView = 'graph' | 'access' | 'notes'
+  const [view, setView] = useState<MemoryView>('graph')
+  // The "Viewing as" role, shared by the graph and the access view.
+  const [viewAs, setViewAs] = useState('owner')
+  const { ws, setWs, slugs, labelOf, picker } = useMemoryWorkspace(workspace)
+  const shownView: MemoryView = importOn || importPending ? view : 'notes'
   const drawerTitleId = useId()
 
-  // The page-list drawer is a phone-only modal. If the window grows past the
-  // md breakpoint while it is open, close it: the desktop sidebar takes over,
+  // The page-list drawer is the modal below 1280px (obj 902414). If the window
+  // grows past `xl` while it is open, close it: the wide sidebar takes over,
   // and a hidden modal would leave the page inert.
   useEffect(() => {
     if (!drawerOpen || typeof window === 'undefined' || !window.matchMedia) return
-    const mq = window.matchMedia('(min-width: 768px)')
+    const mq = window.matchMedia('(min-width: 1280px)')
     if (mq.matches) { setDrawerOpen(false); return }
     const onChange = () => { if (mq.matches) setDrawerOpen(false) }
     mq.addEventListener?.('change', onChange)
@@ -147,7 +159,7 @@ export function DocsPage({ workspace = 'all' }: { workspace?: string }) {
   // this user is already known to have file import (and so the graph) off.
   useEffect(() => {
     const ws = workspace !== 'all' ? workspace : lastGraphWorkspace()
-    if (ws && readKbCache<boolean>(KB_IMPORT_ENABLED.key)?.value !== false) void prefetchKb(kbGraphSpec(ws))
+    if (ws && readKbCache<boolean>(KB_IMPORT_ENABLED.key)?.value !== false) void prefetchKb(kbGraphSpec(ws, MEMORY_GRAPH_STEP))
   }, [workspace])
 
   // Once Context is on screen, fetch the editor's code while the browser is idle so opening a page is quick.
@@ -168,7 +180,7 @@ export function DocsPage({ workspace = 'all' }: { workspace?: string }) {
     setPendingMarkdown(null)
     setDrawerOpen(false)
     setImporting(false)
-    setGraphOn(false)
+    setView('notes')
     try {
       const data = await api.get<FileResponse>(`/docs/file?path=${encodeURIComponent(p)}`)
       setFile(data)
@@ -220,7 +232,7 @@ export function DocsPage({ workspace = 'all' }: { workspace?: string }) {
 
   const breadcrumb = useMemo(() => {
     if (!file) return null
-    return { rootLabel: 'Context', rel: pageLocation(file.path, kbRoot, folders) }
+    return { rootLabel: 'Memory', rel: pageLocation(file.path, kbRoot, folders) }
   }, [file, kbRoot, folders])
 
   const sidebar = (
@@ -228,20 +240,7 @@ export function DocsPage({ workspace = 'all' }: { workspace?: string }) {
       {/* One knowledge base — no source picker (obj 720348) */}
       {/* The shared compact app header (obj 900807): same title type as the
           Bots sidebar, so the two full-bleed apps read as one family. */}
-      <AppHeader
-        title="Context"
-        className="border-b border-line-soft"
-        actions={
-          /* Knowledge Base Setup (obj 900556) */
-          <a
-            href="/knowledge/setup"
-            onClick={e => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); navigate('/knowledge/setup') } }}
-            className="inline-flex h-8 items-center rounded-md border border-line bg-surface-2 px-2.5 text-sm font-medium text-fg-1 transition-colors hover:border-line-strong hover:text-fg-0"
-          >
-            Set up
-          </a>
-        }
-      />
+      <AppHeader title="Pages" className="border-b border-line-soft" />
 
       {/* Search (hybrid keyword + semantic); results replace the tree while a query is active */}
       <KbSearchPanel workspace={workspace} root={kbRoot} selectedPath={file?.path ?? null} onOpen={p => { void selectFile(p) }}>
@@ -270,133 +269,193 @@ export function DocsPage({ workspace = 'all' }: { workspace?: string }) {
     </div>
   )
 
-  return (
-    <div className="flex h-full bg-surface-0">
-      {/* Desktop sidebar */}
-      <div className="hidden md:flex">{sidebar}</div>
+  const linkProps = (href: string) => ({
+    href,
+    onClick: (e: React.MouseEvent) => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) { e.preventDefault(); navigate(href) } },
+    className: 'inline-flex h-8 items-center rounded-md border border-line-default bg-raised px-2.5 text-label text-secondary transition-colors hover:bg-hover hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus',
+  })
 
-      {/* Mobile drawer */}
-      {/* A left sheet on ui/Modal (UI SDK Dialog): page behind inert, focus
-          trapped, Escape or a press on the scrim closes, focus returns to the
-          menu button. */}
-      {drawerOpen && (
-        <Modal
-          open
-          onClose={() => setDrawerOpen(false)}
-          labelledBy={drawerTitleId}
-          panelClassName="inset-y-0 left-0 right-auto m-0 h-full max-h-none w-64 max-w-none rounded-none border-0 overflow-x-hidden overflow-y-hidden bg-transparent shadow-none md:hidden"
-          className="md:hidden"
-        >
-          <span id={drawerTitleId} hidden>Pages</span>
-          {sidebar}
-        </Modal>
-      )}
+  const views = [
+    { key: 'notes', label: 'Notes' },
+    { key: 'graph', label: 'Graph' },
+    { key: 'access', label: 'Tags & access' },
+  ]
 
-      {/* Editor area */}
-      <div className="flex flex-1 flex-col overflow-hidden">
-        {/* Toolbar / breadcrumb */}
-        <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-1 px-3 py-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <button
-              onClick={() => setDrawerOpen(true)}
-              className="rounded-sm p-1.5 text-fg-2 transition hover:bg-surface-3 hover:text-fg-0 md:hidden"
-              aria-label="Open the page list"
-            >
-              <Menu className="h-4 w-4" />
-            </button>
-            {importing ? (
-              <div className="text-xs font-medium text-fg-0">Import files</div>
-            ) : showGraph ? (
-              <div className="text-xs font-medium text-fg-0">Graph</div>
-            ) : breadcrumb ? (
-              <div className="min-w-0 truncate text-xs">
-                <span className="text-fg-2">{breadcrumb.rootLabel}</span>
-                <span className="mx-1.5 text-fg-3">/</span>
-                <span className="font-mono text-fg-0">{breadcrumb.rel}</span>
-              </div>
-            ) : (
-              <div className="text-xs text-fg-3">No page selected</div>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            {importOn && (
-              <Button
-                size="sm"
-                variant="secondary"
-                aria-pressed={showGraph}
-                // A toggle, not the page's main action (obj 900807): pressed = selected surface, never a fill.
-                className={showGraph ? 'border-line-strong bg-surface-selected text-fg-0' : undefined}
-                onClick={() => { setImporting(false); setGraphOn(g => (file ? !g : true)) }}
-                leftIcon={<Network className="h-3.5 w-3.5" aria-hidden="true" />}
-                title={showGraph && file ? 'Back to the open page' : 'See how every page connects'}
-              >
-                Graph
-              </Button>
-            )}
-            {importOn && !importing && (
-              <Button size="sm" onClick={() => setImporting(true)} leftIcon={<Upload className="h-3.5 w-3.5" aria-hidden="true" />}>
-                Import files
-              </Button>
-            )}
-            {file && !file.writable && (
-              <span className="rounded-xs bg-status-review/15 px-2 py-0.5 text-xs font-medium uppercase tracking-eyebrow text-status-review">
-                Read-only
-              </span>
-            )}
-            <SaveIndicator state={saveState} dirty={pendingMarkdown !== null && !!file?.writable} error={saveError} />
-            {/* Save is a Button sm like its neighbours (obj 900807). Pages autosave
-                after 3s, so this is a shortcut, not the page's filled primary. */}
-            {!importing && !showGraph && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={handleManualSave}
-                disabled={!file?.writable || pendingMarkdown === null || saveState === 'saving'}
-                leftIcon={<Save className="h-3.5 w-3.5" aria-hidden="true" />}
-              >
-                Save
-              </Button>
-            )}
-          </div>
+  // The page's own header (obj 902314, Figma 36:4078): title, the views, the
+  // workspace (when the board shows all), and the page actions.
+  const header = (
+    <div className="flex flex-col gap-2 border-b border-line-default bg-canvas px-3 pt-3 sm:px-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-title text-primary">Memory</h1>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {picker && shownView !== 'notes' && (
+            <Select aria-label="Workspace" value={ws} onChange={v => setWs(v)}>
+              {slugs.map(s => <option key={s} value={s}>{labelOf(s)}</option>)}
+            </Select>
+          )}
+          {/* Calls in the event log (obj 902184) */}
+          <a {...linkProps('/knowledge/calls')}>Calls</a>
+          {/* Knowledge Base Setup (obj 900556) */}
+          <a {...linkProps('/knowledge/setup')}>Set up</a>
+          {importOn && !importing && (
+            <Button size="sm" variant="primary" onClick={() => setImporting(true)} leftIcon={<Upload className="h-3.5 w-3.5" aria-hidden="true" />}>
+              Import files
+            </Button>
+          )}
         </div>
-
-        {/* Body */}
-        {importing ? (
-          <KnowledgeImportPanel
-            workspace={workspace}
-            onClose={() => { setImporting(false); setTreeVersion(v => v + 1) }}
-          />
-        ) : importPending && !file && !fileLoading ? (
-          <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-5" role="status" aria-busy="true" aria-label="Loading the graph">
-            <Skeleton className="h-6 w-80 max-w-full" />
-            <Skeleton className="h-9 w-full sm:w-72" />
-            <Skeleton className="min-h-[360px] w-full flex-1 rounded-md" />
-          </div>
-        ) : fileLoading ? (
-          <EditorSkeleton />
-        ) : showGraph ? (
-          <KnowledgeGraphPane workspace={workspace} onOpenPath={p => { void selectFile(p) }} refreshKey={treeVersion} />
-        ) : file ? (
-          <Suspense fallback={<EditorSkeleton />}>
-            <EditorPane key={file.path} file={file} onContentChange={handleContentChange} onOpenPath={p => { void selectFile(p) }} />
-          </Suspense>
-        ) : (
-          <div className="flex flex-1 items-center justify-center px-4">
-            <EmptyState
-              icon={<FileText className="h-5 w-5" />}
-              title="No page open"
-              description={importOn
-                ? 'Pick a page from the list to read or edit it, or import spreadsheets, PDFs and Word files to turn them into pages.'
-                : 'Pick a page from the list to read or edit it.'}
-              action={importOn ? (
-                <Button variant="primary" onClick={() => setImporting(true)} leftIcon={<Upload className="h-4 w-4" aria-hidden="true" />}>
-                  Import files
-                </Button>
-              ) : undefined}
-            />
-          </div>
-        )}
       </div>
+      {(importOn || importPending) && (
+        <Tabs
+          label="Memory views"
+          items={views}
+          value={importing ? '' : shownView}
+          onChange={k => { setImporting(false); setView(k as MemoryView) }}
+          className="border-b-0"
+        />
+      )}
+    </div>
+  )
+
+  const loadingGraph = (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-5" role="status" aria-busy="true" aria-label="Loading the graph">
+      <Skeleton className="h-6 w-80 max-w-full" />
+      <Skeleton className="h-9 w-full sm:w-72" />
+      <Skeleton className="min-h-[360px] w-full flex-1 rounded-md" />
+    </div>
+  )
+
+  let body: React.ReactNode
+  if (importing) {
+    body = (
+      <KnowledgeImportPanel
+        workspace={workspace}
+        onClose={() => { setImporting(false); setTreeVersion(v => v + 1) }}
+      />
+    )
+  } else if (shownView === 'graph') {
+    body = importPending || !ws ? loadingGraph : (
+      <KnowledgeGraphPane
+        workspace={ws}
+        onOpenPath={p => { void selectFile(p) }}
+        refreshKey={treeVersion}
+        viewAs={viewAs}
+        onViewAsChange={setViewAs}
+      />
+    )
+  } else if (shownView === 'access') {
+    body = importPending || !ws ? loadingGraph : (
+      <MemoryAccessView workspace={ws} viewAs={viewAs} onViewAsChange={setViewAs} refreshKey={treeVersion} />
+    )
+  } else {
+    body = (
+      <div className="flex min-h-0 flex-1">
+        {/* Wide sidebar. Below 1280px (phone, Duo, tablets) the page list is a
+            drawer behind the menu button, so the notes and the editor get the
+            whole width (obj 902414, the drill-in pattern of obj 902375). */}
+        <div className="hidden xl:flex">{sidebar}</div>
+
+        {/* Page-list drawer below 1280px */}
+        {/* A left sheet on ui/Modal (UI SDK Dialog): page behind inert, focus
+            trapped, Escape or a press on the scrim closes, focus returns to the
+            menu button. */}
+        {drawerOpen && (
+          <Modal
+            open
+            onClose={() => setDrawerOpen(false)}
+            labelledBy={drawerTitleId}
+            panelClassName="inset-y-0 left-0 right-auto m-0 h-full max-h-none w-64 max-w-none rounded-none border-0 overflow-x-hidden overflow-y-hidden bg-transparent shadow-none xl:hidden"
+            className="xl:hidden"
+          >
+            <span id={drawerTitleId} hidden>Pages</span>
+            {sidebar}
+          </Modal>
+        )}
+
+        {/* Editor area */}
+        <div className="flex flex-1 flex-col overflow-hidden">
+          {/* Toolbar / breadcrumb */}
+          <div className="flex items-center justify-between gap-2 border-b border-line-default bg-canvas px-3 py-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <button
+                onClick={() => setDrawerOpen(true)}
+                className="rounded-sm p-1.5 text-fg-2 transition hover:bg-surface-3 hover:text-fg-0 xl:hidden"
+                aria-label="Open the page list"
+              >
+                <Menu className="h-4 w-4" />
+              </button>
+              {breadcrumb ? (
+                <>
+                  {importOn && (
+                    <Button size="xs" variant="ghost" onClick={() => setFile(null)} leftIcon={<ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />}>
+                      All notes
+                    </Button>
+                  )}
+                  <div className="min-w-0 truncate text-xs">
+                    <span className="text-fg-2">{breadcrumb.rootLabel}</span>
+                    <span className="mx-1.5 text-fg-3">/</span>
+                    <span className="font-mono text-fg-0">{breadcrumb.rel}</span>
+                  </div>
+                </>
+              ) : (
+                <div className="text-xs text-fg-3">{importOn && ws ? 'Newest notes first' : 'No page selected'}</div>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {file && !file.writable && (
+                <span className="rounded-xs bg-status-review/15 px-2 py-0.5 text-xs font-medium uppercase tracking-eyebrow text-status-review">
+                  Read-only
+                </span>
+              )}
+              <SaveIndicator state={saveState} dirty={pendingMarkdown !== null && !!file?.writable} error={saveError} />
+              {/* Save is a Button sm like its neighbours (obj 900807). Pages autosave
+                  after 3s, so this is a shortcut, not the page's filled primary. */}
+              {file && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={handleManualSave}
+                  disabled={!file?.writable || pendingMarkdown === null || saveState === 'saving'}
+                  leftIcon={<Save className="h-3.5 w-3.5" aria-hidden="true" />}
+                >
+                  Save
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {fileLoading ? (
+            <EditorSkeleton />
+          ) : file ? (
+            <Suspense fallback={<EditorSkeleton />}>
+              <EditorPane key={file.path} file={file} onContentChange={handleContentChange} onOpenPath={p => { void selectFile(p) }} />
+            </Suspense>
+          ) : importOn && ws ? (
+            <MemoryNotesList workspace={ws} onOpen={p => { void selectFile(p) }} refreshKey={treeVersion} />
+          ) : (
+            <div className="flex flex-1 items-center justify-center px-4">
+              <EmptyState
+                icon={<FileText className="h-5 w-5" />}
+                title="No page open"
+                description={importOn
+                  ? 'Pick a page from the list to read or edit it, or import spreadsheets, PDFs and Word files to turn them into pages.'
+                  : 'Pick a page from the list to read or edit it.'}
+                action={importOn ? (
+                  <Button variant="primary" onClick={() => setImporting(true)} leftIcon={<Upload className="h-4 w-4" aria-hidden="true" />}>
+                    Import files
+                  </Button>
+                ) : undefined}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex h-full flex-col bg-canvas">
+      {header}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{body}</div>
     </div>
   )
 }

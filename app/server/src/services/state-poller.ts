@@ -1,96 +1,15 @@
-import fs from 'fs'
-import path from 'path'
 import { getDb } from '../db/index.js'
 import {
   getSessionState,
-  readJsonlTail,
-  getSessionStartedAt,
   handleSessionDeath,
-  isOverloadRetryPending,
-  spawnReviewerSession,
-  sendFollowUp,
-  resolveWorkdir,
-  startSession,
 } from './session-manager.js'
-import {
-  isFloorActiveForProject,
-  getFloorConfig,
-  runFloor,
-  resolveFloorCwd,
-  buildFloorFailFollowUp,
-  isOutcomeVerificationActiveForObjective,
-  getOutcomeAssertion,
-  evaluateOutcomeGate,
-  recordOutcomeRunRow,
-  isOracleGateActiveForObjective,
-  evaluateOracleGate,
-  type FloorRunResult,
-} from './deterministic-floor.js'
-import { heartbeatBranchLease, releaseBranchLease } from './branch-lease.js'
-import { heartbeatSessionLeasesForObjective, releaseSessionLeasesForObjective } from './session-lease.js'
-import { logObjectiveAudit } from './objective-audit.js'
-import { deriveBranchName } from './branch-scope.js'
-import {
-  isGateRejectionMemoryEnabled,
-  isGateRejectionMemoryKilled,
-  gateRejectionDecision,
-} from './governance.js'
-import {
-  discoverAndBackfillPR,
-  isPrAutolinkKilled,
-} from './pr-linkage.js'
-import { insertAlert } from './notifier.js'
-import { runCompletionGate, applyGateHandback } from './ci-green-gate.js'
-import { hasArenaCohort } from './arena-lifecycle.js'
 import { broadcast } from '../ws/index.js'
-import { mustRouteToHumanReview } from '../lib/human-tracked.js'
 import { runMachineStatusUpdate } from '../lib/status-lock.js'
 import type {
   Objective,
-  ObjectiveStatus,
 } from '@operationkit/shared'
-import { MAX_CONCURRENT_SESSIONS } from '@operationkit/shared'
-import { TRANSCRIPT_DIR, WATCHDOG_IDLE_FORCE_MS, WATCHDOG_WALLCLOCK_MS } from '../config.js'
 import {
-  MAX_NOOP_RESPAWNS,
-  type NoOpDecision,
-  decideDeadSessionRepark,
-  classifyNoOpSpawn,
-  resolveWorkerEndStatus,
-  watchdogDecision,
-} from './poller-decisions.js'
-import {
-  forceRouteStuckWorker,
-  pollAIReviewSessions,
-  sweepPRLinkageAndHarness,
-  currentTreeShaForObjective,
-  realGhExec,
-} from './poller-ai-review.js'
-import {
-  delegatorParentOf,
-  continueDelegationOnCommit,
-  reconcileDelegators,
-  sweepOrphanedWorkingSessions,
-  sweepWedgedDelegators,
-} from './poller-delegator.js'
-import {
-  sweepTopLevelQueueStarter,
-  sweepOrphanedQueueChildren,
-  sweepAutoAcceptOnPass,
-  writeHygieneDigest,
-} from './poller-hygiene.js'
-import {
-  knowledgeScanOffsets,
-  scopeScanOffsets,
-  scanForKnowledgeWrites,
-  scanForScopeBleed,
-  handleLimitDeath,
-  handleOverloadDeath,
-  handleTurnsDeath,
   bootResumeProd,
-  recordFloorRun,
-  logFloorMilestone,
-  promoteArenaCohortIfReady,
 } from './poller-worker.js'
 
 // Re-export moved functions so existing consumers don't break

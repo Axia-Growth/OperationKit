@@ -20,6 +20,7 @@ import {
   OBJ_COMPACTION_THRESHOLD,
   type ObjectiveTurn,
 } from './prompt-builder-workdir.js'
+import { readTranscriptSync } from './jail-path-guard.js'
 
 export function extractObjectiveTurns(objectiveId: number): ObjectiveTurn[] {
   try {
@@ -29,7 +30,8 @@ export function extractObjectiveTurns(objectiveId: number): ObjectiveTurn[] {
     const turns: ObjectiveTurn[] = []
     const stampHistory = verifiedSenderStampsEnabled()
     for (const file of files) {
-      const content = fs.readFileSync(path.join(TRANSCRIPT_DIR, file), 'utf-8')
+      let content: string
+      try { content = readTranscriptSync(path.join(TRANSCRIPT_DIR, file), 'utf-8') } catch { continue }
       for (const line of content.split('\n')) {
         const trimmed = line.trim()
         if (!trimmed) continue

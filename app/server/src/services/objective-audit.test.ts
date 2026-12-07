@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import Database from 'better-sqlite3'
 // objective-audit.ts imports ONLY `import type` from better-sqlite3 — it never
 // touches db/index — so a static import here can NEVER open the live DB. All

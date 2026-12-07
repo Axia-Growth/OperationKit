@@ -3,41 +3,74 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import { cn } from './cn'
 import { Tooltip } from './Tooltip'
 
-/* Button — token-bound action primitive (obj 900750: GitHub-style). Variants:
-     primary   = accent fill + accent-fg text (the one brand accent; primary
-                 actions only; install-configurable — see docs/branding.md)
-     secondary = neutral raised surface + hairline (the default button)
-     ghost     = transparent, fg-1 text, neutral hover fill
-     danger    = neutral button with danger text; tints red on hover
-   Sizes meet the 44px mobile hit-target at `md`+ via min-h. */
-type Variant = 'primary' | 'secondary' | 'ghost' | 'danger'
+/* Button — the Calm button (Figma 31:132, obj 902310). Variants:
+     primary   = accent-solid fill, accent-on-solid text — WHITE on the Blue
+                 default and on Clay (Operator, comment 8); hover / press step to
+                 accent-solid-hover / -press. `bg-accent` / `text-accent-fg`
+                 are the Tailwind names of exactly those Calm tokens.
+     secondary = raised surface + line-strong hairline (the default button)
+     ghost     = transparent, text-secondary, bg-hover on hover
+     danger    = quiet destructive: raised surface, sig-bad-text, tints
+                 sig-bad on hover (Retry, Deny, row removes)
+     destructive = sig-bad fill, text-on-danger, sig-bad-hover on hover —
+                 the one irreversible confirm (Confirm modal, Delete)
+   States: hover, press (active), keyboard focus (accent-focus ring on the
+   canvas), disabled (bg-inset + text-disabled, never a faded accent) and
+   loading (spinner, keeps its variant). Sizes meet the 44px mobile hit
+   target at `md` via min-h. */
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'destructive'
+type Variant = ButtonVariant
 // Control heights (polish F1): xs 24px, sm 32px, md 36px (44px on touch).
 type Size = 'xs' | 'sm' | 'md'
 
 const VARIANT: Record<Variant, string> = {
   primary:
-    'bg-accent text-accent-fg hover:bg-accent-hover active:bg-accent-press border border-transparent shadow-[inset_0_-1px_0_rgba(0,0,0,0.12)]',
+    'bg-accent text-accent-fg hover:bg-accent-hover active:bg-accent-press border border-transparent',
   secondary:
-    'bg-surface-2 text-fg-0 border border-line shadow-[0_1px_0_rgba(31,35,40,0.04)] hover:border-line-strong hover:bg-surface-3 active:bg-surface-4',
+    'bg-raised text-primary border border-line-strong hover:bg-hover active:bg-inset',
   ghost:
-    'bg-transparent text-fg-1 border border-transparent hover:bg-surface-3 hover:text-fg-0 active:bg-surface-4',
+    'bg-transparent text-secondary border border-transparent hover:bg-hover hover:text-primary active:bg-inset',
   danger:
-    'bg-surface-2 text-danger border border-line hover:border-danger/40 hover:bg-danger/10 active:bg-danger/15',
+    'bg-raised text-sig-bad-text border border-line-strong hover:border-sig-bad/40 hover:bg-sig-bad-tint active:bg-sig-bad-tint',
+  destructive:
+    'bg-sig-bad text-on-danger border border-transparent hover:bg-sig-bad-hover active:bg-sig-bad-hover',
 }
+/* The hover / press look of each variant as plain classes, so the components
+   preview can draw those states without a pointer. Button.test.tsx checks
+   VARIANT carries exactly these behind hover: / active:. */
+export const BUTTON_FORCED_STATE: Record<Variant, { hover: string; press: string }> = {
+  primary: { hover: 'bg-accent-hover', press: 'bg-accent-press' },
+  secondary: { hover: 'bg-hover', press: 'bg-inset' },
+  ghost: { hover: 'bg-hover text-primary', press: 'bg-inset' },
+  danger: { hover: 'border-sig-bad/40 bg-sig-bad-tint', press: 'bg-sig-bad-tint' },
+  destructive: { hover: 'bg-sig-bad-hover', press: 'bg-sig-bad-hover' },
+}
+/** The keyboard-focus look as plain classes (same ring as FOCUS_RING). */
+export const FORCED_FOCUS = 'ring-2 ring-accent-focus ring-offset-2 ring-offset-canvas'
+
+/** For tests and the preview: the class list of one variant. */
+export function buttonVariantClasses(v: Variant): string {
+  return VARIANT[v]
+}
+
 /* Standard disabled token (QA r3 #2): a disabled control of ANY variant reads as
-   a muted neutral — surface-3 + hairline + fg-3 — never a faded accent (a 45%
-   accent fill reads as a lavender block). Ghost stays transparent (no box
-   appears on a disabled toolbar icon). A loading button keeps its variant. */
+   a muted neutral — bg-inset + hairline + text-disabled — never a faded accent.
+   Ghost stays transparent (no box appears on a disabled toolbar icon). A
+   loading button keeps its variant. */
 export const DISABLED =
-  'disabled:cursor-not-allowed disabled:border-line disabled:bg-surface-3 disabled:text-fg-3 disabled:shadow-none'
-const DISABLED_GHOST = 'disabled:cursor-not-allowed disabled:text-fg-3'
+  'disabled:cursor-not-allowed disabled:border-line-default disabled:bg-inset disabled:text-disabled disabled:shadow-none'
+const DISABLED_GHOST = 'disabled:cursor-not-allowed disabled:bg-transparent disabled:text-disabled'
 const disabledFor = (v: Variant) => (v === 'ghost' ? DISABLED_GHOST : DISABLED)
 
 const SIZE: Record<Size, string> = {
   xs: 'h-6 px-2 text-xs gap-1',
-  sm: 'h-8 px-3 text-sm gap-1.5',
-  md: 'min-h-[44px] sm:min-h-9 px-4 text-sm gap-2',
+  sm: 'h-8 px-3 text-label gap-1.5',
+  md: 'min-h-[44px] sm:min-h-9 px-4 text-label gap-2',
 }
+
+/** Keyboard focus ring shared by every Calm control: accent-focus, offset on the canvas. */
+export const FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus focus-visible:ring-offset-2 focus-visible:ring-offset-canvas'
 
 /* Spinner — token-bound loading glyph. Reduced-motion safe (`.cc-spin`
    freezes the rotation; the ring still reads as a pending affordance). */
@@ -71,8 +104,9 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       className={cn(
-        'inline-flex select-none items-center whitespace-nowrap justify-center rounded-md font-medium tracking-tight',
-        'transition-colors duration-fast ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface-0',
+        'inline-flex select-none items-center whitespace-nowrap justify-center rounded-md font-medium',
+        'transition-colors duration-fast ease-out',
+        FOCUS_RING,
         VARIANT[variant],
         loading ? 'disabled:cursor-wait' : disabledFor(variant),
         SIZE[size],
@@ -109,7 +143,8 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
         className={cn(
           'inline-grid min-h-[44px] min-w-[44px] place-items-center rounded-md',
           size === 'sm' ? 'sm:min-h-7 sm:min-w-7' : 'sm:min-h-9 sm:min-w-9',
-          'transition-colors duration-fast ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
+          'transition-colors duration-fast ease-out',
+          FOCUS_RING,
           VARIANT[variant],
           disabledFor(variant),
           className,

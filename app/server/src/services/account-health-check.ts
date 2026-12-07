@@ -31,13 +31,8 @@ import { expiryStatus, seatKind, EXPIRY_WARNING_DAYS } from './seat-pool.js'
 import { insertAlert } from './notifier.js'
 import { broadcast } from '../ws/index.js'
 
-export type SlotCheckOutcome =
-  | 'healthy'        // served, was not parked
-  | 'unparked'       // served (or rate-limited, which proves auth works), was parked → back in rotation
-  | 'parked'         // auth failure → parked (alerted if newly parked / reason changed)
-  | 'rate_limited'   // credential live but limited → rate-limit recorded
-  | 'inconclusive'   // timeout / other error → state untouched
-  | 'skipped'        // not a Claude rotation slot, or no credentials on disk (not set up)
+import type { SlotCheckOutcome } from '@operationkit/shared'
+export type { SlotCheckOutcome } from '@operationkit/shared'
 
 function hasCredentials(account: AccountSlot): boolean {
   // A pasted-token seat's credential is in the secrets store, not on disk.

@@ -7,7 +7,7 @@
  * DNS help (SPF / DKIM / DMARC). Mounted at Settings → Email
  * (components/settings/SettingsEmail.tsx, Sprint 4b's settings sidebar).
  */
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { CheckCircle2, CircleAlert, Mail, Send } from 'lucide-react'
 import { Alert, Badge, Button, Card, CardHeader, Field, Input, SettingsSection, Skeleton, cn, useConfirm } from '../ui'
 import {

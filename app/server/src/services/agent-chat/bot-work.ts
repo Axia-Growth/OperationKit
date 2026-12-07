@@ -5,10 +5,10 @@
 // bot-attention.ts.
 //
 // OWNERSHIP. A chat bot owns a card when
-//   - agent_context = its slug (the High Agency rule; never the column default
-//     'general', which every persona-less card carries), or
-//   - owner_bot names it (its registry id, name or an alias — chat-filed cards
-//     land with agent_context 'general', so owner_bot is the signal there), or
+//   - the shared rule says so (cardOwnerBot, services/bots/card-owner.ts):
+//     owner_bot when set (registry id, name, alias or slug), else agent_context
+//     when it is the bot's slug (never the column default 'general'). When the
+//     two disagree, owner_bot wins; or
 //   - the card is one of its own High Agency wakes (routine `high-agency:<slug>`).
 //
 // SCOPE. A view only ever covers workspaces that are BOTH the viewer's (an
@@ -29,17 +29,19 @@
 // transcripts. The ceiling is the card's effective one from PR 794
 // (resolveEffectiveCostCeiling): explicit, else `spend_ceiling_default_usd:<tier>`.
 import type { Database } from 'better-sqlite3'
-import { cardsWithOpenDecision } from '../decisions.js'
+import { sqlTime } from '../../lib/sqlite-util.js'
+import { cardsWithOpenBotsAsk, openAnswerableDecisionIdsByCard } from '../decisions.js'
 import {
   botLiveLine,
   botLiveState,
   botOwnerToken,
+  botsHandlingOf,
+  needsYouOnlyForReview,
   needsYouReasons,
   reviewStageOf,
   RECENTLY_DONE_DAYS,
   RECENTLY_DONE_LIMIT,
   workGroupOf,
-  DEFAULT_AGENT_CONTEXT,
   type BotActivityCardRef,
   type BotActivityEntry,
   type BotActivityItem,
@@ -52,16 +54,17 @@ import {
   type BotWorkCard,
   type BotWorkCounts,
   type BotWorkView,
+  type BotsHandlingKind,
+  type NeedsYouInput,
   type NeedsYouReason,
   type ReviewStage,
   type WorkGroup,
 } from '@operationkit/shared'
 import { visibilityClauseFor, type ControlUser, type VisibilityMembership } from '../../lib/agent-control.js'
-import { resolveBotOwner } from '../../routes/objectives-helpers.js'
-import { botForAgentSlug, registryKey } from '../bots/bot-registry.js'
+import { botForAgentSlug } from '../bots/bot-registry.js'
+import { cardOwnerResolver, ownerHasSlug, type CardOwnerBot } from '../bots/card-owner.js'
 import { resolveEffectiveCostCeiling } from '../spend-guard.js'
-import { listWorkspaces } from '../workspaces.js'
-import { narrowToBot } from './bot-workspaces.js'
+import { botWorkspacesFor } from './bot-workspaces.js'
 import { isAgentChatRunning } from './engine.js'
 import { followupLog } from './followups.js'
 import { getHighAgency, highAgencyView, routineNameFor } from './high-agency.js'
@@ -72,33 +75,18 @@ export interface BotRef {
   name: string
 }
 
-/** Every spelling a card's owner_bot may use for this bot. */
+/** The bot a view is for, plus the id the board's owner filter uses. */
 export interface BotIdentity {
   slug: string
   name: string
-  keys: Set<string>
-  /** True when agent_context = slug says nothing (the 'general' default). */
-  slugIsDefault: boolean
   /** The id the board's owner filter uses for this bot (registry id, else the bot's name). */
   boardId: string
 }
 
 export function botIdentity(bot: BotRef, db?: Database): BotIdentity {
-  const keys = new Set<string>()
-  const add = (v: string | null | undefined) => {
-    const k = v ? registryKey(v) : ''
-    if (k) keys.add(k)
-  }
-  add(bot.slug)
-  add(bot.name)
   let reg = null
   try { reg = botForAgentSlug(bot.slug, db) } catch { reg = null }
-  if (reg) {
-    add(reg.id)
-    add(reg.name)
-    for (const a of reg.aliases) add(a)
-  }
-  return { slug: bot.slug, name: bot.name, keys, boardId: reg?.id ?? bot.name, slugIsDefault: registryKey(bot.slug) === registryKey(DEFAULT_AGENT_CONTEXT) }
+  return { slug: bot.slug, name: bot.name, boardId: reg?.id ?? bot.name }
 }
 
 /** The routines that are this bot's High Agency wakes (the live row's + any by name). */
@@ -112,15 +100,6 @@ export function wakeRoutineIds(db: Database, slug: string): number[] {
     if (s.routine_id != null) ids.add(s.routine_id)
   } catch { /* high agency table absent */ }
   return [...ids]
-}
-
-/**
- * Workspaces a view covers: the viewer's (null = every workspace, i.e. an
- * admin) narrowed to the bot's grant.
- */
-export function botViewWorkspaces(slug: string, viewer: string[] | null): string[] {
-  const base = viewer ?? listWorkspaces({ includeArchived: true }).map(w => w.slug)
-  return narrowToBot(slug, [...new Set(base)])
 }
 
 /** Who is looking at a view: the signed-in person (or the person a bot runs as). */
@@ -146,7 +125,8 @@ export function botViewScope(db: Database, slug: string, viewer: BotViewer): Bot
   const memberships: VisibilityMembership[] = admin
     ? []
     : (db.prepare('SELECT workspace, objective_visibility FROM user_workspaces WHERE user_id = ? ORDER BY workspace').all(viewer.id) as VisibilityMembership[])
-  const workspaces = botViewWorkspaces(slug, admin ? null : memberships.map(m => m.workspace))
+  // The one person ∩ bot rule (bot-workspaces.ts, obj 902483).
+  const workspaces = botWorkspacesFor(viewer, slug)
   const vis = workspaces.length === 0
     ? null
     : visibilityClauseFor({ id: viewer.id, role: viewer.role, allowWorkspaces: workspaces }, memberships)
@@ -155,7 +135,7 @@ export function botViewScope(db: Database, slug: string, viewer: BotViewer): Bot
 
 // ── card rows ───────────────────────────────────────────────────────────────
 
-interface CardRow {
+export interface CardRow {
   id: number
   title: string
   status: string
@@ -164,6 +144,7 @@ interface CardRow {
   pr_number: number | null
   create_pr: number | null
   ai_review_verdict: string | null
+  blocked_reason: string | null
   skip_ai_review: number | null
   session_id: string | null
   has_blockers: number | null
@@ -182,7 +163,7 @@ interface CardRow {
   updated_at: string
 }
 
-const CARD_COLS = `id, title, status, workspace, pr_url, pr_number, create_pr, ai_review_verdict, skip_ai_review, session_id, has_blockers, needs_secret, stalled_at,
+export const CARD_COLS = `id, title, status, workspace, pr_url, pr_number, create_pr, ai_review_verdict, blocked_reason, skip_ai_review, session_id, has_blockers, needs_secret, stalled_at,
   job_disposition, job_review_note, last_session_summary, owner_bot, agent_context, routine_id,
   source_job_id, parent_id, effort, created_at, updated_at`
 
@@ -190,19 +171,15 @@ function placeholders(n: number): string {
   return Array.from({ length: n }, () => '?').join(', ')
 }
 
-/** Does this bot own the card? (See the header for the rule.) */
-export function isOwnedBy(row: Pick<CardRow, 'agent_context' | 'owner_bot' | 'routine_id'>, ident: BotIdentity, wakeRoutines: number[]): boolean {
+/** Does this bot own the card? (See the header for the rule.) `owner` is a cardOwnerResolver. */
+export function isOwnedBy(
+  row: Pick<CardRow, 'id' | 'agent_context' | 'owner_bot' | 'routine_id'>,
+  ident: BotIdentity,
+  wakeRoutines: number[],
+  owner: (card: Pick<CardRow, 'id' | 'agent_context' | 'owner_bot'>) => CardOwnerBot | null,
+): boolean {
   if (row.routine_id != null && wakeRoutines.includes(row.routine_id)) return true
-  if (!ident.slugIsDefault && row.agent_context && registryKey(row.agent_context) === registryKey(ident.slug)) return true
-  const explicit = (row.owner_bot ?? '').trim()
-  if (explicit) {
-    if (ident.keys.has(registryKey(explicit))) return true
-    try {
-      const resolved = resolveBotOwner({ owner_bot: row.owner_bot, agent_context: row.agent_context } as never)
-      if (resolved && (ident.keys.has(registryKey(resolved.id)) || ident.keys.has(registryKey(resolved.name)))) return true
-    } catch { /* registry unreadable → explicit match only */ }
-  }
-  return false
+  return ownerHasSlug(owner(row), ident.slug)
 }
 
 /** Cards a bot owns that the viewer may see: open ones + done within RECENTLY_DONE_DAYS. */
@@ -220,7 +197,8 @@ function loadOwnedCards(db: Database, ident: BotIdentity, wakeRoutines: number[]
         ORDER BY o.updated_at DESC, o.id DESC`,
     )
     .all(...scope.vis.params, `-${RECENTLY_DONE_DAYS} days`, ident.slug, ...wakeRoutines) as CardRow[]
-  return rows.filter(r => isOwnedBy(r, ident, wakeRoutines))
+  const owner = cardOwnerResolver(db, { actingBot: { slug: ident.slug, name: ident.name } })
+  return rows.filter(r => isOwnedBy(r, ident, wakeRoutines, owner))
 }
 
 // ── spend + needs-you signals ──────────────────────────────────────────────
@@ -286,17 +264,44 @@ export interface CardSignals {
   ceiling_source: string | null
   ceiling_is_default: boolean
   needs_you: NeedsYouReason[]
+  /** obj 902432: what the bots are handling without asking (Feed "Bots handling"); null = nothing. */
+  bots_handling: BotsHandlingKind | null
   review_stage: ReviewStage
+  /** obj 902441: in Needs you only because its finished work is ready for review. */
+  review_only: boolean
   denied_action: string | null
+  /** obj 902452: the card's open answerable decisions (ids), so a Needs-you row can answer them inline. */
+  decision_ids: number[]
+}
+
+export interface CardSignalOptions {
+  /**
+   * Every row is known to be bot-owned (the Bots page loads only a bot's own
+   * cards; every card in a loop is its owner bot's, obj 902452). Otherwise
+   * ownership is resolved per card with `cardOwnerResolver`.
+   */
+  allBotOwned?: boolean
 }
 
 /** Spend vs ceiling and the needs-you reasons for a set of cards, batched. */
-export function cardSignals(db: Database, rows: CardRow[]): Map<number, CardSignals> {
+export function cardSignals(db: Database, rows: CardRow[], opts: CardSignalOptions = {}): Map<number, CardSignals> {
   const ids = rows.map(r => r.id)
   const spend = measuredSpend(db, ids)
   const denied = deniedApprovals(db, ids)
-  let openDecisions = new Set<number>()
-  try { openDecisions = cardsWithOpenDecision(db, ids) } catch { /* no table yet */ }
+  // obj 902452: a card "needs a decision" only with one the person can answer where it is listed.
+  let openDecisions = new Map<number, number[]>()
+  try { openDecisions = openAnswerableDecisionIdsByCard(db, ids) } catch { /* no table yet */ }
+  // obj 902432: an open ask the bots handle (not a real decision) is not a person ask.
+  let botsAsks = new Map<number, BotsHandlingKind>()
+  try { botsAsks = cardsWithOpenBotsAsk(db, ids) } catch { /* no table yet */ }
+  let owner: ((c: CardRow) => unknown) | null = null
+  if (!opts.allBotOwned && rows.length) {
+    try { owner = cardOwnerResolver(db) } catch { owner = null }
+  }
+  const botOwned = (r: CardRow): boolean => {
+    if (opts.allBotOwned) return true
+    try { return !!owner?.(r) } catch { return false }
+  }
   const out = new Map<number, CardSignals>()
   for (const r of rows) {
     let ceiling: { costUsd: number; source: string; isDefault: boolean } | null = null
@@ -304,39 +309,42 @@ export function cardSignals(db: Database, rows: CardRow[]): Map<number, CardSign
       ceiling = resolveEffectiveCostCeiling(db, { id: r.id, workspace: r.workspace, effort: r.effort })
     } catch { ceiling = null }
     const spent = spend.get(r.id) ?? 0
+    const input: NeedsYouInput = {
+      status: r.status,
+      session_id: r.session_id,
+      ai_review_verdict: r.ai_review_verdict,
+      blocked_reason: r.blocked_reason,
+      has_pr: !!r.pr_url || r.pr_number != null,
+      create_pr: r.create_pr,
+      skip_ai_review: r.skip_ai_review,
+      bot_owned: botOwned(r),
+      has_blockers: r.has_blockers,
+      needs_secret_count: secretCount(r.needs_secret),
+      stalled: !!r.stalled_at && r.status === 'working',
+      job_disposition: r.job_disposition,
+      open_decision: openDecisions.has(r.id),
+      open_bots_ask: botsAsks.get(r.id) ?? null,
+      spent_usd: spent,
+      ceiling_usd: ceiling ? ceiling.costUsd : null,
+      approval_denied: denied.has(r.id),
+    }
     out.set(r.id, {
       spent_usd: round(spent),
       ceiling_usd: ceiling ? ceiling.costUsd : null,
       ceiling_source: ceiling?.source ?? null,
       ceiling_is_default: ceiling?.isDefault ?? false,
       denied_action: denied.get(r.id) ?? null,
-      review_stage: reviewStageOf({
-        status: r.status,
-        session_id: r.session_id,
-        ai_review_verdict: r.ai_review_verdict,
-        has_pr: !!r.pr_url || r.pr_number != null,
-        create_pr: r.create_pr,
-        skip_ai_review: r.skip_ai_review,
-      }),
-      needs_you: needsYouReasons({
-        status: r.status,
-        session_id: r.session_id,
-        ai_review_verdict: r.ai_review_verdict,
-        has_pr: !!r.pr_url || r.pr_number != null,
-        create_pr: r.create_pr,
-        skip_ai_review: r.skip_ai_review,
-        has_blockers: r.has_blockers,
-        needs_secret_count: secretCount(r.needs_secret),
-        stalled: !!r.stalled_at && r.status === 'working',
-        job_disposition: r.job_disposition,
-        open_decision: openDecisions.has(r.id),
-        spent_usd: spent,
-        ceiling_usd: ceiling ? ceiling.costUsd : null,
-        approval_denied: denied.has(r.id),
-      }),
+      decision_ids: openDecisions.get(r.id) ?? [],
+      review_stage: reviewStageOf(input),
+      ...needsAndBots(input),
+      review_only: needsYouOnlyForReview(input),
     })
   }
   return out
+}
+
+function needsAndBots(input: NeedsYouInput): { needs_you: NeedsYouReason[]; bots_handling: BotsHandlingKind | null } {
+  return { needs_you: needsYouReasons(input), bots_handling: botsHandlingOf(input) }
 }
 
 function round(n: number): number {
@@ -358,7 +366,7 @@ export function ownedCardsWithSignals(db: Database, bot: BotRef, viewer: BotView
   const wakes = wakeRoutineIds(db, bot.slug)
   const scope = botViewScope(db, bot.slug, viewer)
   const rows = loadOwnedCards(db, ident, wakes, scope)
-  const signals = cardSignals(db, rows)
+  const signals = cardSignals(db, rows, { allBotOwned: true })
   return { ident, wakes, scope, workspaces: scope.workspaces, rows, signals }
 }
 
@@ -385,6 +393,9 @@ export function buildBotWork(db: Database, bot: BotRef, opts: BotWorkOptions): B
       ceiling_is_default: s.ceiling_is_default,
       needs_you: s.needs_you,
       review_stage: s.review_stage,
+      bots_handling: s.bots_handling,
+      review_only: s.review_only,
+      decision_ids: s.decision_ids,
       is_wake: isWake,
       updated_at: r.updated_at,
     })
@@ -415,6 +426,7 @@ function countsOf(groups: Record<WorkGroup, BotWorkCard[]>): BotWorkCounts {
     queued: groups.queued.length,
     done: groups.done.length,
     needs_you: all.filter(c => c.needs_you.length > 0).length,
+    review_only: all.filter(c => c.needs_you.length > 0 && c.review_only === true).length,
   }
 }
 
@@ -430,15 +442,26 @@ function focusCard(groups: Record<WorkGroup, BotWorkCard[]>): BotWorkCard | null
 export function buildBotStatus(db: Database, bots: BotRef[], opts: BotWorkOptions): BotStatusResponse {
   const out: Record<string, BotStatusEntry> = {}
   const needing = new Set<number>()
+  const reviewOnly = new Set<number>()
   for (const bot of bots) {
     const view = buildBotWork(db, bot, opts)
     const focus = focusCard(view.groups)
+    // obj 902546: cards in Needs you ONLY for open decisions, with those decision ids,
+    // so a tab that answers one drops this bot's badge at once (before the next read).
+    const decisionCards: Record<string, number[]> = {}
     for (const g of ['running', 'review', 'queued'] as const) {
-      for (const c of view.groups[g]) if (c.needs_you.length > 0) needing.add(c.id)
+      for (const c of view.groups[g]) {
+        if (c.needs_you.length === 0) continue
+        needing.add(c.id)
+        if (c.review_only === true) reviewOnly.add(c.id)
+        if (c.needs_you.every(r => r === 'decision') && c.review_only !== true && (c.decision_ids?.length ?? 0) > 0) {
+          decisionCards[String(c.id)] = [...(c.decision_ids ?? [])]
+        }
+      }
     }
-    out[bot.slug] = { slug: bot.slug, state: view.state, line: view.line, focus_id: focus?.id ?? null, counts: view.counts }
+    out[bot.slug] = { slug: bot.slug, state: view.state, line: view.line, focus_id: focus?.id ?? null, counts: view.counts, decision_cards: decisionCards }
   }
-  return { bots: out, needs_you_total: needing.size }
+  return { bots: out, needs_you_total: needing.size, review_only_total: reviewOnly.size }
 }
 
 // ── the Activity feed ──────────────────────────────────────────────────────
@@ -774,11 +797,6 @@ export interface BotActivityOptions extends BotWorkOptions {
   now?: Date
 }
 
-/** SQLite datetime text for `ms`. */
-function sqlTime(ms: number): string {
-  return new Date(ms).toISOString().replace('T', ' ').slice(0, 19)
-}
-
 export function buildBotActivity(db: Database, bot: BotRef, opts: BotActivityOptions): BotActivityResponse {
   const now = opts.now ?? new Date()
   const since = sqlTime(now.getTime() - 24 * 3600_000)
@@ -802,7 +820,7 @@ export function buildBotActivity(db: Database, bot: BotRef, opts: BotActivityOpt
     ...[...windowPicks.values()].map(p => p.objective_id),
   ]
   const spend = measuredSpend(db, allIds)
-  const wakeSignals = cardSignals(db, wakeRows)
+  const wakeSignals = cardSignals(db, wakeRows, { allBotOwned: true })
   const entries = wakeRows.map(w => {
     const windowPick = kids.get(w.id)?.length ? undefined : cardById.get(windowPicks.get(w.id)?.objective_id ?? -1)
     return entryFor(w, kids.get(w.id) ?? [], spend, wakeSignals, windowPick)
@@ -919,7 +937,7 @@ export function buildBotActivityRun(db: Database, bot: BotRef, wakeId: number, o
     windowPick = pick ? cardById.get(pick.objective_id) : undefined
   }
   const spend = measuredSpend(db, [w.id, ...kids.map(k => k.id), ...(windowPick ? [windowPick.id] : [])])
-  const signals = cardSignals(db, [w])
+  const signals = cardSignals(db, [w], { allBotOwned: true })
   const base = entryFor(w, kids, spend, signals, windowPick)
   return {
     ...base,

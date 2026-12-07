@@ -33,6 +33,7 @@ access.
 | `create_objective` | Create a card in an explicit workspace (optionally start it). `owner_bot` = your own exact Grok bot name; null = unowned (General handles it) | board:write (+ board:start) |
 | `update_objective` | Edit a card's title / brief / goal / `owner_bot` (null clears it) | board:write |
 | `start_objective` | Start or restart a card's session | board:start |
+| `request_ai_review` | Fresh AI review of a card in review: no verdict yet, or the PR moved since its verdict (same commit is refused) | board:start |
 | `update_status` | Park, cancel (board:cancel) or sign off (board:done) a card | per status |
 | `send_message` · `stop_objective` | Follow up in a card's thread · stop a stuck worker | board:write |
 

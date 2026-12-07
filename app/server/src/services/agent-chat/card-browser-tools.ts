@@ -59,7 +59,7 @@ import { resolveTarget } from '../browser-egress-proxy.js'
 import { CardBrowserRefusedError, cardBrowserServiceUrl, remoteCardBrowserScreenshot } from '../../lib/card-browser-service.js'
 import { saveSandboxScreenshot } from './sandbox-screenshots.js'
 import { sandboxCardAccess, writeSandboxAudit } from './card-sandbox-tools.js'
-import { agentHasTool, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tools.js'
+import { agentHasTool, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tool-types.js'
 
 // ── the chat browser's OWN egress guard (obj 901027 security review, point B.2) ──
 //

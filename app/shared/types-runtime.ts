@@ -4,7 +4,7 @@
  *
  * `@operationkit/shared` still resolves to types.ts, which re-exports this.
  */
-import type { MessageSender, Objective, ObjectiveStatus, SessionMessage } from './types-core.js'
+import type { MessageSender, Objective, ObjectiveStatus } from './types-core.js'
 import type { Alert } from './types-surfaces.js'
 import type { FlowLiveEvent } from './flow/api.js'
 
@@ -27,6 +27,10 @@ export type ServerMessage =
   // sidebar re-reads its unread badges. Ids only, never message text, and it is
   // delivered to that person's sockets alone (admins included).
   | { type: 'agent_chat_unread'; payload: { user_id: number; agent_slug: string } }
+  // A decision was raised, answered or cleared (obj 902546): every open tab
+  // re-reads its Needs you counts at once instead of on its next poll. Ids and
+  // workspace slugs only, never decision text.
+  | { type: 'decisions_changed'; payload: { ids: number[]; workspaces: string[] } }
 
 export type ClientMessage =
   | { type: 'terminal_input'; payload: { session_id: string; data: string } }
@@ -221,99 +225,6 @@ export interface UserGoogleConnectionSummary {
 export interface GoogleConnectStartResponse {
   auth_url: string
 }
-
-// ── Personal Assistant config (obj 701700, Phase 1) ─────────────────────────
-// Per-(user, workspace) contract that replaces the hardcoded single-user
-// ("Operator"/Assistant) assistant in services/mentor-session.ts with a config-driven,
-// multi-tenant one. Mirrors the design kit's config-schema.ts (obj 1786). The
-// frontend has its own DTO and does not import this; the server owns it.
-
-/** How much the assistant may do without a human confirmation step. */
-export type AutonomyLevel =
-  | 'read_only'        // no side-effecting actions at all
-  | 'confirm_all'      // every side-effecting action is two-step confirmed
-  | 'confirm_external' // only actions that leave the machine are gated (today's behavior)
-  | 'autonomous'       // no confirmation gate (advanced/opt-in)
-
-/** Stable id of a capability (bare kebab, e.g. 'send-email'). */
-export type CapabilityId = string
-/** Stable id of a connector/integration (bare kebab, e.g. 'google-workspace'). */
-export type ConnectorId = string
-
-export type KnowledgeSourceKind = 'product_docs' | 'vault' | 'file' | 'url'
-
-export interface KnowledgeSourceRef {
-  id: string
-  kind: KnowledgeSourceKind
-  /** Location interpreted per `kind`. A per-user VALUE — never a baked type. */
-  locator: string
-  label?: string
-  /** If true the assistant may write back to this source. */
-  writable?: boolean
-}
-
-export interface PersonaConfig {
-  /** User-facing name of the assistant (e.g. "Assistant", "Ada"). Required. */
-  displayName: string
-  /** One-line role description, used as a short system-prompt preamble. */
-  tagline?: string | null
-  /** The operating-manual prompt body: persona, tone, rules. */
-  systemPrompt: string
-  /** Optional pointer to an external persona/manual doc resolved at spawn. */
-  manualSource?: KnowledgeSourceRef | null
-}
-
-export interface AutonomyConfig {
-  level: AutonomyLevel
-  /** Per-capability overrides keyed by CapabilityId. */
-  overrides?: Record<CapabilityId, AutonomyLevel> | null
-}
-
-/**
- * Opaque per-user connector credential binding. Holds only a per-user account
- * `identity` (e.g. an email — replaces the hardcoded USER_GOOGLE_EMAIL) and a
- * `credentialRef` POINTER (env key / secrets path) — never the secret itself.
- */
-export interface ConnectorBinding {
-  identity: string
-  credentialRef: string
-  settings?: Record<string, unknown> | null
-}
-
-export interface AssistantConfig {
-  /** Owning user (FK users.id). */
-  userId: number
-  /** Workspace scope (same domain as mentor_threads.workspace). */
-  workspace: string
-  persona: PersonaConfig
-  /** Model the session spawns with. Absent ⇒ harness default at spawn. */
-  model?: string | null
-  autonomy: AutonomyConfig
-  enabledCapabilities: CapabilityId[]
-  enabledConnectors: ConnectorId[]
-  /** Per-connector identity + credential POINTERS (never secrets). */
-  connectorBindings?: Record<ConnectorId, ConnectorBinding> | null
-  knowledgeSources: KnowledgeSourceRef[]
-  /** Soft-disable without deleting config. */
-  enabled: boolean
-  createdAt: string
-  updatedAt: string
-}
-
-/** Partial patch body for PUT /api/assistant/config (server merges onto existing). */
-export type AssistantConfigPatch = Partial<
-  Pick<
-    AssistantConfig,
-    | 'persona'
-    | 'model'
-    | 'autonomy'
-    | 'enabledCapabilities'
-    | 'enabledConnectors'
-    | 'connectorBindings'
-    | 'knowledgeSources'
-    | 'enabled'
-  >
->
 
 // AI Review stage transitions (2026-06-06):
 //   queue → working → ai_review → (pass → review | fail → working) → done

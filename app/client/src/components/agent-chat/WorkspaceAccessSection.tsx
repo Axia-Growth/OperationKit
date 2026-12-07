@@ -217,7 +217,7 @@ export function WorkspaceAccessSection({
       {!notice && isAdmin && access?.updated_by && access.updated_by !== 'migration' && (
         <p className="text-xs text-fg-2">Changed by {access.updated_by}</p>
       )}
-      {!isAdmin && <p className="text-xs text-fg-2">Only an admin can change which workspaces a bot may use.</p>}
+      {!isAdmin && <p className="text-xs text-fg-2">Only an admin can change which workspaces an agent may use.</p>}
     </section>
   )
 }

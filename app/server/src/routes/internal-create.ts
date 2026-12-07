@@ -2,17 +2,21 @@
  * Bulk POST /objectives — extracted from internal.ts (behavior frozen).
  * Localhost-or-bearer auth and SQL unchanged.
  */
-import { pinCreateItemsToCaller, sandboxCallerOf, withSandboxCardGuard } from '../lib/card-session-scope.js'
+import { pinCreateItemsToCaller, resolveCardSessionCaller, sandboxCallerOf, withSandboxCardGuard } from '../lib/card-session-scope.js'
 import { Router } from 'express'
 import { getDb, resolveStrategyId } from '../db/index.js'
 import { broadcast } from '../ws/index.js'
-import { logActivity } from './feed.js'
+import { logActivity } from '../services/activity-log.js'
 import { getWorkspace, resolveWriteWorkspace } from '../services/workspaces.js'
-import { checkAgentInWorkspacePool, defaultAgentForWorkspace } from './objectives-helpers.js'
+import { checkAgentInWorkspacePool, defaultAgentForWorkspace } from '../services/objectives-helpers.js'
 import { resolveObjectiveModel } from '../services/model-registry.js'
 import type { Objective } from '@operationkit/shared'
 import { hasValidObjectivesToken } from '../middleware/objectives-token.js'
-import { CHILD_CAP_PER_PARENT, depthForParent } from '../lib/objective-depth.js'
+import { CHILD_CAP_PER_PARENT } from '../lib/objective-depth.js'
+import { linkCards, linkInheritedLoop } from '../services/loops/cards.js'
+import { LoopError, loopsEnabled, type LoopActor } from '../services/loops/core.js'
+import { resolveHighAgencyWake } from '../lib/high-agency-wake-scope.js'
+import { wakeCardLoopLink } from './internal-loop-wake.js'
 import { inheritedOwnership, jobReplyOwnership } from '../lib/objective-ownership.js'
 import { getEffectiveGateMode, isRegisteredFrontendRepo, criteriaHaveUiBar, buildDsConformanceCriteria, repoHasE2eSuite, criteriaHaveQaBar, buildQaConformanceCriteria } from '../services/design-context.js'
 import { isBlockedRegistryEnabled, isBlockedRegistryKilled, findBlockingRule } from '../services/governance.js'
@@ -110,6 +114,11 @@ router.post('/objectives', withSandboxCardGuard(async (req, res) => {
     /** obj 900957: the bot that owns this card. Optional; absent, null or blank =
      *  unowned. Must name a bot on this install (services/bots/internal-owner-bot.ts). */
     owner_bot?: string | null
+    /** obj 902224: file this card straight into a loop. Only a High Agency wake
+     *  (by its session token), for a card it files itself, into a loop its bot
+     *  owns in its workspace, while `loops_enabled` is on. Linked in the insert
+     *  transaction (routes/internal-loop-wake.ts `wakeCardLoopLink`). */
+    loop_id?: number | string | null
   }>
 
   if (!Array.isArray(items) || items.length === 0) {
@@ -146,7 +155,7 @@ router.post('/objectives', withSandboxCardGuard(async (req, res) => {
     'parent_id', 'completion_goal', 'workflow_hint', 'effort', 'model', 'type',
     'delegate_mode', 'create_pr', 'acceptance_criteria', 'source_job_id', 'origin',
     // needs_browser: accepted and IGNORED since obj 901075 (every worker gets the browser).
-    'force', 'needs_browser', 'owner_bot',
+    'force', 'needs_browser', 'owner_bot', 'loop_id',
   ])
   // Near-miss hints for the names ad-hoc curl callers actually reach for. The
   // `agent` / `agent_context` confusion is not hypothetical — it is what the
@@ -277,6 +286,44 @@ router.post('/objectives', withSandboxCardGuard(async (req, res) => {
   }
 
   const db = getDb()
+
+  // Loop link (obj 902224, docs/design/LOOPS.md §8.5): a High Agency wake files
+  // its new loop's first card already linked. Fail closed: loops off, no wake
+  // token, a card not filed by that wake, another workspace or a loop its bot
+  // does not own refuses the whole batch before anything is inserted.
+  const loopLinks = new Map<number, { loopId: number; actor: LoopActor }>()
+  const wantsLoop = items.some((it) => it && typeof it === 'object' && it.loop_id !== undefined && it.loop_id !== null && it.loop_id !== '')
+  if (wantsLoop) {
+    if (!loopsEnabled(db)) {
+      res.status(403).json({ error: 'Loops are switched off on this install (settings.loops_enabled); file the card without loop_id', code: 'loops_disabled' })
+      return
+    }
+    const caller = sandboxCallerOf(res) ?? resolveCardSessionCaller(req.headers as Record<string, string | string[] | undefined>, db)
+    const wake = caller ? resolveHighAgencyWake(caller, db) : null
+    if (!wake) {
+      res.status(403).json({ error: 'Only a High Agency wake (with its X-CC-Session-Token) may file a card into a loop here; a chat bot uses create_objective with loop_id, a person the loop page', code: 'loop_link_needs_wake' })
+      return
+    }
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]
+      if (item.loop_id === undefined || item.loop_id === null || item.loop_id === '') continue
+      const link = Number(item.source_job_id ?? item.parent_id)
+      if (link !== wake.cardId) {
+        res.status(403).json({ error: `Item ${i}: a card filed into a loop must link to this wake (source_job_id ${wake.cardId})`, code: 'loop_link_not_this_wake' })
+        return
+      }
+      if (resolveWriteWorkspace(item.workspace) !== wake.workspace) {
+        res.status(403).json({ error: `Item ${i}: a wake files loop cards only in its workspace '${wake.workspace}'`, code: 'out_of_scope_query' })
+        return
+      }
+      const ok = wakeCardLoopLink(db, wake, item.loop_id)
+      if (!ok.ok) {
+        res.status(ok.status).json({ error: `Item ${i}: ${ok.error}`, code: ok.code })
+        return
+      }
+      loopLinks.set(i, { loopId: ok.loopId, actor: ok.actor })
+    }
+  }
 
   // Safety rails for delegator orchestration — only apply to items with a
   // parent_id (top-level bulk creation is unaffected):
@@ -477,7 +524,7 @@ router.post('/objectives', withSandboxCardGuard(async (req, res) => {
   const refusedMeta: Array<{ workspace: string; project: string | null }> = []
   const forcedOver: Array<{ title: string; workspace: string; project: string | null; existingId: number; newIdx: number }> = []
 
-  const created: Array<{ id: number; title: string; owner_bot?: string }> = []
+  const created: Array<{ id: number; title: string; owner_bot?: string; loop_id?: number }> = []
   const insertAll = db.transaction(() => {
     for (let idx = 0; idx < items.length; idx++) {
       const item = items[idx]
@@ -636,13 +683,26 @@ router.post('/objectives', withSandboxCardGuard(async (req, res) => {
         owner.agent_key_label,
         itemOwnerBot,
       )
-      created.push({ id: result.lastInsertRowid as number, title: item.title.trim(), ...(itemOwnerBot ? { owner_bot: itemOwnerBot } : {}) })
+      linkInheritedLoop(db, result.lastInsertRowid) // obj 902217: a child of a loop card (fanout too) joins its loop
+      const loopLink = loopLinks.get(idx)
+      if (loopLink) linkCards(db, loopLink.loopId, [Number(result.lastInsertRowid)], { actor: loopLink.actor, includeChildren: false })
+      created.push({ id: result.lastInsertRowid as number, title: item.title.trim(), ...(itemOwnerBot ? { owner_bot: itemOwnerBot } : {}), ...(loopLink ? { loop_id: loopLink.loopId } : {}) })
       if (forcedOverId != null) {
         forcedOver.push({ title: item.title.trim(), workspace: itemWorkspace, project: item.project || null, existingId: forcedOverId, newIdx: created.length - 1 })
       }
     }
   })
-  insertAll()
+  try {
+    insertAll()
+  } catch (err) {
+    // A loop link refused inside the transaction (e.g. the card inherited another
+    // loop) rolls the whole batch back; answer it like the loop routes do.
+    if (err instanceof LoopError) {
+      res.status(err.status).json({ error: err.message, code: err.code, ...err.details })
+      return
+    }
+    throw err
+  }
 
   // Dedupe metrics (activity_log), written after the commit so a rolled-back batch
   // never reports a refusal/override that did not happen.

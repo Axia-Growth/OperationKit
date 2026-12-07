@@ -18,7 +18,7 @@
  * a scratch server.
  */
 import { getDb } from '../db/index.js'
-import { logActivity } from '../routes/feed.js'
+import { logActivity } from './activity-log.js'
 import { listAgents } from './agent-chat/engine.js'
 import {
   operatorHour,

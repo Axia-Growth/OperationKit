@@ -326,26 +326,35 @@ describe('checkpointWorktree leaves the worktree consistent', () => {
   const git = (cwd: string, ...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
 
+  /** A project checkout + a linked card worktree, the shape ensureWorktree makes. */
+  function projectWithWorktree(): { project: string; dir: string } {
+    const project = fs.mkdtempSync(path.join(TMP, 'proj-'))
+    git(project, 'init', '-q', '-b', 'main')
+    fs.writeFileSync(path.join(project, 'a.txt'), 'base\n')
+    git(project, 'add', '-A'); git(project, 'commit', '-q', '-m', 'base')
+    const dir = path.join(fs.mkdtempSync(path.join(TMP, 'wtp-')), 'cc-worktree-1')
+    git(project, 'worktree', 'add', '-q', '-b', 'cc/obj-1', dir)
+    return { project, dir }
+  }
+
   it('aborts an in-progress merge and commits leftover changes as a WIP checkpoint', () => {
-    const dir = fs.mkdtempSync(path.join(TMP, 'wt-'))
-    git(dir, 'init', '-q', '-b', 'main')
-    fs.writeFileSync(path.join(dir, 'a.txt'), 'base\n')
-    git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', 'base')
+    const { project, dir } = projectWithWorktree()
     git(dir, 'checkout', '-q', '-b', 'other')
     fs.writeFileSync(path.join(dir, 'a.txt'), 'other\n')
     git(dir, 'commit', '-qam', 'other')
-    git(dir, 'checkout', '-q', 'main')
+    git(dir, 'checkout', '-q', 'cc/obj-1')
     fs.writeFileSync(path.join(dir, 'a.txt'), 'main\n')
     git(dir, 'commit', '-qam', 'main')
     try { git(dir, 'merge', 'other') } catch { /* conflict, as intended */ }
-    expect(fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD'))).toBe(true)
+    const mergeHead = git(dir, 'rev-parse', '--git-path', 'MERGE_HEAD').trim()
+    expect(fs.existsSync(path.resolve(dir, mergeHead))).toBe(true)
     // Agent-written file left behind, plus a stale lock from a killed git process.
     fs.writeFileSync(path.join(dir, 'new.txt'), 'work in progress\n')
 
-    const r = checkpointWorktree(dir, 'obj test')
+    const r = checkpointWorktree(dir, 'obj test', project)
     expect(r.state).toBe('committed')
     expect(r.aborted).toContain('merge')
-    expect(fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD'))).toBe(false)
+    expect(fs.existsSync(path.resolve(dir, mergeHead))).toBe(false)
     expect(git(dir, 'status', '--porcelain').trim()).toBe('')
     expect(git(dir, 'log', '-1', '--format=%s')).toMatch(/^WIP: spend guard checkpoint — obj test/)
     expect(git(dir, 'show', '--name-only', '--format=', 'HEAD')).toContain('new.txt')
@@ -353,14 +362,20 @@ describe('checkpointWorktree leaves the worktree consistent', () => {
   })
 
   it('removes a stale index.lock; a clean tree is left alone; no worktree is reported', () => {
-    const dir = fs.mkdtempSync(path.join(TMP, 'wt-'))
-    git(dir, 'init', '-q', '-b', 'main')
-    fs.writeFileSync(path.join(dir, 'a.txt'), 'x\n')
-    git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', 'x')
-    fs.writeFileSync(path.join(dir, '.git', 'index.lock'), '')
-    const r = checkpointWorktree(dir, 'obj clean')
+    const { project, dir } = projectWithWorktree()
+    const lock = path.resolve(dir, git(dir, 'rev-parse', '--git-path', 'index.lock').trim())
+    fs.writeFileSync(lock, '')
+    const r = checkpointWorktree(dir, 'obj clean', project)
     expect(r).toMatchObject({ state: 'clean', aborted: ['index.lock'] })
-    expect(checkpointWorktree(path.join(TMP, 'does-not-exist'), 'x').state).toBe('no-worktree')
+    expect(checkpointWorktree(path.join(TMP, 'does-not-exist'), 'x', project).state).toBe('no-worktree')
+  })
+
+  it('refuses (state failed, nothing run) a worktree whose .git is not a valid pointer, or with no trusted project', () => {
+    const { project, dir } = projectWithWorktree()
+    expect(checkpointWorktree(dir, 'no project', null).state).toBe('failed')
+    fs.rmSync(path.join(dir, '.git'))
+    git(dir, 'init', '-q')
+    expect(checkpointWorktree(dir, 'planted repo', project)).toMatchObject({ state: 'failed', sha: null })
   })
 })
 

@@ -17,6 +17,8 @@ import express from 'express'
 
 const spies = vi.hoisted(() => ({ semantic: vi.fn(), graph: vi.fn() }))
 
+vi.mock('node-pty', () => ({ spawn: () => { throw new Error('node-pty is not available in this test') } }))
+
 vi.mock('./indexer.js', async importOriginal => {
   const real = await importOriginal<typeof import('./indexer.js')>()
   class SpyQueue {
@@ -42,10 +44,14 @@ process.env.JWT_SECRET = 'test-secret-kb-hook-paths-xxxx'
 const { initDb, getDb } = await import('../../db/index.js')
 const { noteKbChanged, setProviderOverride } = await import('./service.js')
 const contacts = await import('../contacts.js')
-const loops = await import('../loops.js')
+const contentOwners = await import('../content-owners.js')
 const granola = await import('../granola-content.js')
 const { runTool } = await import('../agent-chat/tools.js')
+const { seedDemoKnowledge } = await import('../agent-chat/engine.js')
 const { seedExistingBotsOnce } = await import('../agent-chat/bot-workspaces.js')
+const { rebuildWiki } = await import('../kb-wiki/rebuild.js')
+const { appendLog, compileWiki } = await import('../kb-wiki/wiki.js')
+const { moveVaultTree, retireSourceTree } = await import('../workspace-vault-move.js')
 const { default: internalVaultRouter } = await import('../../routes/internal-vault.js')
 type Agent = import('../agent-chat/agent-defs.js').ChatAgent
 type ContentOwner = import('../content-owners.js').ContentOwner
@@ -166,65 +172,6 @@ describe('contacts (services/contacts.ts)', () => {
   })
 })
 
-describe('loops (services/loops.ts)', () => {
-  const loopsDir = () => path.join(KB, 'workspaces', loops.LOOPS_WORKSPACE, 'loops')
-  const loopAbs = (slug: string) => path.join(loopsDir(), `${slug}.md`)
-
-  async function newLoop(title: string): Promise<string> {
-    const r = loops.createLoop({ party: 'Dana', title })
-    expect(r.ok).toBe(true)
-    const slug = r.loop!.slug
-    await settle()
-    spies.semantic.mockClear()
-    spies.graph.mockClear()
-    return slug
-  }
-
-  it('createLoop', async () => {
-    const r = loops.createLoop({ party: 'Dana', title: 'Send the proposal' })
-    expect(r.ok).toBe(true)
-    await expectBothHooks(loopAbs(r.loop!.slug))
-  })
-
-  it('patchLoopBody', async () => {
-    const slug = await newLoop('Body loop')
-    expect(loops.patchLoopBody(slug, 'New body text').ok).toBe(true)
-    await expectBothHooks(loopAbs(slug))
-  })
-
-  it('patchLoopStatus', async () => {
-    const slug = await newLoop('Status loop')
-    expect(loops.patchLoopStatus(slug, 'done').ok).toBe(true)
-    await expectBothHooks(loopAbs(slug))
-  })
-
-  it('patchLoopMeta', async () => {
-    const slug = await newLoop('Meta loop')
-    expect(loops.patchLoopMeta(slug, { party: 'Erin', due: '2026-12-01' }).ok).toBe(true)
-    await expectBothHooks(loopAbs(slug))
-  })
-
-  it('migrateLoopFiles (a rewrite of an old-format file)', async () => {
-    fs.mkdirSync(loopsDir(), { recursive: true })
-    const abs = loopAbs('old-format-loop')
-    fs.writeFileSync(abs, '---\ntitle: Old format\nstatus: open\n---\nbody\n')
-    const r = loops.migrateLoopFiles()
-    expect(r.rewritten).toBeGreaterThan(0)
-    await expectBothHooks(abs)
-  })
-
-  it('archiveLoop (a move): both the old and the new path', async () => {
-    const slug = await newLoop('Archive loop')
-    expect(loops.archiveLoop(slug).ok).toBe(true)
-    const from = loopAbs(slug)
-    const to = path.join(KB, 'workspaces', loops.LOOPS_WORKSPACE, 'loops-archive', `${slug}.md`)
-    expect(fs.existsSync(from)).toBe(false)
-    expect(fs.existsSync(to)).toBe(true)
-    await expectBothHooks(from)
-    await expectBothHooks(to)
-  })
-})
-
 describe('content drafts and hooks (services/granola-content.ts)', () => {
   const owner: ContentOwner = {
     user_id: 1, vault_workspace: 'content-ws', founder_slug: 'founder', display_name: 'Founder',
@@ -285,5 +232,71 @@ describe('chat write_doc (services/agent-chat/tools.ts)', () => {
     const abs = path.join(KB, 'notes', 'meeting.md')
     expect(fs.readFileSync(abs, 'utf8')).toBe('# Meeting\n')
     await expectBothHooks(abs)
+  })
+})
+
+describe('previously skipped KB write paths (F18)', () => {
+  it('content-owners ensureVaultDirs hooks ideas.md and routineTemplate omits broken scripts/owner-resolve.mjs', async () => {
+    const owner: ContentOwner = {
+      user_id: 2, vault_workspace: 'new-owner-ws', founder_slug: 'founder', display_name: 'New Owner',
+      routine_name: 'content:new-owner', enabled: 1, created_at: '2026-12-01T00:00:00Z',
+    }
+    const created = contentOwners.ensureVaultDirs(owner)
+    const ideasAbs = path.join(KB, 'workspaces', 'new-owner-ws', 'inbox', 'ideas.md')
+    expect(created).toContain(ideasAbs)
+    await expectBothHooks(ideasAbs)
+
+    const tpl = contentOwners.routineTemplate(owner)
+    expect(tpl).not.toContain('owner-resolve.mjs')
+    expect(tpl).toContain('GRANOLA_API_KEY')
+  })
+
+  it('kb-wiki compileWiki (index.md), appendLog (log.md), and rebuildWiki (moved pages) fire both hooks', async () => {
+    const wikiRoot = path.join(KB, 'workspaces', 'wiki-hook-ws')
+    const genAbs = path.join(wikiRoot, 'people', 'rosa.md')
+    fs.mkdirSync(path.dirname(genAbs), { recursive: true })
+    fs.writeFileSync(genAbs, '---\ntitle: Rosa\ngenerated_by: kb-wiki\n---\n# Rosa\n')
+
+    compileWiki(wikiRoot, { now: new Date('2026-12-06T00:00:00Z') })
+    await expectBothHooks(path.join(wikiRoot, 'index.md'))
+
+    spies.semantic.mockClear()
+    spies.graph.mockClear()
+    appendLog(wikiRoot, { kind: 'import', title: 'Imported 1 chat', when: new Date('2026-12-06T00:00:00Z') })
+    await expectBothHooks(path.join(wikiRoot, 'log.md'))
+
+    spies.semantic.mockClear()
+    spies.graph.mockClear()
+    const rb = rebuildWiki(wikiRoot, { now: new Date('2026-12-06T01:00:00Z') })
+    expect(rb.moved).toBe(1)
+    await expectBothHooks(genAbs)
+    await expectBothHooks(path.join(wikiRoot, rb.trash, 'people', 'rosa.md'))
+  })
+
+  it('seedDemoKnowledge hooks every copied demo note', async () => {
+    const target = seedDemoKnowledge(process.env)
+    const files = fs.readdirSync(target)
+    expect(files.length).toBeGreaterThan(0)
+    for (const f of files) await expectBothHooks(path.join(target, f))
+  })
+
+  it('moveVaultTree and retireSourceTree hook copied, collision-renamed, and retired paths', async () => {
+    const src = path.join(KB, 'workspaces', 'src-ws')
+    const dest = path.join(KB, 'workspaces', 'dest-ws')
+    fs.mkdirSync(path.join(src, 'notes'), { recursive: true })
+    fs.mkdirSync(path.join(dest, 'notes'), { recursive: true })
+    fs.writeFileSync(path.join(src, 'notes', 'fresh.md'), '# Fresh\n')
+    fs.writeFileSync(path.join(src, 'notes', 'shared.md'), '# Source version\n')
+    fs.writeFileSync(path.join(dest, 'notes', 'shared.md'), '# Dest version\n')
+
+    const plan = moveVaultTree(src, dest, 'src-ws', { apply: true })
+    await expectBothHooks(path.join(dest, 'notes', 'fresh.md'))
+    await expectBothHooks(path.join(dest, 'notes', 'shared.from-src-ws.md'))
+
+    spies.semantic.mockClear()
+    spies.graph.mockClear()
+    const archived = retireSourceTree(plan, 'src-ws')
+    await expectBothHooks(path.join(src, 'notes', 'fresh.md'))
+    await expectBothHooks(path.join(archived, 'notes', 'fresh.md'))
   })
 })

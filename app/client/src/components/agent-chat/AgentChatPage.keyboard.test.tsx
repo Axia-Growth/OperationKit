@@ -99,8 +99,8 @@ function pressEnter(box: HTMLTextAreaElement, shiftKey = false): boolean {
 const hidden = (el: Element | null) => !!el && /(^|\s)hidden(\s|$)/.test(el.getAttribute('class') ?? '')
 const chrome = () => ({
   actions: host.querySelector('[data-testid="bot-header-actions"]'),
-  views: host.querySelector('[data-testid="bot-view-tabs"]'),
-  lanes: host.querySelector('[data-testid="lane-strip"]'),
+  // obj 902441: the view and lane tab rows are gone; the header's chips fold instead.
+  chips: host.querySelector('[data-testid="bot-header-chips"]'),
   header: host.querySelector('section[aria-label="Conversation with Alpha"] > header'),
 })
 
@@ -147,20 +147,18 @@ describe('Enter in the bot chat composer (obj 901376)', () => {
 })
 
 describe('chat chrome folds while the phone keyboard is open (obj 901376)', () => {
-  it('phone: focusing the box hides the header detail, actions, view tabs and lane tabs; blur brings them back', async () => {
+  it('phone: focusing the box hides the header detail, chips and actions; blur brings them back', async () => {
     device({ coarse: true, narrow: true })
     const box = await mount()
     const c = chrome()
     expect(hidden(c.actions)).toBe(false)
-    expect(hidden(c.views)).toBe(false)
-    expect(hidden(c.lanes)).toBe(false)
+    expect(hidden(c.chips)).toBe(false)
     expect(host.textContent).toContain('Answers with')
 
     box.focus()
     await until(() => chrome().header?.getAttribute('data-compact') === 'true')
     expect(hidden(chrome().actions)).toBe(true)
-    expect(hidden(chrome().views)).toBe(true)
-    expect(hidden(chrome().lanes)).toBe(true)
+    expect(hidden(chrome().chips)).toBe(true)
     const detail = Array.from(host.querySelectorAll('header p')).find(p => p.textContent?.includes('Answers with'))!
     expect(hidden(detail)).toBe(true)
     // The bot's name, the back button, the list and the composer all stay.
@@ -171,9 +169,7 @@ describe('chat chrome folds while the phone keyboard is open (obj 901376)', () =
     box.blur()
     await until(() => chrome().header?.getAttribute('data-compact') === null)
     expect(hidden(chrome().actions)).toBe(false)
-    expect(hidden(chrome().views)).toBe(false)
-    expect(hidden(chrome().lanes)).toBe(false)
-    expect(hidden(detail)).toBe(false)
+    expect(hidden(chrome().chips)).toBe(false)
   })
 
   it('desktop, narrow window: focusing the box folds nothing', async () => {
@@ -184,8 +180,7 @@ describe('chat chrome folds while the phone keyboard is open (obj 901376)', () =
     const c = chrome()
     expect(c.header?.getAttribute('data-compact')).toBeNull()
     expect(hidden(c.actions)).toBe(false)
-    expect(hidden(c.views)).toBe(false)
-    expect(hidden(c.lanes)).toBe(false)
+    expect(hidden(c.chips)).toBe(false)
   })
 
   it('touch tablet (wide screen): Return is a new line but the chrome stays', async () => {
@@ -199,5 +194,37 @@ describe('chat chrome folds while the phone keyboard is open (obj 901376)', () =
     expect(pressEnter(box)).toBe(false)
     await wait(20)
     expect(posts).toHaveLength(0)
+  })
+})
+
+/* obj 902317 (Calm 9/9, Figma 38:269): on a phone the header's four actions
+   (Bot messages, read aloud, how to use, clear) fold into one More menu so the
+   thread keeps the screen. obj 902441: every screen does that now, and Setup
+   moved into the same menu. */
+describe('bot chat header on a phone (obj 902317)', () => {
+  const buttonNamed = (label: string) => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === label) ?? null
+
+  it('desktop too: the actions are in the one More menu, not loose buttons (obj 902441)', async () => {
+    device({ coarse: false, narrow: false })
+    await mount()
+    expect(buttonNamed('Agent messages')).toBeNull()
+    expect(buttonNamed('Clear conversation')).toBeNull()
+    expect(host.querySelector('[data-testid="bot-header-more"]')).toBeTruthy()
+  })
+
+  it('phone: one More button; its menu opens How to use and holds Clear conversation', async () => {
+    device({ coarse: true, narrow: true })
+    await mount()
+    expect(buttonNamed('Agent messages')).toBeNull()
+    expect(buttonNamed('Clear conversation')).toBeNull()
+    const more = host.querySelector<HTMLButtonElement>('[data-testid="bot-header-more"]')!
+    expect(more.getAttribute('aria-label')).toBe('More for Alpha')
+    more.click()
+    await until(() => !!document.querySelector('[role="menu"]'))
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map(i => i.textContent?.trim())
+    expect(items).toEqual(expect.arrayContaining(['Agent messages', 'How to use Alpha', 'Clear conversation']))
+    const howTo = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(i => i.textContent?.trim() === 'How to use Alpha')!
+    howTo.click()
+    await until(() => !!host.querySelector('#agent-info-panel'))
   })
 })

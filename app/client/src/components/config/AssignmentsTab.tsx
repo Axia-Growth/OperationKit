@@ -1,5 +1,5 @@
 /**
- * Assignments Settings tab — extracted from ConfigPage.tsx (behavior frozen).
+ * Assignments Settings tab — extracted from the old Config page (behavior frozen).
  *
  * Scope agents/skills to global / workspace / project / user. Mirrors the
  * credential scope-chooser UX from SecretsPage: a scope-type selector that

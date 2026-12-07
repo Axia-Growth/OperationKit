@@ -420,9 +420,28 @@ browser sees the board without live updates. The guard does not change. 3002,
 the internal API, loopback, metadata and private ranges stay blocked, and the
 Access login host stays refused.
 
-**What the operator has to do (one-time, in Cloudflare Zero Trust).** Without
+**What the operator has to do (one-time).** Without
 an Access service token, `sign-in` reports `cf_access: not_configured` and the
-browser still lands on the Access login. To turn it on:
+browser still lands on the Access login. On an install made by `install/`, two
+commands do all of it (obj 902561):
+
+```bash
+sudo bash /opt/operationkit-src/install/cloudflare.sh service-auth --config /opt/operationkit-src/client.conf
+sudo bash /opt/operationkit-src/install/update.sh --config /opt/operationkit-src/client.conf
+```
+
+`service-auth` creates the service token `ok-<CLIENT_SLUG>-phone-app` and the
+policy "Phone app / card browser service auth" (Service Auth, that token only,
+30-minute session, never Bypass) on the site's Access app, and writes
+`CARD_BROWSER_CF_ACCESS_CLIENT_ID` / `CARD_BROWSER_CF_ACCESS_CLIENT_SECRET` into
+`secrets/stack.env` (mode 600, never printed). `install/docker-compose.yml`
+passes them to the app container only (never the card-browser container, a jail
+or the docker-proxy); `update.sh` recreates the container so it picks them up.
+The same token serves the phone app ([Home-Screen-App.md](./Home-Screen-App.md)).
+`service-auth remove` (or `down`) deletes the token and the policy and blanks the
+two values.
+
+By hand, in Cloudflare Zero Trust (other setups):
 
 1. Zero Trust → Access → Service Auth → **Create service token** (e.g.
    `operation-kit-card-browser`, 1 year).

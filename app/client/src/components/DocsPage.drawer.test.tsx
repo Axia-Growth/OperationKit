@@ -53,4 +53,34 @@ describe('DocsPage — mobile page-list drawer', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(document.activeElement).toBe(menu)
   })
+
+  // obj 902414: below 1280px (phone, Duo, tablets) the page list is the drawer,
+  // so the notes and the editor get the whole width; from 1280px it sits beside them.
+  it('keeps the page list in the drawer below 1280px and beside the editor from 1280px', async () => {
+    const view = await render(<DocsPage workspace="all" />)
+    await settle()
+    const menu = view.container.querySelector<HTMLButtonElement>('button[aria-label="Open the page list"]')!
+    expect(menu.className.split(/\s+/)).toContain('xl:hidden')
+    const wide = view.container.querySelector('[aria-label="Pages"]')!.closest('.hidden') as HTMLElement
+    expect(wide.className.split(/\s+/)).toEqual(expect.arrayContaining(['hidden', 'xl:flex']))
+    expect(wide.className).not.toContain('md:flex')
+  })
+
+  it('opens the drawer on a tablet (768-1279px) instead of closing it at once', async () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({
+      matches: q === '(min-width: 768px)',
+      media: q,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    try {
+      const view = await render(<DocsPage workspace="all" />)
+      await settle()
+      await click(view.container.querySelector<HTMLButtonElement>('button[aria-label="Open the page list"]')!)
+      await settle()
+      expect(document.querySelector('[role="dialog"]')).toBeTruthy()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

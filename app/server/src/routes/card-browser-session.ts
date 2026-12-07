@@ -15,6 +15,7 @@ import { Router, type Request, type Response } from 'express'
 import { getDb } from '../db/index.js'
 import { sessionTokenFromHeaders, verifySessionToken } from '../lib/session-trust.js'
 import { resolvePublicBaseUrl } from '../lib/public-url.js'
+import { sessionTokenRequestRefusal } from '../lib/session-token-guard.js'
 import {
   buildCardBrowserCookies,
   cardBotSlug,
@@ -26,6 +27,7 @@ import {
   mintCardBrowserSession,
   type CfAccessExchange,
 } from '../lib/card-browser-session.js'
+import { asyncHandler } from '../lib/async-handler.js'
 
 export interface CardBrowserSessionDeps {
   exchange?: (publicUrl: string) => Promise<CfAccessExchange>
@@ -39,7 +41,7 @@ export function createCardBrowserSessionRouter(deps: CardBrowserSessionDeps = {}
   const publicUrl = deps.publicUrl ?? (() => resolvePublicBaseUrl())
   const now = deps.now ?? (() => Date.now())
 
-  router.post('/session', async (req: Request, res: Response) => {
+  router.post('/session', asyncHandler(async (req: Request, res: Response) => {
     const raw = sessionTokenFromHeaders(req.headers as Record<string, string | string[] | undefined>)
     if (!raw) {
       res.status(401).json({ error: 'A card session token (X-CC-Session-Token) is required', code: 'session_token_required' })
@@ -48,6 +50,14 @@ export function createCardBrowserSessionRouter(deps: CardBrowserSessionDeps = {}
     const claims = verifySessionToken(raw)
     if (!claims) {
       res.status(401).json({ error: 'Invalid or expired session token', code: 'bad_session_token' })
+      return
+    }
+    // Audit F4: a replayed token from off the box must not mint browser
+    // cookies. A reviewer's read-only token may still sign in: the session it
+    // gets is read-only by construction (lib/card-browser-session.ts).
+    const offBox = sessionTokenRequestRefusal(req, claims)
+    if (offBox) {
+      res.status(offBox.status).json({ error: offBox.error, code: offBox.code })
       return
     }
     const db = getDb()
@@ -102,7 +112,7 @@ export function createCardBrowserSessionRouter(deps: CardBrowserSessionDeps = {}
       cf_access: cf.status === 'ok' ? { status: 'ok' } : { status: cf.status, reason: cf.reason },
       cookies,
     })
-  })
+  }))
 
   return router
 }

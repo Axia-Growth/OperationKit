@@ -65,25 +65,18 @@
  *    `spend_guard_degrade_after_minutes` (5), `spend_guard_park_after_minutes` (10).
  */
 import type { Database } from 'better-sqlite3'
-import { execFileSync } from 'child_process'
+import type { Objective } from '@operationkit/shared'
+import { SessionGitRefused, sessionGitRunner } from './session-git.js'
+import { resolveWorkdir } from './prompt-builder-workdir.js'
 import fs from 'fs'
 import path from 'path'
 import type { SpendEffortTier, SpendGuardStage, SpendGuardView } from '@operationkit/shared'
 import { parseFiniteCeiling, resolveConfiguredCeiling } from './job-accounting.js'
 import { budgetCeilingForEffort } from './poller-decisions.js'
+import { readSetting } from '../lib/settings.js'
+import { sqlTime } from '../lib/sqlite-util.js'
 
 // ── Settings ────────────────────────────────────────────────────────────────
-
-function readSetting(db: Database, key: string): string | null {
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
-      | { value: string | null }
-      | undefined
-    return row?.value ?? null
-  } catch {
-    return null
-  }
-}
 
 function readNumber(db: Database, key: string, fallback: number): number {
   const n = parseFiniteCeiling(readSetting(db, key))
@@ -483,8 +476,13 @@ const usd = (n: number) => `$${n.toFixed(2)}`
 
 export type GitRunner = (cwd: string, args: string[]) => string
 
-export const defaultGit: GitRunner = (cwd, args) =>
-  execFileSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] })
+/**
+ * obj 902465: the worktree is the stopped session's, so every git call goes
+ * through session-git (pointer validated against the TRUSTED project
+ * checkout, hooks / fsmonitor off, never as root). No trusted project = the
+ * runner refuses and the checkpoint reports `failed`.
+ */
+export const sessionGitFor = (projectDir: string | null | undefined): GitRunner => sessionGitRunner(projectDir)
 
 export interface CheckpointResult {
   state: 'no-worktree' | 'clean' | 'committed' | 'failed'
@@ -501,7 +499,12 @@ export interface CheckpointResult {
  * Call it only AFTER the session is stopped — before that, the agent could
  * write after the checkpoint. Never throws.
  */
-export function checkpointWorktree(dir: string, label: string, git: GitRunner = defaultGit): CheckpointResult {
+export function checkpointWorktree(
+  dir: string,
+  label: string,
+  projectDir: string | null | undefined,
+  git: GitRunner = sessionGitFor(projectDir),
+): CheckpointResult {
   const aborted: string[] = []
   try {
     if (!dir || !fs.existsSync(dir)) return { state: 'no-worktree', sha: null, aborted, error: null }
@@ -509,7 +512,10 @@ export function checkpointWorktree(dir: string, label: string, git: GitRunner = 
       if (git(dir, ['rev-parse', '--is-inside-work-tree']).trim() !== 'true') {
         return { state: 'no-worktree', sha: null, aborted, error: null }
       }
-    } catch {
+    } catch (err) {
+      // A worktree whose `.git` does not validate is not "no worktree": it is
+      // one we refuse to touch. Say so instead of reporting it clean.
+      if (err instanceof SessionGitRefused) return { state: 'failed', sha: null, aborted, error: err.message.slice(0, 300) }
       return { state: 'no-worktree', sha: null, aborted, error: null }
     }
     const gitPath = (name: string) => {
@@ -565,6 +571,12 @@ export function describeCheckpoint(c: CheckpointResult): string {
 
 // ── Projected-cost guard (live sessions) ─────────────────────────────────────
 
+/** The card's TRUSTED project checkout, or null (no project / unresolvable). */
+function trustedProjectDirFor(o: GuardObjective): string | null {
+  if (!o.project) return null
+  try { return resolveWorkdir(o as unknown as Objective) } catch { return null }
+}
+
 export interface GuardObjective {
   id: number
   status: string
@@ -606,10 +618,6 @@ function parseSqlTime(s: string | null | undefined): number | null {
   const iso = s.includes('T') ? s : s.replace(' ', 'T') + 'Z'
   const t = Date.parse(iso)
   return Number.isFinite(t) ? t : null
-}
-
-function sqlTime(ms: number): string {
-  return new Date(ms).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '')
 }
 
 /**
@@ -732,7 +740,7 @@ export async function runSpendProjectionGuard(
       } catch (err) {
         console.error(`[spend-guard] stopJob failed for obj ${objective.id}:`, err)
       }
-      const cp = (deps.checkpoint ?? ((o: GuardObjective) => checkpointWorktree(`/tmp/cc-worktree-${o.id}`, `obj ${o.id} parked at ${usd(spentUsd)}`)))(objective)
+      const cp = (deps.checkpoint ?? ((o: GuardObjective) => checkpointWorktree(`/tmp/cc-worktree-${o.id}`, `obj ${o.id} parked at ${usd(spentUsd)}`, trustedProjectDirFor(o))))(objective)
       const reason =
         `${head} ${describeCheckpoint(cp)} ` +
         'To continue, raise the ceiling in the card\'s spend panel, then resume.'

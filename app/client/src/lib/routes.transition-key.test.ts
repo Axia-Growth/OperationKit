@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isChatPath, pageTransitionKey } from './routes'
+import { isChatPath, isCurrentHref, pageTransitionKey } from './routes'
 
 /* obj 900865 — PageTransition remounts on a key change, so the key must name a
    page. Switching bots used to change it on every click. */
@@ -24,5 +24,18 @@ describe('pageTransitionKey', () => {
     expect(isChatPath('/chat/x')).toBe(true)
     expect(isChatPath('/chatter')).toBe(false)
     expect(isChatPath('/')).toBe(false)
+  })
+})
+
+/* obj 902470 (audit F6) — tapping the active nav item while a decision or loop
+   is open in the URL must go back to the list, not be ignored. */
+describe('isCurrentHref', () => {
+  const at = (pathname: string, search = '', hash = '') => ({ pathname, search, hash })
+  it('is the same place only when path, query and hash all match', () => {
+    expect(isCurrentHref('/needs-you', at('/needs-you'))).toBe(true)
+    expect(isCurrentHref('/needs-you', at('/needs-you', '?decision=12'))).toBe(false)
+    expect(isCurrentHref('/feed', at('/feed', '?loop=42'))).toBe(false)
+    expect(isCurrentHref('/feed?loop=42', at('/feed', '?loop=42'))).toBe(true)
+    expect(isCurrentHref('/docs', at('/docs', '', '#top'))).toBe(false)
   })
 })

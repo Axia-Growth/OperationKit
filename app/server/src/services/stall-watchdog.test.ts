@@ -29,7 +29,7 @@ const { initDb, getDb } = await import('../db/index.js')
 const decisions = await import('./decisions.js')
 const wd = await import('./stall-watchdog.js')
 const reasons = await import('./session-start-reasons.js')
-const helpers = await import('../routes/objectives-helpers.js')
+const helpers = await import('./objectives-helpers.js')
 const webhooks = await import('./agent-webhooks.js')
 
 const MIN = 60_000

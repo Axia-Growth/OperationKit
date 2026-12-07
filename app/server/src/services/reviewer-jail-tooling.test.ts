@@ -310,3 +310,72 @@ describe('fail-closed behaviour is unchanged (criterion 4)', () => {
     expect(args).not.toContain('--no-sandbox')
   })
 })
+
+// ── obj 902428: the repo's LOCKED test runners before the reviewer grades ──
+describe('obj 902428: reviewer test tooling is in place before the model starts', () => {
+  const PR = { pr_url: 'https://github.com/acme-co/widget-app/pull/1053', pr_number: 1053, branch_name: 'cc/obj-902416-wake-asks' }
+  const sourceScript = () => fs.readFileSync(path.join(__dirname, '..', 'lib', 'reviewer-test-tooling.sh'), 'utf8')
+
+  it('jail mode + PR: the installer sits beside the wrapper, and the wrapper clones the PR branch and installs from its lockfile BEFORE claude runs', async () => {
+    process.env.SESSION_ISOLATION = 'docker'
+    state.files = BACKEND_FILES
+    const { spawnReviewerSession } = await loadSpawn()
+    const sid = await spawnReviewerSession(objective(PR))
+    const home = jailHome(sid)
+    const toolingHost = path.join(home, `${sid}.test-tooling.sh`)
+    expect(fs.readFileSync(toolingHost, 'utf8')).toBe(sourceScript())
+
+    const wrapper = fs.readFileSync(path.join(home, `${sid}.sh`), 'utf8')
+    const guest = `/home/jailuser/.cc/${sid}.test-tooling.sh`
+    const entered = wrapper.indexOf('[wrapper] Entered')
+    const clone = wrapper.indexOf('git clone -q --depth 1 --branch "cc/obj-902416-wake-asks" "https://github.com/acme-co/widget-app.git" "/home/jailuser/review-checkout"')
+    const install = wrapper.indexOf(`bash "${guest}" "/home/jailuser/review-checkout"`)
+    const exported = wrapper.indexOf('export CC_REVIEW_CHECKOUT="/home/jailuser/review-checkout"')
+    const model = wrapper.indexOf('[wrapper] Prompt file size')
+    expect(entered).toBeGreaterThan(-1)
+    expect(clone).toBeGreaterThan(entered)
+    expect(install).toBeGreaterThan(clone)
+    expect(exported).toBeGreaterThan(install)
+    expect(model).toBeGreaterThan(exported)
+    // The session env names the installer; the wrapper removes it on exit.
+    expect(wrapper).toContain(`export CC_REVIEWER_TEST_TOOLING='${guest}'`)
+    expect(wrapper).toMatch(new RegExp(`rm -f [^\\n]*"${guest.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"`))
+  })
+
+  it('jail mode, no PR branch: the installer is there, but nothing is cloned', async () => {
+    process.env.SESSION_ISOLATION = 'docker'
+    state.files = BACKEND_FILES
+    const { spawnReviewerSession } = await loadSpawn()
+    const sid = await spawnReviewerSession(objective())
+    expect(fs.existsSync(path.join(jailHome(sid), `${sid}.test-tooling.sh`))).toBe(true)
+    expect(fs.readFileSync(path.join(jailHome(sid), `${sid}.sh`), 'utf8')).not.toContain('git clone')
+  })
+
+  it('tmux mode: the installer is exported, and the wrapper never clones or installs into the (live) workdir', async () => {
+    state.files = BACKEND_FILES
+    const { spawnReviewerSession } = await loadSpawn()
+    const sid = await spawnReviewerSession(objective(PR))
+    const tooling = path.join(state.tmp, 'cc-scripts', `${sid}.test-tooling.sh`)
+    expect(fs.readFileSync(tooling, 'utf8')).toBe(sourceScript())
+    const wrapper = fs.readFileSync(path.join(state.tmp, 'cc-scripts', `${sid}.sh`), 'utf8')
+    expect(wrapper).toContain(`export CC_REVIEWER_TEST_TOOLING='${tooling}'`)
+    expect(wrapper).not.toContain('git clone')
+    expect(wrapper).not.toMatch(/bash "[^"]*test-tooling\.sh"/)
+  })
+
+  it('switched off (CC_REVIEWER_TEST_TOOLING_ENABLED=0): no installer, no clone — exactly as before', async () => {
+    process.env.SESSION_ISOLATION = 'docker'
+    process.env.CC_REVIEWER_TEST_TOOLING_ENABLED = '0'
+    try {
+      state.files = BACKEND_FILES
+      const { spawnReviewerSession } = await loadSpawn()
+      const sid = await spawnReviewerSession(objective(PR))
+      expect(fs.existsSync(path.join(jailHome(sid), `${sid}.test-tooling.sh`))).toBe(false)
+      const wrapper = fs.readFileSync(path.join(jailHome(sid), `${sid}.sh`), 'utf8')
+      expect(wrapper).not.toContain('git clone')
+      expect(wrapper).not.toContain('CC_REVIEWER_TEST_TOOLING')
+    } finally {
+      delete process.env.CC_REVIEWER_TEST_TOOLING_ENABLED
+    }
+  })
+})

@@ -33,7 +33,7 @@
  *    run-cancelled would alternate reset/+1 forever and never pause.
  */
 import { getDb } from '../db/index.js'
-import { logActivity } from '../routes/feed.js'
+import { logActivity } from './activity-log.js'
 import { notify } from './notifier.js'
 import { classifyFlowRun } from './flow-routines.js'
 import { defaultWorkspaceSlug, resolveWriteWorkspace } from './workspaces.js'

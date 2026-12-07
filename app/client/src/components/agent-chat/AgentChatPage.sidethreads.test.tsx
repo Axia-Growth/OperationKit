@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter, Routes, Route } from 'react-router-dom'
+import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
+import { openHeaderMenu, pickHeaderMenuItem } from './botHeaderTestUtils'
 
 /* obj 900370 — side threads / concurrent task lanes, on the screen.
 
@@ -9,7 +10,11 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom'
    HERE is the thing only the page can get wrong: that every request it makes
    carries the lane it is looking at. A Clear in a side thread that posted to the
    bare /messages URL would wipe the MAIN conversation — the page, not the
-   server, is the only place that bug can live, so it is asserted directly. */
+   server, is the only place that bug can live, so it is asserted directly.
+
+   obj 902441: side threads are no longer a tab row. The main conversation is
+   the page; each side thread shows inline as "N replies" and opens in the
+   thread pane (?thread=<id>), where its own Rename / Clear / Close live. */
 
 vi.mock('../../context/AuthContext', () => ({
   useAuth: () => ({ user: { id: 2, username: 'jordan', role: 'member' }, loading: false }),
@@ -20,6 +25,13 @@ Element.prototype.scrollTo = function scrollTo() {}
 
 async function settle(n = 12) {
   for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 0))
+}
+
+/** Wait for a rendered outcome instead of a fixed tick count: under CI load a
+   navigation (setParams) can commit after a fixed settle() has run out. */
+async function until(ok: () => boolean, max = 400) {
+  for (let i = 0; i < max && !ok(); i++) await new Promise(r => setTimeout(r, 0))
+  expect(ok(), 'rendered').toBe(true)
 }
 
 const BOT = {
@@ -49,6 +61,13 @@ let threads: ReturnType<typeof thread>[] = []
 let nextThreadId = 9
 let root: Root
 let host: HTMLDivElement
+let where = ''
+
+function Where() {
+  const l = useLocation()
+  where = `${l.pathname}${l.search}`
+  return null
+}
 
 function mount(path = '/chat/librarian') {
   host = document.createElement('div')
@@ -57,6 +76,7 @@ function mount(path = '/chat/librarian') {
   return import('./AgentChatPage').then(({ AgentChatPage }) => {
     root.render(
       <MemoryRouter initialEntries={[path]}>
+        <Where />
         <Routes>
           <Route path="/chat" element={<AgentChatPage />} />
           <Route path="/chat/:slug" element={<AgentChatPage />} />
@@ -117,58 +137,91 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('the lane strip', () => {
-  it('opens on the main conversation and lists every open side thread beside it', async () => {
+const list = () => host.querySelector('[data-testid="chat-message-list"]') as HTMLElement
+const pane = () => host.querySelector<HTMLElement>('[data-testid="reply-thread-panel"][data-kind="side"]')
+const link = (id: number) => host.querySelector<HTMLButtonElement>(`[data-testid="side-thread-link"][data-thread="${id}"]`)
+
+/** Pick an item of the side-thread pane's own ⋯ menu. */
+async function paneMenu(text: string) {
+  pane()!.querySelector<HTMLButtonElement>('[data-testid="side-thread-more"]')!.click()
+  const find = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(i => (i.textContent ?? '').trim() === text)
+  await until(() => !!find())
+  const item = find()
+  expect(item, `menu item ${text}`).toBeTruthy()
+  item!.click()
+  await settle()
+}
+
+async function openSeven() {
+  await mount()
+  await until(() => !!link(7))
+  link(7)!.click()
+  await until(() => !!pane() && (pane()!.textContent ?? '').includes('lane-seven-text'))
+  expect(pane()).not.toBeNull()
+}
+
+describe('side threads inline (obj 902441)', () => {
+  it('opens on the main conversation with no tab rows; each side thread is an inline "N replies" link', async () => {
     await mount()
-    await settle()
-    const tabs = [...host.querySelectorAll('[role="tablist"][aria-label="Conversations with this bot"] [role="tab"]')].map(t => (t.textContent ?? '').trim())
-    expect(tabs[0]).toBe('Main')
-    expect(tabs.join(' | ')).toContain('Quarterly numbers')
-    expect(tabs.join(' | ')).toContain('Supplier audit')
-    // Main is the lane in view, and its history — only its history — is on screen.
-    expect(host.querySelector('[role="tablist"][aria-label="Conversations with this bot"] [role="tab"][aria-selected="true"]')?.textContent).toContain('Main')
-    expect(host.textContent).toContain('main-only-text')
-    expect(host.textContent).not.toContain('lane-seven-text')
-    // And the main conversation is read with NO thread_id, exactly as before.
-    expect(urls()).toContain('/api/agent-chat/agents/librarian/messages')
+    await until(() => !!link(7) && !!link(8))
+    expect(host.querySelector('[role="tablist"]')).toBeNull()
+    expect(host.querySelector('[data-testid="lane-strip"]')).toBeNull()
+    expect(list().textContent).toContain('main-only-text')
+    expect(link(7)!.textContent).toContain('Quarterly numbers')
+    expect(link(7)!.textContent).toContain('1 reply')
+    expect(link(8)!.textContent).toContain('Supplier audit')
+    // Only the main conversation was read for the page itself.
+    expect(urls().filter(u => u.includes('/messages'))).toEqual(['/api/agent-chat/agents/librarian/messages'])
   })
 
-  it('switching to a side thread reads THAT lane and shows only its messages', async () => {
-    await mount()
-    await settle()
-    byText('Quarterly numbers1')!.click()
-    await settle()
+  it('a link opens THAT lane in the thread pane (?thread=7); the main conversation stays as it is', async () => {
+    await openSeven()
+    expect(where).toBe('/chat/librarian?thread=7')
     expect(urls()).toContain('/api/agent-chat/agents/librarian/messages?thread_id=7')
-    expect(host.textContent).toContain('lane-seven-text')
-    expect(host.textContent).not.toContain('main-only-text')
-    expect(host.textContent).not.toContain('lane-eight-text')
+    expect(pane()!.textContent).toContain('lane-seven-text')
+    expect(pane()!.textContent).toContain('Quarterly numbers')
+    expect(pane()!.textContent).not.toContain('main-only-text')
+    expect(list().textContent).toContain('main-only-text')
+    expect(list().textContent).not.toContain('lane-seven-text')
+    expect(link(7)!.getAttribute('aria-current')).toBe('true')
   })
 
-  it('sends into the lane in view, by thread_id in the body', async () => {
-    await mount()
-    await settle()
-    byText('Supplier audit1')!.click()
-    await settle()
-    const box = host.querySelector('textarea')!
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!
-    setter.call(box, 'check the invoices')
+  it('sends from the pane into its lane, by thread_id in the body', async () => {
+    await openSeven()
+    const box = host.querySelector('#reply-thread-input') as HTMLTextAreaElement
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    setter.call(box, 'into lane seven')
     box.dispatchEvent(new Event('input', { bubbles: true }))
     await settle()
-    byText('Send')!.click()
-    await settle()
-    const post = calls.find(c => c.method === 'POST' && c.url.includes('/messages'))!
-    expect(JSON.parse(post.body!)).toMatchObject({ text: 'check the invoices', thread_id: 8 })
+    ;(pane()!.querySelector('form') as HTMLFormElement).requestSubmit()
+    await until(() => calls.some(c => c.method === 'POST' && c.url.endsWith('/messages')))
+    const post = calls.find(c => c.method === 'POST' && c.url.endsWith('/messages'))!
+    expect(JSON.parse(post.body!)).toMatchObject({ text: 'into lane seven', thread_id: 7 })
   })
 
-  it('"+ Side thread" opens a new lane and switches to it', async () => {
+  it('there is no "+ Side thread" button: Reply in thread starts a thread', async () => {
     await mount()
     await settle()
-    byText('+ Side thread')!.click()
-    await settle()
-    const post = calls.find(c => c.method === 'POST' && c.url.endsWith('/threads'))
-    expect(post).toBeDefined()
-    expect(urls()).toContain('/api/agent-chat/agents/librarian/messages?thread_id=9')
-    expect(host.querySelector('[role="tablist"][aria-label="Conversations with this bot"] [role="tab"][aria-selected="true"]')?.textContent).toContain('Side thread 3')
+    expect(byText('+ Side thread')).toBeUndefined()
+    expect(urls('POST').some(u => u.endsWith('/threads'))).toBe(false)
+  })
+
+  it('the ⋯ menu lists the side threads too, and picking one opens it', async () => {
+    await mount()
+    await until(() => !!link(7) && !!link(8))
+    expect(await openHeaderMenu(host)).toEqual(expect.arrayContaining(['Quarterly numbers1', 'Supplier audit1']))
+    await pickHeaderMenuItem(host, /^Supplier audit/)
+    await until(() => where === '/chat/librarian?thread=8' && (pane()?.textContent ?? '').includes('lane-eight-text'))
+    expect(where).toBe('/chat/librarian?thread=8')
+    expect(pane()!.textContent).toContain('lane-eight-text')
+  })
+
+  it('Back / close returns to the conversation', async () => {
+    await openSeven()
+    ;(pane()!.querySelector('[data-testid="thread-pane-back"]') as HTMLButtonElement).click()
+    await until(() => !pane() && where === '/chat/librarian')
+    expect(pane()).toBeNull()
+    expect(where).toBe('/chat/librarian')
   })
 
   it('never offers a control that claims to create a bot', async () => {
@@ -183,81 +236,58 @@ describe('the lane strip', () => {
 
 describe('clearing and closing never reach across to the main conversation', () => {
   it('Clear inside a side thread DELETEs that lane, never the bare messages URL', async () => {
-    await mount()
-    await settle()
-    byText('Quarterly numbers1')!.click()
-    await settle()
-
-    byText('Clear side thread')!.click()
-    await settle()
+    await openSeven()
+    await paneMenu('Clear side thread')
+    await until(() => !!confirmButton('Clear side thread'))
     confirmButton('Clear side thread')!.click()
-    await settle()
-
-    const dels = calls.filter(c => c.method === 'DELETE')
-    expect(dels).toHaveLength(1)
-    expect(dels[0].url).toBe('/api/agent-chat/agents/librarian/messages?thread_id=7')
-    // The URL that would have emptied the main conversation was never called.
-    expect(dels.some(d => d.url === '/api/agent-chat/agents/librarian/messages')).toBe(false)
+    await until(() => urls('DELETE').length > 0)
+    const dels = urls('DELETE')
+    expect(dels).toEqual(['/api/agent-chat/agents/librarian/messages?thread_id=7'])
+    expect(dels).not.toContain('/api/agent-chat/agents/librarian/messages')
   })
 
   it('the dialog promises the main conversation is kept', async () => {
-    await mount()
-    await settle()
-    byText('Quarterly numbers1')!.click()
-    await settle()
-    byText('Clear side thread')!.click()
-    await settle()
-    const dialog = document.body.textContent ?? ''
-    expect(dialog).toContain('Clear the side thread "Quarterly numbers"?')
-    expect(dialog).toContain('Your main conversation with Librarian is not changed.')
+    await openSeven()
+    await paneMenu('Clear side thread')
+    await until(() => !!confirmButton('Cancel'))
+    expect(document.body.textContent).toContain('Your main conversation with Librarian is not changed.')
+    confirmButton('Cancel')?.click()
   })
 
-  it('Close archives the lane and drops back to the main conversation', async () => {
-    await mount()
-    await settle()
-    byText('Supplier audit1')!.click()
-    await settle()
-
-    byText('Close')!.click()
-    await settle()
-    expect(document.body.textContent).toContain('Close the side thread "Supplier audit"?')
+  it('Close archives the lane, closes the pane and drops its link', async () => {
+    await openSeven()
+    await paneMenu('Close side thread (messages are kept)')
+    await until(() => !!confirmButton('Close side thread'))
     confirmButton('Close side thread')!.click()
-    await settle()
-
+    await until(() => calls.some(c => c.method === 'PATCH') && !pane() && !link(7))
     const patch = calls.find(c => c.method === 'PATCH')!
-    expect(patch.url).toBe('/api/agent-chat/agents/librarian/threads/8')
+    expect(patch.url).toBe('/api/agent-chat/agents/librarian/threads/7')
     expect(JSON.parse(patch.body!)).toEqual({ archived: true })
-    // Closing DELETEs nothing at all, and the main conversation is what we land on.
-    expect(calls.filter(c => c.method === 'DELETE')).toHaveLength(0)
-    expect(host.querySelector('[role="tablist"][aria-label="Conversations with this bot"] [role="tab"][aria-selected="true"]')?.textContent).toContain('Main')
-    expect(host.textContent).toContain('main-only-text')
-    expect([...host.querySelectorAll('[role="tablist"][aria-label="Conversations with this bot"] [role="tab"]')].map(t => t.textContent).join(' ')).not.toContain('Supplier audit')
+    expect(urls('DELETE')).toEqual([])
+    expect(pane()).toBeNull()
+    expect(link(7)).toBeNull()
+    expect(link(8)).not.toBeNull()
   })
 
   it('renames a lane in place, without touching any message', async () => {
-    await mount()
+    await openSeven()
+    await paneMenu('Rename')
+    await until(() => !!host.querySelector('#side-thread-name'))
+    const input = host.querySelector('#side-thread-name') as HTMLInputElement
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    setter.call(input, 'Q3 numbers')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
     await settle()
-    byText('Quarterly numbers1')!.click()
-    await settle()
-
-    byText('Rename')!.click()
-    await settle()
-    const box = host.querySelector('#side-thread-name') as HTMLInputElement
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!
-    setter.call(box, 'Q4 numbers')
-    box.dispatchEvent(new Event('input', { bubbles: true }))
-    await settle()
-    byText('Save')!.click()
-    await settle()
-
+    ;(input.closest('form') as HTMLFormElement).requestSubmit()
+    await until(() => calls.some(c => c.method === 'PATCH') && (link(7)?.textContent ?? '').includes('Q3 numbers'))
     const patch = calls.find(c => c.method === 'PATCH')!
-    expect(JSON.parse(patch.body!)).toEqual({ title: 'Q4 numbers' })
-    expect(calls.filter(c => c.method === 'DELETE')).toHaveLength(0)
-    expect([...host.querySelectorAll('[role="tablist"][aria-label="Conversations with this bot"] [role="tab"]')].map(t => t.textContent).join(' ')).toContain('Q4 numbers')
+    expect(JSON.parse(patch.body!)).toEqual({ title: 'Q3 numbers' })
+    expect(urls('DELETE')).toEqual([])
+    expect(link(7)!.textContent).toContain('Q3 numbers')
   })
 })
 
-describe('the strip is additive', () => {
+describe('side threads are additive', () => {
   it('a server that cannot list threads still shows the conversation', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
@@ -271,28 +301,6 @@ describe('the strip is additive', () => {
     await mount()
     await settle()
     expect(host.textContent).toContain('main-only-text')
-    expect(host.querySelector('[role="tablist"][aria-label="Conversations with this bot"] [role="tab"][aria-selected="true"]')?.textContent).toContain('Main')
-  })
-})
-
-/* obj 900819 — the lane strip is a ui/Tabs tablist on the UI SDK tabs. */
-describe('the lane strip keyboard (UI SDK tabs)', () => {
-  it('is a named tablist with one tab stop; ArrowRight moves to and opens the next lane; + Side thread sits outside it', async () => {
-    await mount()
-    await settle()
-    const list = host.querySelector('[role="tablist"][aria-label="Conversations with this bot"]') as HTMLElement
-    expect(list.getAttribute('aria-label')).toBe('Conversations with this bot')
-    const tabs = [...list.querySelectorAll<HTMLElement>('[role="tab"]')]
-    expect(tabs.filter(t => t.tabIndex === 0)).toHaveLength(1)
-    expect(list.textContent).not.toContain('+ Side thread')
-    tabs[0].focus()
-    tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
-    await settle()
-    expect(document.activeElement).toBe(tabs[1])
-    expect(tabs[1].getAttribute('aria-selected')).toBe('true')
-    expect(urls()).toContain('/api/agent-chat/agents/librarian/messages?thread_id=7')
-    tabs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }))
-    await settle()
-    expect(host.querySelector('[role="tablist"][aria-label="Conversations with this bot"] [role="tab"][aria-selected="true"]')?.textContent).toBe('Main')
+    expect(host.querySelector('[data-testid="side-thread-link"]')).toBeNull()
   })
 })

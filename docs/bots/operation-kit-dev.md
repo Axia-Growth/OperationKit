@@ -109,7 +109,7 @@ and update a branch so its checks really run. See
 
 ## Creating a bot or agent
 
-The **Bot setup** page (avatar menu) opens with **Make a new bot**:
+The **Bot setup** page (sidebar, under Admin) opens with **Make a new bot**:
 
 - **Bot** — someone you chat with on the Bots page. One file: `agents/<slug>/agent.md`.
 - **Agent** — a worker that picks up board cards. One file: `agents/<slug>.md`.

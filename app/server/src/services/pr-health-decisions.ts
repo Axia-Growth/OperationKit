@@ -6,6 +6,7 @@
  * the watchdog facade.
  */
 import type { Database } from 'better-sqlite3'
+import { readSetting } from '../lib/settings.js'
 
 // ── Types ───────────────────────────────────────────────────────────────────────
 
@@ -233,18 +234,6 @@ export function isHarnessCheck(name: string): boolean {
 
 export function isEnvironmentalCheck(name: string): boolean {
   return ENVIRONMENTAL_PATTERNS.some(re => re.test(name))
-}
-
-function readSetting(db: Database | null, key: string): string | null {
-  if (!db) return null
-  try {
-    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as
-      | { value: string }
-      | undefined
-    return row?.value ?? null
-  } catch {
-    return null
-  }
 }
 
 function envTruthy(v: string | undefined): boolean {

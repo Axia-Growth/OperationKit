@@ -8,6 +8,7 @@ import path from 'path'
 import type { Objective, ObjectiveStatus } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
 import { captureLayout, isCapturePath, knowledgePathMarkers } from '../lib/vault-layout.js'
+import { knowledgeBaseRoot } from '../lib/knowledge-base-root.js'
 import {
   getSessionState,
   autoResumeOnLimit,
@@ -25,11 +26,12 @@ import {
   type FloorRunResult,
 } from './deterministic-floor.js'
 import { deriveBranchName, detectBranchBleed, detectProjectBleed } from './branch-scope.js'
+import { appendTranscriptSync, readTranscriptFromSync } from './jail-path-guard.js'
 import { getRouterStatus } from './account-router.js'
 import { decideAuthDeath, blockObjectiveForAccountAuth } from './account-auth-park.js'
 import type { SessionDeathResult } from './session-death.js'
 import { sendTelegram } from './notifier.js'
-import { hasArenaCohort, getArenaCohort, evaluateAndPromoteArena } from './arena-lifecycle.js'
+import { getArenaCohort, evaluateAndPromoteArena } from './arena-lifecycle.js'
 import { broadcast } from '../ws/index.js'
 import { runMachineStatusUpdate } from '../lib/status-lock.js'
 import { TRANSCRIPT_DIR, PROJECTS_DIR } from '../config.js'
@@ -61,17 +63,17 @@ export function scanForKnowledgeWrites(sessionId: string, objectiveId: number): 
 
   if (stat.size <= lastOffset) return
 
-  // Read only new bytes since last scan
-  const fd = fs.openSync(jsonlPath, 'r')
-  const buf = Buffer.alloc(stat.size - lastOffset)
-  fs.readSync(fd, buf, 0, buf.length, lastOffset)
-  fs.closeSync(fd)
-  knowledgeScanOffsets.set(sessionId, stat.size)
+  // Read only new bytes since last scan — through the jail-path guard
+  // (obj 902465): a jailed session's transcript is a link it could re-point.
+  let read: { buf: Buffer; size: number }
+  try { read = readTranscriptFromSync(jsonlPath, lastOffset) } catch { return }
+  const buf = read.buf
+  knowledgeScanOffsets.set(sessionId, read.size)
 
   const db = getDb()
   // Folder names come from the vault layout registry (obj 900967).
   const layout = captureLayout(db)
-  const knowledgePaths = knowledgePathMarkers(layout)
+  const knowledgePaths = knowledgePathMarkers(layout, knowledgeBaseRoot())
   const newLines = buf.toString('utf-8').split('\n')
 
   for (const line of newLines) {
@@ -142,11 +144,10 @@ export function scanForScopeBleed(objective: Objective): void {
   try { stat = fs.statSync(jsonlPath) } catch { return }
   if (stat.size <= lastOffset) return
 
-  const fd = fs.openSync(jsonlPath, 'r')
-  const buf = Buffer.alloc(stat.size - lastOffset)
-  fs.readSync(fd, buf, 0, buf.length, lastOffset)
-  fs.closeSync(fd)
-  scopeScanOffsets.set(sessionId, stat.size)
+  let read: { buf: Buffer; size: number }
+  try { read = readTranscriptFromSync(jsonlPath, lastOffset) } catch { return }
+  const buf = read.buf
+  scopeScanOffsets.set(sessionId, read.size)
 
   // resolveWorkdir now fails closed (throws) for a project-linked objective that
   // resolves to nothing (obj 1451). This scan is read-only telemetry on an already
@@ -194,7 +195,7 @@ export function scanForScopeBleed(objective: Objective): void {
     const summary = `[scope-bleed] objective=${objective.id} session=${sessionId} ${hit}`
     console.warn(summary)
     try {
-      fs.appendFileSync(jsonlPath, JSON.stringify({
+      appendTranscriptSync(jsonlPath, JSON.stringify({
         type: 'warning',
         text: `⚠️ Scope-bleed: ${hit}. This objective is bound to branch '${ownedBranch}'. If this work belongs to a different objective, STOP and report it as a scope-split instead of building it here.`,
         timestamp: ts,
