@@ -42,6 +42,7 @@ import briefingRouter from './routes/briefing.js'
 import systemRouter from './routes/system.js'
 import webhooksRouter from './routes/webhooks.js'
 import productionIntakeRouter from './routes/production-intake.js'
+import { linearWebhookRouter, linearIntakeRouter } from './routes/linear-intake.js'
 import costsRouter from './routes/costs.js'
 import adminRouter from './routes/admin.js'
 import n8nRouter from './routes/n8n.js'
@@ -269,6 +270,8 @@ app.use(cors({
 // It sits ahead of the global /api budget below, so it gets its own limiter
 // (same rule: per source IP here, since GitHub sends no credential; obj 900855).
 app.use('/api/webhooks/github', createApiRateLimiter(), express.raw({ type: '*/*', limit: '5mb' }), githubWebhookRouter)
+// Linear intake (issue 21): same reason as GitHub, the signature covers the raw body.
+app.use('/api/webhooks/linear', createApiRateLimiter(), express.raw({ type: '*/*', limit: '1mb' }), linearWebhookRouter)
 // Agent-chat messages carry pasted screenshots as base64 (obj 900157), which a
 // 2mb body cap rejects before the route ever sees it. Mounted BEFORE the global
 // parser; express.json then no-ops for this path (req._body already set). The
@@ -317,6 +320,7 @@ app.use('/api/briefing', briefingRouter)  // /api/briefing/briefing — board br
 app.use('/api/system', systemRouter)  // /api/system/disk — host-disk state for the dashboard low-disk banner (auth)
 app.use('/api/webhooks', webhooksRouter)  // /api/webhooks/uptimerobot
 app.use('/api/production-intake', productionIntakeRouter)  // obj 901771: production signal → bug card (intake token / pasted report); never merges or deploys
+app.use('/api/linear-intake', linearIntakeRouter)  // issue 21: Linear team → workspace routes (admin); the webhook itself is mounted raw above
 app.use('/api/admin', adminRouter)  // /api/admin/accounts, /system, /agents, /dream-cycle, etc.
 app.use('/api/n8n', n8nRouter)      // n8n watchdog: /health, /refresh, /restart
 app.use('/api/projects', projectsRouter)  // /api/projects — board project CRUD (obj 708808)
