@@ -213,3 +213,12 @@ describe('secrets', () => {
     expect(isServerOnlySecretKey(li.API_KEY_KEY)).toBe(true)
   })
 })
+
+describe('settings', () => {
+  it('switches intake on and off and sets the hourly cap', () => {
+    expect(li.setLinearIntakeSettings(getDb(), { enabled: false })).toEqual({ enabled: false, max_cards_per_hour: 30 })
+    expect(handle(issue()).outcome).toBe('disabled')
+    expect(li.setLinearIntakeSettings(getDb(), { enabled: true, maxCardsPerHour: 5 })).toEqual({ enabled: true, max_cards_per_hour: 5 })
+    expect(handle(issue()).outcome).toBe('filed')
+  })
+})

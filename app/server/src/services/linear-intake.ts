@@ -48,6 +48,17 @@ export function maxCardsPerHour(db: Database.Database): number {
   return n > 0 ? n : DEFAULT_MAX_CARDS_PER_HOUR
 }
 
+/** Write the switch and the hourly cap (PUT /api/linear-intake/settings). Returns the values now in force. */
+export function setLinearIntakeSettings(
+  db: Database.Database,
+  patch: { enabled?: boolean; maxCardsPerHour?: number },
+): { enabled: boolean; max_cards_per_hour: number } {
+  const put = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+  if (patch.enabled !== undefined) put.run('linear_intake_enabled', patch.enabled ? '1' : '0')
+  if (patch.maxCardsPerHour !== undefined) put.run('linear_intake_max_cards_per_hour', String(Math.trunc(patch.maxCardsPerHour)))
+  return { enabled: linearIntakeEnabled(db), max_cards_per_hour: maxCardsPerHour(db) }
+}
+
 // ── webhook checks ──────────────────────────────────────────────────────────
 
 /** Linear signs the raw body with HMAC-SHA256 and sends it hex-encoded in `Linear-Signature`. */
