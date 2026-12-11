@@ -5,6 +5,7 @@
  */
 import type { Objective, ObjectiveStatus } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
+import { isQueuedForSeat } from './account-router.js'
 import { getSessionState } from './session-manager.js'
 import { wakeDelegator, nudgeDelegator, recentlyNudged, reconcileDecision, appendChildResult } from './delegation.js'
 import { isStrategyTierEnabled } from './strategy-governance.js'
@@ -234,6 +235,8 @@ export async function sweepOrphanedWorkingSessions(
 
   const onRunnerFailure = opts.handleRunnerFailure ?? handleRunnerFailureInProduction
   for (const obj of orphans) {
+    // obj 902850 — waiting for a free seat, not orphaned: the queue drain starts it.
+    if (isQueuedForSeat(obj.id)) continue
     // obj 900652 — a card that NEVER ran (0 sessions, 0 tokens, no summary) is a
     // runner failure, not work awaiting review: retry it once, or flag it visibly.
     // Anything that did run keeps the plain park-in-review below.

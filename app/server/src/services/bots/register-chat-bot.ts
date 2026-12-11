@@ -27,7 +27,7 @@ import {
   BOT_REGISTRY_ADDITIONS_SETTING,
   botForAgentSlug,
   findBotIndex,
-  listBots,
+  listConfiguredBots,
   readRegistryAdditions,
   registryKey,
   resolveBot,
@@ -84,7 +84,7 @@ export function suggestedLink(slug: string, bots: BotDefinition[]): string | nul
 }
 
 export function registrationOptions(a: ChatBotRef, db: Database): RegistrationOptions {
-  const bots = listBots(db)
+  const bots = listConfiguredBots(db)
   const name = a.name?.trim() ?? ''
   const shape = validateOwnerBot(name)
   const newOk = !!name && shape.ok && findBotIndex(bots, name) < 0
@@ -109,7 +109,7 @@ export function registerChatBot(db: Database, a: ChatBotRef, target?: unknown): 
   if (current) {
     return { ok: false, status: 409, code: 'already_registered', error: `${a.name} is already registered as "${current.id}".` }
   }
-  const bots = listBots(db)
+  const bots = listConfiguredBots(db)
   const slugHeld = slugOwnerIndex(bots, a.slug)
   if (slugHeld >= 0) {
     return { ok: false, status: 409, code: 'slug_taken', error: `"${a.slug}" already belongs to ${bots[slugHeld].id}.` }
@@ -192,7 +192,7 @@ function derivedBot(a: ChatBotRef, bots: BotDefinition[]): { bot: BotDefinition;
 export function chatBotIdentity(a: ChatBotRef, db: Database): ChatBotIdentity | null {
   const registered = registryBotForChat(a, db)
   if (registered) return { bot: registered, auto: false, linked: false }
-  const d = derivedBot(a, listBots(db))
+  const d = derivedBot(a, listConfiguredBots(db))
   return d ? { bot: d.bot, auto: true, linked: d.linked } : null
 }
 

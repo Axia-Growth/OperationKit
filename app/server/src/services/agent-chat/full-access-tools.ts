@@ -53,6 +53,8 @@ import { broadcast } from '../../ws/index.js'
 import { workspaceKbRoot } from '../doc-ingest/kb-paths.js'
 import { userHasWorkspace } from '../../middleware/workspace.js'
 import type { ChatAgent } from './agent-defs.js'
+import { withdrawSecretRequests } from '../secret-request-withdraw.js'
+import { SECRET_NAME_RE } from '../secret-requests.js'
 import { fullAccessActive, getFullAccess, listFullAccess, protectedCardRefusal, protectedPrTextRefusal, writeFullAccessAudit } from './bot-full-access.js'
 import { botGrantedWorkspace, botMayUseWorkspace, highAgencyRoutineSlug, personaOwnershipBlocked } from './bot-workspaces.js'
 import { chatCardModel, chatOwnerBotName } from './board-read-tools.js'
@@ -66,10 +68,11 @@ import { isDuplicateGuardEnabled, recordDedupe } from '../../lib/objective-dedup
 import { explicitKey, filingFingerprint, findFiledByKey, findPossibleDuplicate, NEAR_DUPLICATE_THRESHOLD, parseFilingKey, possibleDuplicateResult, recordFiledKeys, titleSimilarity } from './card-filing-guard.js'
 import { composeCardBrief, normalizeDoneWhen } from '../../../../shared/card-brief.js'
 import { CARD_BRIEF_TOOL_HINT, DONE_WHEN_ARG, STOP_CONDITIONS_ARG } from './card-brief-args.js'
+import { TIME_LIMIT_MINUTES_ARG, cardHasOwnTimeLimit, checkBotTimeLimit, limitNotAppliedLine, pinBotTimeLimit } from '../bot-time-limit.js'
 import { collectDeployStatus, type DeployStatus } from '../deploy-waiting.js'
 import { cardDecisionsForBot, cardOwnerAndGrants, cardThreadForBot, holdView } from './card-context.js'
 import { cardOwnerBot, ownerHasSlug } from '../bots/card-owner.js'
-import { requestAiReview, type RequestReviewResult } from '../ai-review-backfill.js'
+import { requestAiReview, recheckKindFor, RECHECK_REQUEST_CAP, type RequestReviewResult } from '../ai-review-backfill.js'
 import { AI_REVIEW_ITERATION_CAP } from '../poller-decisions.js'
 
 /** Starts and messages a card. The host uses the same loopback routes the scheduler does; tests pass a stub. */
@@ -217,9 +220,9 @@ export function fullAccessPromptLine(ctx: FaCtx): string {
   if (on.length === 0) return ''
   return (
     `- You have FULL ACCESS in ${on.join(', ')} (an admin switched it on for you). There you may read and act on every card whatever its owner ` +
-    '(card_read, card_take_over, card_reown, card_comment, card_restart), read and write the whole workspace knowledge base, read and edit workflows ' +
+    '(card_read, card_take_over, card_reown, card_comment, card_restart), withdraw a stale "Needs secret" request by name (card_withdraw_secret_request), read and write the whole workspace knowledge base, read and edit workflows ' +
     '(drafts only) and scheduled tasks, read bot settings and run history, start a repo session (repo_session_start), and file and own cards. ' +
-    'It NEVER includes using secrets, minting or revoking keys, or DNS and Cloudflare Access: there is no switch for those. Billing is refused unless full_access_status shows that switch on. ' +
+    'It NEVER includes Shared secrets, secret stores, minting or revoking keys, or DNS and Cloudflare Access: there is no switch for those. Workspace secrets are a separate Secrets switch an admin sets for this agent; Full access neither grants nor removes it. Billing is refused unless full_access_status shows that switch on. ' +
     'A card that carries a protected pull request is out of reach. Every refused call is logged. ' +
     'It never approves a merge, a prod migration or a deploy: those need the owner or an "approve on my behalf" grant.'
   )
@@ -245,6 +248,8 @@ const FULL_ACCESS_SPECS: ToolSpec[] = [
     obj({ id: { type: 'integer' }, agent: { type: 'string', description: 'Agent or bot slug to work the card.' }, assign_to: { type: 'string', description: 'Username of the person the card is assigned to.' }, note: { type: 'string' } }, ['id'])),
   fn('card_comment', 'Full access: post a message on any card in the workspace. The card\'s worker reads it as a message from you (a bot, not the owner) and is woken to act on it. It can never count as the owner\'s approval of a merge or deploy.',
     obj({ id: { type: 'integer' }, message: { type: 'string', description: 'What the worker should know or do next.' } }, ['id', 'message'])),
+  fn('card_withdraw_secret_request', 'Full access: withdraw a pending "Needs secret" request on a card in the workspace when it is no longer needed (the work finished without it, or the value is saved under another name). Names only: it removes the request from the card and from Needs you. It never reads, saves or changes a secret, or who may use one, and it does not restart the card. Only an exact pending name is removed: read the card first.',
+    obj({ id: { type: 'integer' }, names: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 10, description: 'The exact requested NAMEs to withdraw, as shown after "Needs secret:".' }, note: { type: 'string', description: 'Why they are not needed (kept in the log).' } }, ['id', 'names'])),
   fn('card_restart', 'Full access: restart any card in the workspace (move it back to working, which starts its worker). The board\'s own rules still apply: a locked or human-closed card is not reopened.',
     obj({ id: { type: 'integer' }, message: { type: 'string', description: 'Optional instruction to restart it with.' } }, ['id'])),
   fn('card_request_review', 'Full access: ask for an AI review of YOUR OWN card (one you own) when it sits in review with a pull request and either no review verdict or a verdict for an older commit (the pull request moved since that review). It does not re-run the work. Refused for another bot\'s card, a protected card, a card whose verdict is already for the pull request\'s current commit, and once the card has used its review rounds.',
@@ -264,20 +269,21 @@ const FULL_ACCESS_SPECS: ToolSpec[] = [
       description: { type: 'string', description: 'The brief each run is given (AI tasks only).' },
     }, ['id'])),
   fn('bot_list', 'Full access: the bots that may work in this workspace, with their model, tools and whether High Agency is on.', obj({ workspace: WS_ARG })),
-  fn('bot_read', 'Full access: one bot\'s settings in full: instructions, model, tools, knowledge folders, High Agency.', obj({ slug: { type: 'string' }, workspace: WS_ARG }, ['slug'])),
+  fn('bot_read', 'Full access: one bot\'s settings in full: instructions, model, tools, knowledge folders, High Agency, and Secret access in this workspace (names only).', obj({ slug: { type: 'string' }, workspace: WS_ARG }, ['slug'])),
   fn('bot_run_history', 'Full access: a bot\'s recent runs in this workspace: its High Agency wakes and the cards it worked.',
     obj({ slug: { type: 'string' }, workspace: WS_ARG, limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Default 20' } }, ['slug'])),
-  fn('repo_session_start', 'Full access: get a repo checkout. Files a card on one of this workspace\'s projects (repos), owned by you, and starts it: the card\'s session runs in its own git worktree of that repo and reports back on the card. Use for code changes and anything that needs the files. Look at the board first so you do not start work that is already there. A retry never means file again: the same request returns the card already filed, and an open card with a near-identical title comes back as "possible duplicate #N" with nothing filed (comment on it or take it over instead). If the result says the card exists but did not start, start THAT card later with card_restart; never re-create it. ' + CARD_BRIEF_TOOL_HINT,
+  fn('repo_session_start', 'Full access: get a repo checkout. Files a card on one of this workspace\'s projects (repos), owned by you, and starts it: the card\'s session runs in its own git worktree of that repo and reports back on the card. Use for code changes and anything that needs the files. Look at the board first so you do not start work that is already there. A retry never means file again: the same request returns the card already filed, and an open card with a near-identical title comes back as "possible duplicate #N" with nothing filed (comment on it or take it over instead). If the result says the card exists but did not start, start THAT card later with card_restart; never re-create it. A session started here starts at once whether or not it has a time limit; pass time_limit_minutes (within the admin\'s cap) to have the runner stop it after that long. ' + CARD_BRIEF_TOOL_HINT,
     obj({
       project: { type: 'string', description: 'The project (repo) name, as it appears on this workspace\'s cards.' },
       title: { type: 'string' },
       description: { type: 'string', description: 'What to do in the repo and why. Put what "done" looks like in done_when and the stop cases in stop_conditions, not here.' },
       done_when: DONE_WHEN_ARG,
       stop_conditions: STOP_CONDITIONS_ARG,
+      time_limit_minutes: TIME_LIMIT_MINUTES_ARG,
       workspace: WS_ARG,
       idempotency_key: { type: 'string', description: 'One key per session you intend to start (any short unique string, no spaces). Reuse it word for word if you call again for the SAME work: you get the card already filed, never a second one.' },
       file_anyway: { type: 'boolean', description: 'Only after a result said "possible duplicate #N" and you checked that card is different work: true files the new card anyway.' },
-      loop_id: { type: 'integer', description: 'The loop (L-<id>) this session does work for. The card is linked to it when it is filed. The loop must be yours and in this workspace. Only while loops are switched on.' },
+      loop_id: { type: 'integer', description: 'The loop (L-<id>) this session does work for. The card is linked to it when it is filed. You must own the loop or be a helper on it, and it must be in this workspace. Only while loops are switched on.' },
     }, ['project', 'title', 'description'])),
   // obj 901389. Named without "deploy" on purpose: no tool a bot is offered names
   // merge / deploy / approve / migrate (bot-full-access.test.ts pins that), and
@@ -290,7 +296,7 @@ export const FULL_ACCESS_FNS: ReadonlySet<string> = new Set(FULL_ACCESS_SPECS.ma
 
 /** Abilities that change something. Each successful use is one audit row. */
 const WRITE_ABILITIES: ReadonlySet<string> = new Set([
-  'card_take_over', 'card_reown', 'card_comment', 'card_restart', 'card_request_review', 'workflow_save_draft', 'routine_update', 'repo_session_start',
+  'card_take_over', 'card_reown', 'card_comment', 'card_restart', 'card_request_review', 'card_withdraw_secret_request', 'workflow_save_draft', 'routine_update', 'repo_session_start',
 ])
 
 /** The Full access tool specs, only while Full access counts for this turn. */
@@ -511,6 +517,21 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
     case 'release_status': {
       // Admin + Full access in this workspace, or a logged refusal. Read-only: not a WRITE_ABILITY.
       requireWorkspace(ctx, fnName, args.workspace)
+      // obj 902755: match GET /api/admin/deploy-status — on a truly checkout-less
+      // image install (DRIFT_GUARD=off) say so cleanly instead of letting
+      // collectDeployStatus() attempt (and fail) a git read against CC_REPO_DIR.
+      if (!ctx.deployStatusReader && (process.env.DRIFT_GUARD || '').trim().toLowerCase() === 'off') {
+        return {
+          result: {
+            ok: false,
+            error: 'This install runs from an image (DRIFT_GUARD=off): there is no live checkout to compare with main.',
+            waiting_for_deploy: [],
+            migrations_waiting: 0,
+            note: 'Read-only. You cannot deploy: tell the person what is waiting; the owner deploys.',
+          },
+          summary: 'This install runs from an image (DRIFT_GUARD=off): there is no live checkout to compare with main.',
+        }
+      }
       const st = (ctx.deployStatusReader ?? (() => collectDeployStatus(db)))()
       return {
         result: {
@@ -677,6 +698,27 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
       return { result: { id: c.id, delivered: true, status: r.status ?? null, note: 'Delivered. The card\'s worker was woken to read it.' }, summary: `Commented on card #${c.id}`, objective_id: c.id }
     }
 
+    case 'card_withdraw_secret_request': {
+      const c = requireCard(ctx, fnName, args.id)
+      const raw = Array.isArray(args.names) ? args.names : typeof args.name === 'string' ? [args.name] : []
+      const names = [...new Set(raw.map(n => (typeof n === 'string' ? n.trim() : '')).filter(Boolean))]
+      if (names.length === 0 || names.length > 10) throw new ToolUseError('names must list 1 to 10 requested secret NAMEs.')
+      const bad = names.find(n => !SECRET_NAME_RE.test(n))
+      if (bad) throw new ToolUseError(`"${bad.slice(0, 64)}" is not a secret NAME (capital letters, digits and underscores). Pass the name shown after "Needs secret:", never a value.`)
+      const note = str(args, 'note').slice(0, 300)
+      const out = withdrawSecretRequests(c, names, `bot:${ctx.agent.slug} for ${ctx.username}`)
+      const still = out.needs_secret.map(i => i.name)
+      if (out.withdrawn.length === 0) {
+        throw new ToolUseError(`None of ${names.join(', ')} is pending on card #${c.id}. Pending there now: ${still.join(', ') || '(nothing)'}. Nothing was changed.`)
+      }
+      used(ctx, fnName, c.workspace, `withdrew secret request ${out.withdrawn.join(', ')} on card #${c.id}${note ? ` — ${note}` : ''}`, c.id)
+      return {
+        result: { id: c.id, withdrawn: out.withdrawn, not_pending: out.not_pending, still_pending: still, note: 'Removed from the card and from Needs you. No secret was read or changed, and the card was not restarted.' },
+        summary: `Withdrew secret request ${out.withdrawn.join(', ')} on card #${c.id}`,
+        objective_id: c.id,
+      }
+    }
+
     case 'card_restart': {
       const c = requireCard(ctx, fnName, args.id)
       const message = str(args, 'message').slice(0, 8000)
@@ -697,9 +739,14 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
           `Card #${c.id} is not ${me}'s card, so ${me} cannot ask for its review. Its owner, or a person, can.`, c.id)
       }
       const iteration = Number((c as unknown as { ai_review_iteration?: number | null }).ai_review_iteration) || 0
-      if (iteration >= AI_REVIEW_ITERATION_CAP) {
+      // obj 902852: a fail kept over a partial pass, or a review that could not
+      // run its checks, has its own small cap inside requestAiReview; the card
+      // may already sit at the bounce cap because of those rounds.
+      const recheck = recheckKindFor(db, c as unknown as Parameters<typeof recheckKindFor>[1])
+      const ownCap = recheck === 'partial_pass' || recheck === 'reviewer_unverifiable'
+      if (!ownCap && iteration >= AI_REVIEW_ITERATION_CAP) {
         refuse(ctx, fnName, c.workspace, `review cap reached (${iteration}/${AI_REVIEW_ITERATION_CAP})`,
-          `Card #${c.id} has used its ${AI_REVIEW_ITERATION_CAP} AI review rounds. Another review needs a person: raise a decision for the owner.`, c.id)
+          `Card #${c.id} has used its ${AI_REVIEW_ITERATION_CAP} AI review rounds. You own it, so do not ask a person about review rounds: read the pull request yourself and give your own independent review, or send the findings to the worker. Raise a decision only for a real product or business call.`, c.id)
       }
       const doReview = host.requestReview ?? hostFullAccessHost.requestReview!
       const r = await doReview(c.id, { requestedBy: `bot:${ctx.agent.slug}`, maxIteration: AI_REVIEW_ITERATION_CAP })
@@ -709,11 +756,11 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
           has_verdict: `it already has a review verdict (${c.ai_review_verdict}) and there is no record of which commit that review read`,
           same_head: `its review verdict (${c.ai_review_verdict}) is already for the pull request's current commit`,
           head_unreadable: `it has a review verdict (${c.ai_review_verdict}) and the pull request's current commit could not be read`,
-          no_pr: 'it has no pull request linked',
           pr_not_open: `its pull request is ${r.detail ?? 'not open'}`,
           delegator: 'it is a delegator card', strategy: 'it is a Strategy', routine: 'it is a scheduled-task run',
           skip_ai_review: 'AI review is switched off for it',
           iteration_cap: `it has used its ${AI_REVIEW_ITERATION_CAP} AI review rounds`,
+          recheck_cap: `it has used its ${RECHECK_REQUEST_CAP} repeat reviews of the same commit, so another one needs a person`,
           spawn_failed: `the reviewer did not start (${r.detail ?? 'unknown reason'})`,
           raced: 'the card moved while the reviewer started',
         }
@@ -724,7 +771,7 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
       const note = str(args, 'note')
       used(ctx, fnName, c.workspace, `asked for an AI review of card #${c.id} (round ${r.iteration} of ${AI_REVIEW_ITERATION_CAP})${note ? ` — ${note.slice(0, 200)}` : ''}`, c.id)
       return {
-        result: { id: c.id, status: 'ai_review', review_round: r.iteration, review_cap: AI_REVIEW_ITERATION_CAP, note: 'The AI reviewer is reading the pull request now. The verdict lands on the card; the work was not re-run.' },
+        result: { id: c.id, status: 'ai_review', review_round: r.iteration, review_cap: AI_REVIEW_ITERATION_CAP, note: 'The AI reviewer is reading the work now. The verdict lands on the card; the work was not re-run.' },
         summary: `Asked for an AI review of card #${c.id}`,
         objective_id: c.id,
       }
@@ -894,6 +941,7 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
       // Same answer for "no such bot" and "a bot that does not work here".
       if (!bot) throw new ToolUseError(`There is no bot "${slug}" working in the ${ws} workspace.`)
       if (fnName === 'bot_read') {
+        const { secretAccessSummaryForBotRead } = await import('./bot-secret-access.js')
         return {
           result: {
             slug: bot.slug, name: bot.name, description: bot.description, source: bot.source, version: bot.version,
@@ -902,6 +950,7 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
             overrides: bot.config ? { name: bot.config.name, provider: bot.config.provider, model: bot.config.model, tools: bot.config.tools, all_tools: bot.config.all_tools, updated_by: bot.config.updated_by, updated_at: bot.config.updated_at } : null,
             full_access_here: fullAccessActive(bot.slug, ws, now),
             high_agency: ha(bot.slug),
+            secret_access: secretAccessSummaryForBotRead(bot, ws, now),
           },
           summary: `Read ${bot.name}'s settings`,
         }
@@ -931,8 +980,8 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
 
     case 'repo_session_start': {
       const ws = requireWorkspace(ctx, fnName, args.workspace)
-      // obj 902221: a session filed for a loop is linked to it in the filing transaction (owner bot only).
-      const loop = args.loop_id == null || args.loop_id === '' ? null : loopForChatTool(ctx, args.loop_id, 'owner')
+      // obj 902221: a session filed for a loop is linked to it in the filing transaction (owner bot or a helper, obj 902860).
+      const loop = args.loop_id == null || args.loop_id === '' ? null : loopForChatTool(ctx, args.loop_id)
       if (loop && loop.workspace !== ws) {
         throw new ToolUseError(`Loop L-${loop.id} is in ${loop.workspace}, not ${ws}. Start the session in ${loop.workspace}, or leave loop_id out. Nothing was filed.`)
       }
@@ -956,6 +1005,9 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
       // `doneWhen` is folded into the description text so it is covered too.
       const textRefusal = protectedPrTextRefusal({ slug: ctx.agent.slug, workspace: ws, ability: fnName, title, description: `${description}\n${doneWhen}`, actorUserId: ctx.userId })
       if (textRefusal) throw new ToolUseError(textRefusal)
+      // obj 902644: the bot's own time limit, checked against the admin's cap before anything is filed.
+      const limit = checkBotTimeLimit(db, ws, args.time_limit_minutes)
+      if (!limit.ok) throw new ToolUseError(limit.error)
       // One card per intended session (obj 901498). The bot's own key, else a
       // fingerprint of the request; both are remembered, so a retry that drops
       // or keeps the key lands on the same card.
@@ -974,6 +1026,10 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
       const filed = byKey ?? findFiledByKey(db, who, fingerprint)
       if (filed) {
         const running = filed.status !== 'queue'
+        // A retry that names a limit puts it on the card already filed, only while that card waits in queue with none of its own.
+        const limitAdded = limit.minutes !== null && !running && !cardHasOwnTimeLimit(db, filed.cardId)
+        if (limitAdded) pinBotTimeLimit(db, filed.cardId, ws, limit.minutes!, ctx.agent.slug)
+        const ignored = limit.minutes !== null && !limitAdded ? limitNotAppliedLine(db, filed.cardId, filed.status, limit.minutes) : ''
         return {
           result: {
             filed: true,
@@ -983,9 +1039,10 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
             status: filed.status,
             reused: true,
             started: running,
+            ...(limitAdded ? { time_limit_minutes: limit.minutes } : {}),
             note: running
-              ? `This is card #${filed.cardId}, which you already filed for this request. It is ${filed.status}. NOTHING new was filed and nothing was started twice. Follow it with card_read.`
-              : `This is card #${filed.cardId}, which you already filed for this request. It EXISTS and has NOT started. NOTHING new was filed. Start it with card_restart ${filed.cardId}; never file it again.`,
+              ? `This is card #${filed.cardId}, which you already filed for this request. It is ${filed.status}. NOTHING new was filed and nothing was started twice. Follow it with card_read.${ignored}`
+              : `This is card #${filed.cardId}, which you already filed for this request. It EXISTS and has NOT started. NOTHING new was filed.${limitAdded ? ` It now has a ${limit.minutes}-minute time limit.` : ''} Start it with card_restart ${filed.cardId}; never file it again.${ignored}`,
           },
           summary: `Card #${filed.cardId} was already filed for this request`,
           objective_id: filed.cardId,
@@ -1022,6 +1079,7 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
         const id = Number(info.lastInsertRowid)
         db.prepare('INSERT INTO agent_chat_cards (objective_id, user_id, agent_slug) VALUES (?, ?, ?)').run(id, ctx.userId, ctx.agent.slug)
         recordFiledKeys(db, who, [fingerprint, ...(given ? [explicitKey(given)] : [])], id, fingerprint)
+        if (limit.minutes !== null) pinBotTimeLimit(db, id, ws, limit.minutes, ctx.agent.slug)
         if (loop) {
           try {
             linkFiledCard(ctx, loop.id, id)
@@ -1044,6 +1102,7 @@ export async function runFullAccessTool(ctx: FaCtx & { username: string }, fnNam
           workspace: ws,
           status: row?.status ?? 'queue',
           ...(loop ? { loop_id: loop.id } : {}),
+          ...(limit.minutes !== null ? { time_limit_minutes: limit.minutes } : {}),
           reused: false,
           started: started.ok,
           note: started.ok

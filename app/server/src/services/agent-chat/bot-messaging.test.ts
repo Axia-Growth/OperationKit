@@ -240,7 +240,7 @@ describe('wakeup: the recipient is woken with the message and its answer is the 
     expect(rows("SELECT * FROM activity_log WHERE json_extract(metadata, '$.kind') = 'bot_message_delivered'")).toHaveLength(1)
   })
 
-  it('a reply never wakes anybody: one message = one wake', async () => {
+  it('the outbox never re-delivers a reply: one message = one wake of the recipient (the asker\'s own wake is bot-reply-wake.test.ts)', async () => {
     await alphaToBeta()
     const seen: Seen[] = []
     const f = scripted(seen, [textReply('done')])

@@ -90,10 +90,11 @@ or no and the reason.
 - **Shared secrets are not covered by All secrets.** A Shared secret can be given to
   one bot with its own tick. The existing rule stays: a bot with Full access in any
   workspace never reaches a Shared secret.
-- **Full access.** A bot with the existing Full access switch in a workspace can never
-  use a secret there (obj 900972, permanent). The panel says so and the save is a 409.
-  This is why the new switch is labelled "All secrets" and not "Full access to
-  secrets": the two would read as one thing and do opposite things.
+- **Full access.** Until obj 902855 a bot with Full access in a workspace could never
+  use a secret there and the save was a 409. That rule is gone: secret access is the
+  bot's own **Secrets** switch per workspace, independent of Full access (see
+  `docs/wiki/Autonomy-Ladder.md`). Bots that had Full access on at the change were
+  migrated to Secrets off, so nothing widened.
 - **A per-key tick wins** over the switch for that one key (for example read only on
   one key while the switch is read and write).
 - **Workspace access.** Grants and the switch count only while the bot may use the
@@ -124,7 +125,7 @@ to any vendor, and reads one value only to compare its length.
 - `services/agent-chat/tools.ts`: the chat secret tool passes the bot's grants.
 - `routes/agent-chat.ts`: `GET|PUT /api/agent-chat/agents/:slug/secret-access`,
   `POST …/secret-access/test`.
-- `client/.../agent-chat/SecretAccessSection.tsx`.
+- `client/.../agent-chat/SecretAccessSection.tsx` (removed in obj 902858: the tab now shows the one secret access table for that agent, `AgentSecretAccessPane.tsx` over `secrets/SecretAccessMatrix.tsx`; see `docs/wiki/Autonomy-Ladder.md`).
 
 Scope: chat turns (and card wakes, which are chat turns). A card session's secrets are
 env vars governed by the per-bot packs of obj 901330; this PR does not change them.

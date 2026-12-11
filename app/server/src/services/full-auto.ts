@@ -42,9 +42,13 @@ export { fullAutoBotSlugs, fullAutoPairs, isFullAutoOn, isFullAutoOnForAny }
 
 export const FULL_AUTO_LABEL = 'Full Auto'
 
-/** The one line that tells Full Auto apart from Full access (UI, docs, prompt). */
-export const FULL_AUTO_NOT_FULL_ACCESS =
+/** The worker prompt keeps the plain statement: a session must not read Full Auto as extra tools. */
+export const FULL_AUTO_PROMPT_NOT_FULL_ACCESS =
   'Full Auto is not Full access: Full access gives a bot extra tools; Full Auto gives no one new tools or keys, it only stops everyday asks while that bot works in this workspace.'
+
+/** Where Full Auto sits (UI, docs). Since obj 902855 the Autonomy Ladder shows it beside Full access, so this points there instead of warning that the two differ. */
+export const FULL_AUTO_NOT_FULL_ACCESS =
+  "Full Auto is one of the switches behind an agent's autonomy level (open the agent, Settings, Autonomy, to see or change the level in one place). It gives no one new tools or keys: it only stops everyday asks while that agent works in this workspace."
 
 /** The ships-off line (UI + PR). */
 export const FULL_AUTO_SHIPS_OFF =
@@ -76,7 +80,7 @@ export const FULL_AUTO_HARD_STOPS: readonly HardStop[] = [
   // precheckGrantMerge (verdict) + ciGreenForMerge
   { key: 'unreviewed', label: 'Merge without a passing AI review and green CI' },
   // nothing here reads or writes the deploy switches
-  { key: 'deploy', label: 'Deploy (merged is not live; a person deploys)' },
+  { key: 'deploy', label: 'Deploy (Full Auto never deploys: merged is not live until a person deploys, or the delivery loop does when an admin has switched it on)' },
 ]
 
 /** Bank / payment / money-moving credential names. */
@@ -316,7 +320,9 @@ export type FullAutoCard = OwnedCard & { workspace?: string | null }
 export function cardBotSlugs(db: Database.Database, card: FullAutoCard): string[] {
   const out = new Set<string>()
   try {
-    for (const s of cardOwnerBot(card, db)?.slugs ?? []) if (s) out.add(slugOf(s))
+    const owner = cardOwnerBot(card, db)
+    // obj 902860: an automatically matched role slug never switches Full Auto on for a card.
+    for (const s of owner?.slugs ?? []) if (s && !(owner?.autoSlugs ?? []).includes(s)) out.add(slugOf(s))
   } catch {
     /* unreadable registry: fall back to agent_context only */
   }
@@ -395,6 +401,6 @@ export function fullAutoPromptBlock(db: Database.Database, card: FullAutoCard): 
     '- Do not ask the owner to click merge. Open the PR; if you hold a merge grant here, your own card merges after the AI review passes and CI is green. Merged is not deployed.',
     '- Still ask (raise a decision) when the data is genuinely missing, or for any hard stop:',
     ...FULL_AUTO_HARD_STOPS.map(h => `  - ${h.label}`),
-    `${FULL_AUTO_NOT_FULL_ACCESS} It never widens what this session may reach: sandboxes, the credential broker, browser limits and workspace walls are unchanged.`,
+    `${FULL_AUTO_PROMPT_NOT_FULL_ACCESS} It never widens what this session may reach: sandboxes, the credential broker, browser limits and workspace walls are unchanged.`,
   ].join('\n')
 }

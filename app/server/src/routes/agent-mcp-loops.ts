@@ -228,7 +228,7 @@ export const LOOP_TOOLS: McpTool[] = [
     name: 'link_loop_cards',
     access: 'write',
     scope: 'board:write',
-    description: 'Link cards to a loop (owner bot or a person). A card is in at most one loop: a card in another loop is refused with that loop\'s id unless move: true (a bot may only move a card between two loops it owns). Child cards come along unless include_children is false. Same workspace only.',
+    description: 'Link cards to a loop (owner bot or a person; a helper bot may link its own cards, never with move). A card is in at most one loop: a card in another loop is refused with that loop\'s id unless move: true (a bot may only move a card between two loops it owns). Child cards come along unless include_children is false. Same workspace only.',
     inputSchema: {
       type: 'object',
       required: ['id', 'card_ids'],
@@ -253,7 +253,7 @@ export const LOOP_TOOLS: McpTool[] = [
     name: 'unlink_loop_card',
     access: 'write',
     scope: 'board:write',
-    description: 'Take a card out of a loop (owner bot or a person). Its child cards stay unless include_children is true.',
+    description: 'Take a card out of a loop (owner bot or a person; a helper bot only a card it linked itself, without its children). Its child cards stay unless include_children is true.',
     inputSchema: { type: 'object', required: ['id', 'card_id'], properties: { id: LOOP_ID_SCHEMA, card_id: ID_SCHEMA, include_children: { type: 'boolean' }, as_bot: AS_BOT_SCHEMA } },
     run: async (a, rest) => {
       const id = loopIdArg(a)
@@ -266,7 +266,7 @@ export const LOOP_TOOLS: McpTool[] = [
     name: 'add_loop_helper',
     access: 'write',
     scope: 'board:write',
-    description: 'Bring a helper bot onto a loop (owner bot or a person). A helper can read the loop and post updates; only the owner links cards, hands off or marks complete. The helper must be allowed in the loop\'s workspace.',
+    description: 'Bring a helper bot onto a loop (owner bot or a person). A helper can read the loop, post updates, and file or link its own cards in the loop; only the owner links or unlinks other cards, adds helpers, hands off or marks complete. The helper must be allowed in the loop\'s workspace.',
     inputSchema: { type: 'object', required: ['id', 'bot'], properties: { id: LOOP_ID_SCHEMA, bot: { type: 'string', description: 'The helper\'s chat slug' }, as_bot: AS_BOT_SCHEMA } },
     run: async (a, rest) => {
       const id = loopIdArg(a)
@@ -334,12 +334,13 @@ export const LOOP_TOOLS: McpTool[] = [
             },
           },
         },
+        fyi: { type: 'boolean', description: 'true ONLY when the loop shipped no change (read-only work: no pull request, nothing written, sent or spent outside the cards). The loop is archived as Completed (FYI) and nobody has to close it. The server checks the cards and refuses (409 fyi_not_allowed) when one has a pull request, waits for a sign-off, or may have changed something.' },
         as_bot: AS_BOT_SCHEMA,
       },
     },
     run: async (a, rest) => {
       const id = loopIdArg(a)
-      const r = await loopRest(rest, 'complete_loop', { id }, '', withAsBot(a, { summary: strArg(a, 'summary', true), outcomes: a.outcomes }))
+      const r = await loopRest(rest, 'complete_loop', { id }, '', withAsBot(a, { summary: strArg(a, 'summary', true), outcomes: a.outcomes, ...(a.fyi === undefined ? {} : { fyi: a.fyi }) }))
       return loopReceipt(`Marked ${(r.loop as Record<string, unknown>)?.ref ?? `L-${id}`} complete; it now waits for a person to review it.`, r)
     },
   },

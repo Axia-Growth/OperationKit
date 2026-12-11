@@ -16,11 +16,24 @@
  * started or resumed. The poller's normal reviewer-end handling then takes over.
  *
  * Front door: `POST /api/internal/ai-review/request` (routes/internal-ai-review.ts).
+ *
+ * obj 902852 (L-27 B3 follow-up) — three dead ends are opened here. None of them
+ * lets a card pass without a review: each one only STARTS a real reviewer, and
+ * the poller's verdict handling (sticky fail included) judges what it says.
+ *  - a card with NO pull request may be reviewed (no verdict yet) or re-reviewed
+ *    (its verdict is `fail` or `blocked`); a `pass` is never re-rolled;
+ *  - a `fail` kept because a later pass was only PARTIAL (verdict-stickiness.ts)
+ *    may be re-reviewed on the SAME commit: a full review is what it waits for;
+ *  - a `blocked` the reviewer could not check (reviewer-unverifiable) may be
+ *    re-reviewed on the SAME commit: nothing was reviewed in that round.
+ * The last two are "rechecks": a capped caller (a bot, an agent key) gets at
+ * most `RECHECK_REQUEST_CAP` of them per card, counted in activity_log.
  */
 import type Database from 'better-sqlite3'
 import type { Objective } from '@operationkit/shared'
 import { hasLinkedPr } from './poller-decisions.js'
 import { captureReviewHeadSha, isSha, sameSha } from './review-head.js'
+import { REVIEWER_UNVERIFIABLE } from '@operationkit/shared'
 
 /** Columns the eligibility check reads. */
 type Row = Pick<
@@ -35,6 +48,70 @@ type Row = Pick<
   origin?: string | null
   create_pr?: number | boolean | null
   ai_review_head_sha?: string | null
+  ai_review_session_id?: string | null
+  blocked_reason?: string | null
+}
+
+/** activity_log `metadata.kind` the poller writes when it keeps a fail over a partial pass (obj 901975). */
+export const PARTIAL_PASS_HOLD_KIND = 'partial_pass_over_fail'
+/** activity_log `metadata.kind` of a reviewer-unverifiable handoff (reviewer-unverifiable-retry.ts). */
+const UNVERIFIABLE_HANDOFF_KIND = 'unverifiable_review_handoff'
+
+/** Requested rechecks a capped caller (bot, agent key) may start per card. */
+export const RECHECK_REQUEST_CAP = 2
+
+/**
+ * obj 902852 — why a card that already carries a verdict may be reviewed again
+ * WITHOUT its commit having moved:
+ *  - `partial_pass`: the stored `fail` is a fail kept over a partial pass;
+ *  - `reviewer_unverifiable`: the stored `blocked` is a review that could not run its checks;
+ *  - `no_pr`: there is no pull request, so no commit to compare; verdict is fail / blocked.
+ */
+export type RecheckKind = 'partial_pass' | 'reviewer_unverifiable' | 'no_pr'
+
+function activityForSession(db: Database.Database, id: number, sessionId: string | null | undefined, kind: string): boolean {
+  if (!sessionId) return false
+  try {
+    return !!db.prepare(
+      `SELECT 1 FROM activity_log
+        WHERE objective_id = ? AND session_id = ? AND json_extract(metadata, '$.kind') = ?
+        LIMIT 1`,
+    ).get(id, sessionId, kind)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Which recheck (if any) the card's CURRENT verdict allows. Read from the card
+ * row and from the activity line the poller wrote for the card's current
+ * reviewer session, so an older hold never opens a newer verdict. A `pass` is
+ * never a recheck.
+ */
+export function recheckKindFor(db: Database.Database, row: Row | undefined): RecheckKind | null {
+  if (!row || !hasVerdict(row)) return null
+  const verdict = String(row.ai_review_verdict)
+  if (verdict === 'fail' && activityForSession(db, row.id, row.ai_review_session_id, PARTIAL_PASS_HOLD_KIND)) return 'partial_pass'
+  if (verdict === 'blocked' && (
+    row.blocked_reason === REVIEWER_UNVERIFIABLE
+    || activityForSession(db, row.id, row.ai_review_session_id, UNVERIFIABLE_HANDOFF_KIND)
+  )) return 'reviewer_unverifiable'
+  if (!hasLinkedPr(row) && (verdict === 'fail' || verdict === 'blocked')) return 'no_pr'
+  return null
+}
+
+/** How many requested rechecks this card already had (activity_log, `ai_review_requested` rows with `recheck`). */
+export function requestedRecheckCount(db: Database.Database, id: number): number {
+  try {
+    const r = db.prepare(
+      `SELECT COUNT(*) AS n FROM activity_log
+        WHERE objective_id = ? AND json_extract(metadata, '$.kind') = 'ai_review_requested'
+          AND json_extract(metadata, '$.recheck') IN ('partial_pass', 'reviewer_unverifiable')`,
+    ).get(id) as { n: number } | undefined
+    return Number(r?.n) || 0
+  } catch {
+    return 0
+  }
 }
 
 export type ReviewRefusal =
@@ -67,7 +144,8 @@ export function reviewRequestRefusal(row: Row | undefined, opts: { ignoreVerdict
   if (row.deleted_at) return 'deleted'
   if (row.status !== 'review') return 'not_in_review'
   if (!opts.ignoreVerdict && hasVerdict(row)) return 'has_verdict'
-  if (!hasLinkedPr(row)) return 'no_pr'
+  // obj 902852: a card with no pull request is no longer refused (`no_pr`): the
+  // reviewer grades its ARTIFACT.md and the code against the locked criteria.
   if (row.delegate_mode) return 'delegator'
   if (row.is_strategy) return 'strategy'
   if (row.routine_id != null) return 'routine'
@@ -151,8 +229,10 @@ export type RequestReviewResult =
       id: number; ok: true; dry_run: boolean; reviewer_session_id: string | null; iteration: number
       /** obj 902256: set when this review replaces a verdict stored for an older PR head. */
       stale_verdict?: { verdict: string; reviewed_head_sha: string; pr_head_sha: string }
+      /** obj 902852: set when this review re-checks a verdict whose commit did not move (or a card with no PR). */
+      recheck?: { kind: RecheckKind; verdict: string }
     }
-  | { id: number; ok: false; code: ReviewRefusal | 'iteration_cap' | 'spawn_failed' | 'raced'; detail?: string }
+  | { id: number; ok: false; code: ReviewRefusal | 'iteration_cap' | 'recheck_cap' | 'spawn_failed' | 'raced'; detail?: string }
 
 /**
  * Request one AI review. Never starts or resumes the worker. `dryRun` checks
@@ -168,19 +248,40 @@ export async function requestAiReview(
   const refusal = reviewRequestRefusal(full, { ignoreVerdict: true })
   if (refusal || !full) return { id, ok: false, code: refusal ?? 'not_found' }
   // obj 902256: a stored verdict only blocks while the PR is still on the commit
-  // that review read. Same head (or nothing to compare) is still refused.
+  // that review read. Same head (or nothing to compare) is still refused,
+  // except for the rechecks of obj 902852 (see the header): a fail kept over a
+  // partial pass, a review that could not run its checks, and a failed or
+  // blocked card with no pull request.
   const priorVerdict = hasVerdict(full) ? String(full.ai_review_verdict) : null
   let stale: { reviewedSha: string; headSha: string } | null = null
+  let recheck: RecheckKind | null = null
   if (priorVerdict) {
-    const s = await staleVerdictCheck(full, deps)
-    if (!s.ok) return { id, ok: false, code: s.code, detail: s.detail }
-    stale = { reviewedSha: s.reviewedSha, headSha: s.headSha }
+    const withPr = hasLinkedPr(full)
+    const s = withPr
+      ? await staleVerdictCheck(full, deps)
+      : { ok: false as const, code: 'has_verdict' as ReviewRefusal, detail: `verdict ${priorVerdict} is stored and the card has no pull request to compare` }
+    if (s.ok) {
+      stale = { reviewedSha: s.reviewedSha, headSha: s.headSha }
+    } else {
+      recheck = recheckKindFor(db, full)
+      if (!recheck) return { id, ok: false, code: s.code, detail: s.detail }
+    }
   }
   // obj 901457: a bot asking for its own review must not buy a review round the
   // poller's bounce cap (AI_REVIEW_ITERATION_CAP) would not give the card. The
-  // operator backfill route passes no cap, exactly as before.
-  if (opts.maxIteration != null && (full.ai_review_iteration || 0) >= opts.maxIteration) {
-    return { id, ok: false, code: 'iteration_cap', detail: `${full.ai_review_iteration || 0} of ${opts.maxIteration} review rounds used` }
+  // operator backfill route passes no cap, exactly as before. A recheck of a
+  // partial pass or of an unverifiable review is counted on its own
+  // (RECHECK_REQUEST_CAP): those rounds reviewed nothing new, and the card may
+  // already sit at the bounce cap because of them.
+  if (opts.maxIteration != null) {
+    if (recheck === 'partial_pass' || recheck === 'reviewer_unverifiable') {
+      const used = requestedRecheckCount(db, id)
+      if (used >= RECHECK_REQUEST_CAP) {
+        return { id, ok: false, code: 'recheck_cap', detail: `${used} of ${RECHECK_REQUEST_CAP} repeat reviews of the same commit used` }
+      }
+    } else if ((full.ai_review_iteration || 0) >= opts.maxIteration) {
+      return { id, ok: false, code: 'iteration_cap', detail: `${full.ai_review_iteration || 0} of ${opts.maxIteration} review rounds used` }
+    }
   }
 
   if (deps.prState) {
@@ -195,7 +296,9 @@ export async function requestAiReview(
   const staleVerdict = stale && priorVerdict
     ? { verdict: priorVerdict, reviewed_head_sha: stale.reviewedSha, pr_head_sha: stale.headSha }
     : undefined
-  if (opts.dryRun) return { id, ok: true, dry_run: true, reviewer_session_id: null, iteration, ...(staleVerdict ? { stale_verdict: staleVerdict } : {}) }
+  const recheckInfo = recheck && priorVerdict ? { kind: recheck, verdict: priorVerdict } : undefined
+  const extras = { ...(staleVerdict ? { stale_verdict: staleVerdict } : {}), ...(recheckInfo ? { recheck: recheckInfo } : {}) }
+  if (opts.dryRun) return { id, ok: true, dry_run: true, reviewer_session_id: null, iteration, ...extras }
 
   // The reviewer prompt reads the iteration (rubric generation on iteration 1),
   // so it must see the bumped value — same as the poller's ai_review branch.
@@ -210,9 +313,13 @@ export async function requestAiReview(
   // Conditional on the card still being exactly where we found it, so a human
   // who moved it meanwhile wins and the stray reviewer is stopped. A stale
   // verdict is replaced only while it (and the commit it read) is unchanged.
+  // A recheck replaces the verdict only while it is still the one the recheck
+  // was allowed for (same verdict, same reviewer session).
   const where = stale
     ? `WHERE id = ? AND status = 'review' AND ai_review_verdict = ? AND ai_review_head_sha = ?`
-    : `WHERE id = ? AND status = 'review' AND (ai_review_verdict IS NULL OR ai_review_verdict = '')`
+    : recheck
+      ? `WHERE id = ? AND status = 'review' AND ai_review_verdict = ? AND ai_review_session_id IS ?`
+      : `WHERE id = ? AND status = 'review' AND (ai_review_verdict IS NULL OR ai_review_verdict = '')`
   const r = db
     .prepare(
       `UPDATE objectives SET
@@ -225,13 +332,15 @@ export async function requestAiReview(
          updated_at = datetime('now')
        ${where}`,
     )
-    .run(reviewerSessionId, iteration, id, ...(stale ? [priorVerdict, full.ai_review_head_sha] : []))
+    .run(reviewerSessionId, iteration, id, ...(stale
+      ? [priorVerdict, full.ai_review_head_sha]
+      : recheck ? [priorVerdict, full.ai_review_session_id ?? null] : []))
   if (r.changes === 0) {
     if (deps.stopSession) await deps.stopSession(reviewerSessionId).catch(() => {})
     return { id, ok: false, code: 'raced' }
   }
   // obj 901455: record the PR commit this reviewer reads (best-effort, async).
-  void captureReviewHeadSha(db, full, reviewerSessionId, deps.headExec)
+  if (hasLinkedPr(full)) void captureReviewHeadSha(db, full, reviewerSessionId, deps.headExec)
 
   try {
     db.prepare(
@@ -242,13 +351,39 @@ export async function requestAiReview(
       full.workspace,
       id,
       reviewerSessionId,
-      staleVerdict
-        ? `AI review requested for a card in review with PR ${full.pr_number ?? full.pr_url}: the stored verdict (${staleVerdict.verdict}) read commit ${staleVerdict.reviewed_head_sha.slice(0, 12)}, the PR head is now ${staleVerdict.pr_head_sha.slice(0, 12)} (iteration ${iteration}); the work session was not re-run.`
-        : `AI review requested for a card in review with PR ${full.pr_number ?? full.pr_url} and no verdict (iteration ${iteration}); the work session was not re-run.`,
-      JSON.stringify({ kind: 'ai_review_requested', requested_by: opts.requestedBy ?? 'operator', iteration, ...(staleVerdict ? { stale_verdict: staleVerdict } : {}) }),
+      requestDetail(full, iteration, staleVerdict, recheckInfo),
+      JSON.stringify({
+        kind: 'ai_review_requested', requested_by: opts.requestedBy ?? 'operator', iteration,
+        ...(staleVerdict ? { stale_verdict: staleVerdict } : {}),
+        ...(recheckInfo ? { recheck: recheckInfo.kind, replaced_verdict: recheckInfo.verdict } : {}),
+      }),
     )
   } catch (err) {
     console.warn(`[ai-review-backfill] activity_log write failed for obj ${id}:`, (err as Error).message)
   }
-  return { id, ok: true, dry_run: false, reviewer_session_id: reviewerSessionId, iteration, ...(staleVerdict ? { stale_verdict: staleVerdict } : {}) }
+  return { id, ok: true, dry_run: false, reviewer_session_id: reviewerSessionId, iteration, ...extras }
+}
+
+/** What each recheck means, for the card's activity line and the routes' answers. */
+export const RECHECK_REASONS: Record<RecheckKind, string> = {
+  partial_pass: 'the earlier review failed and the review after it only checked part of the work, so the fail was kept',
+  reviewer_unverifiable: 'the last review could not run its checks, so nothing was reviewed',
+  no_pr: 'the card has no pull request, so there is no commit to compare',
+}
+
+function requestDetail(
+  full: Row,
+  iteration: number,
+  stale: { verdict: string; reviewed_head_sha: string; pr_head_sha: string } | undefined,
+  recheck: { kind: RecheckKind; verdict: string } | undefined,
+): string {
+  const target = hasLinkedPr(full) ? `with PR ${full.pr_number ?? full.pr_url}` : 'with no pull request'
+  const tail = `(iteration ${iteration}); the work session was not re-run.`
+  if (stale) {
+    return `AI review requested for a card in review ${target}: the stored verdict (${stale.verdict}) read commit ${stale.reviewed_head_sha.slice(0, 12)}, the PR head is now ${stale.pr_head_sha.slice(0, 12)} ${tail}`
+  }
+  if (recheck) {
+    return `AI review requested again for a card in review ${target}: ${RECHECK_REASONS[recheck.kind]} (stored verdict: ${recheck.verdict}). A full new review started ${tail}`
+  }
+  return `AI review requested for a card in review ${target} and no verdict ${tail}`
 }

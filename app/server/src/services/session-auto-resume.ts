@@ -4,7 +4,7 @@
  */
 import type { Objective } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
-import { pickAccount, enqueueSession } from './account-router.js'
+import { pickSeatOfKind, seatCount, enqueueSession } from './account-router.js'
 import { MAX_TURNS_AUTO_CONTINUE } from '../config.js'
 import { getModelEngine } from './model-registry.js'
 import {
@@ -16,6 +16,7 @@ import {
 } from './session-death.js'
 import { sendFollowUp } from './session-followup.js'
 import { noteStartReason } from './session-start-reasons.js'
+import { registerRuntimeWaitSource } from './runtime-wait.js'
 
 // ── Auto-resume on account limit (objective 337) ──
 //
@@ -25,19 +26,20 @@ import { noteStartReason } from './session-start-reasons.js'
 // proven sendFollowUp() respawn path: handleSessionDeath() has already deleted the
 // session from activeSessions and cooled down the capped account via
 // recordRateLimit(), so sendFollowUp falls through to its history-flattening
-// respawn and pickAccount() lands on a fresh account.
+// respawn and re-picks a fresh seat of the card's engine.
 //
-// Stops (parks in review) only when EVERY Claude account is limited — and even
+// Stops (parks in review) only when EVERY seat of the engine is limited — and even
 // then it is enqueued, so the account-router drain timer auto-resumes it the
-// moment the earliest cooldown expires (≤5h). Codex (single ChatGPT account) has
-// no pool to rotate through, so it is skipped and falls back to normal behavior.
+// moment the earliest cooldown expires (≤5h). Since obj 902840 every engine does
+// this inside its own seats (sendFollowUp re-picks a seat of the card's engine);
+// an engine with no seats at all is skipped and falls back to normal behavior.
 const AUTO_RESUME_MESSAGE =
   'AUTO-RESUME: the account you were running on hit its usage/spend limit, so you have been ' +
   'automatically moved to a fresh account. Continue the work exactly where you left off — pick ' +
   'up from your last action and carry on to completion. No work was lost.'
 
 // Circuit breaker. The PRIMARY terminator is the account cooldown chain
-// (pickAccount() returns null once all accounts are limited → enqueue → drain),
+// (pickSeatOfKind() returns null once all seats are limited → enqueue → drain),
 // which naturally bounds rotations to the size of the pool. This counter only
 // guards against a pathological tight loop (e.g. a non-limit error misclassified
 // as a limit that respawns and instantly dies again). Keyed by sessionId, which
@@ -54,7 +56,11 @@ export type AutoResumeOutcome = 'rotated' | 'exhausted' | 'skipped'
  * - 'skipped'   → codex / circuit-breaker tripped (caller falls back to normal review parking)
  */
 export function autoResumeOnLimit(sessionId: string, objective: Objective): AutoResumeOutcome {
-  if (getModelEngine(objective.model) !== 'claude') return 'skipped'
+  // obj 902840: every engine rotates inside its OWN seats (Codex onto another
+  // ChatGPT seat, Gemini 4 Neon onto another Google AI seat), never across
+  // engines. An engine with no seats at all has nothing to rotate to.
+  const engine = getModelEngine(objective.model)
+  if (seatCount(engine) === 0) return 'skipped'
 
   const count = autoResumeCounts.get(sessionId) || 0
   if (count >= MAX_AUTO_RESUMES) {
@@ -63,12 +69,12 @@ export function autoResumeOnLimit(sessionId: string, objective: Objective): Auto
     return 'skipped'
   }
 
-  // Probe availability. pickAccount() is a pure selector (no reservation side
+  // Probe availability. pickSeatOfKind() is a pure selector (no reservation side
   // effect), so calling it here and again inside sendFollowUp is safe.
-  if (!pickAccount()) {
+  if (!pickSeatOfKind(engine)) {
     enqueueSession(objective.id)
     autoResumeCounts.delete(sessionId)
-    console.log(`[session-manager] All Claude accounts limited — objective ${objective.id} queued for drain auto-resume`)
+    console.log(`[session-manager] All ${engine} seats limited — objective ${objective.id} queued for drain auto-resume`)
     return 'exhausted'
   }
 
@@ -89,8 +95,8 @@ export function autoResumeOnLimit(sessionId: string, objective: Objective): Auto
 // exponential backoff, bounded so a sustained outage eventually parks the
 // objective for human review instead of looping forever. (2026-06-22)
 const OVERLOAD_RESUME_MESSAGE =
-  'AUTO-RETRY: the Anthropic API returned an Overloaded (529) error — a transient capacity ' +
-  'issue on Anthropic\u2019s side, not a problem with your work or your account. You have been ' +
+  'AUTO-RETRY: the AI service returned an overloaded or server error (HTTP 529 / 5xx): a transient ' +
+  'capacity issue on the provider\u2019s side, not a problem with your work or your account. You have been ' +
   'automatically resumed. Continue exactly where you left off and carry on to completion. No work was lost.'
 
 const MAX_OVERLOAD_RETRIES = 4
@@ -102,18 +108,30 @@ export function isOverloadRetryPending(sessionId: string): boolean {
   return overloadRetryPending.has(sessionId)
 }
 
+// obj 902850: while a backoff is counting down the card reads "Retrying" with the
+// attempt number, instead of a silent `working` with a dead process.
+registerRuntimeWaitSource({
+  overloadRetry: (sessionId) => overloadRetryPending.has(sessionId)
+    ? { attempt: Math.max(1, overloadRetryCounts.get(sessionId) || 1), max: MAX_OVERLOAD_RETRIES }
+    : null,
+})
+
 export type OverloadOutcome = 'retrying' | 'skipped'
 
 /**
  * Attempt to ride out an Anthropic 529 by retrying the same session after a
  * backoff.
  * - 'retrying' → a delayed resume is scheduled (caller keeps status 'working')
- * - 'skipped'  → codex (different API) or retry budget exhausted (caller parks in review)
+ * - 'skipped'  → no seat of the card's engine, or retry budget exhausted (caller parks in review)
  */
 export function autoResumeOnOverload(sessionId: string, objective: Objective): OverloadOutcome {
-  // Codex runs on the ChatGPT API, not Anthropic — a 529 here wouldn't originate
-  // from the Claude pool, so let the normal review path handle it.
-  if (getModelEngine(objective.model) !== 'claude') return 'skipped'
+  // obj 902850: every engine retries. An overloaded / 5xx answer is a transient
+  // provider error on any of them, and the retry is the SAME session through
+  // sendFollowUp, which re-picks a seat of the card's own engine (never another
+  // engine). Before, a Codex / Grok / Gemini card dropped straight into review
+  // on the first one. An engine with no seat at all has nothing to retry on.
+  const engine = getModelEngine(objective.model)
+  if (engine !== 'claude' && seatCount(engine) === 0) return 'skipped'
 
   const count = overloadRetryCounts.get(sessionId) || 0
   if (count >= MAX_OVERLOAD_RETRIES) {
@@ -125,7 +143,7 @@ export function autoResumeOnOverload(sessionId: string, objective: Objective): O
   const delay = OVERLOAD_BACKOFF_MS[Math.min(count, OVERLOAD_BACKOFF_MS.length - 1)]
   overloadRetryCounts.set(sessionId, count + 1)
   overloadRetryPending.add(sessionId)
-  console.log(`[session-manager] Anthropic overloaded (529) — retrying objective ${objective.id} (session ${sessionId}) in ${delay / 1000}s (attempt ${count + 1}/${MAX_OVERLOAD_RETRIES})`)
+  console.log(`[session-manager] AI service overloaded (529 / 5xx) — retrying objective ${objective.id} (session ${sessionId}) in ${delay / 1000}s (attempt ${count + 1}/${MAX_OVERLOAD_RETRIES})`)
 
   setTimeout(() => {
     overloadRetryPending.delete(sessionId)
@@ -141,6 +159,9 @@ export function autoResumeOnOverload(sessionId: string, objective: Objective): O
       noteStartReason(obj.id, 'resume_after_overload', 'auto-resume')
       sendFollowUp(sessionId, OVERLOAD_RESUME_MESSAGE, obj)
     } catch (err) {
+      // A FollowUpQueuedError here means every seat of the engine is busy: the
+      // card is in the seat queue, reads "Waiting for seat", and the drain
+      // resumes it (services/seat-wait.ts). Anything else falls to the poller.
       console.error(`[session-manager] Overload retry respawn failed for ${sessionId}:`, err)
     }
   }, delay)
@@ -162,8 +183,18 @@ export function autoResumeOnOverload(sessionId: string, objective: Objective): O
 // objective has been auto-continued MAX_TURNS_AUTO_CONTINUE times in a row we
 // stop and fall through to normal review routing. The cumulative cost/token
 // ceilings and the idle/wall-clock watchdog bound runaways independently, so
-// this can never spin forever even if mis-tuned. Counter is in-memory (cleared
-// on restart and on any non-turns death), mirroring autoResumeCounts.
+// this can never spin forever even if mis-tuned. The counter is durable
+// (session_retry_counters) and cleared on any non-turns death.
+//
+// obj 902852: which engines this covers is ONE list, TURN_CAP_ENGINES. An
+// engine is on it only when OUR spawn command gives its CLI a turn cap
+// (`buildClaudeCommand`: Claude and Grok get `--max-turns`) and the CLI can
+// resume the same session. Codex has no turn cap at all, so it never stops this
+// way. Gemini's CLI (agy) has no turn cap either; its only per-run stop is the
+// time limit, which is reported on the card (session-end-reason `runTimedOut`)
+// and is not continued automatically.
+export const TURN_CAP_ENGINES: ReadonlySet<string> = new Set(['claude', 'grok'])
+
 const TURNS_RESUME_MESSAGE =
   'AUTO-CONTINUE: your previous turn ran out of its per-spawn turn budget (--max-turns) while ' +
   'you were still making progress — this is a safety cap, not a problem with your work or your ' +
@@ -178,13 +209,15 @@ export type TurnsOutcome = 'continued' | 'exhausted' | 'skipped'
  * per-spawn turn budget.
  * - 'continued' → resumed the SAME session (caller keeps status 'working')
  * - 'exhausted' → auto-continue bound reached / disabled (caller routes to review)
- * - 'skipped'   → codex engine (its `--max-turns` equivalent isn't ours to manage)
+ * - 'skipped'   → an engine we give no turn cap, or one with no seat (caller routes
+ *                 to review; the card's end reason says why it stopped)
  */
 export function autoResumeOnTurns(sessionId: string, objective: Objective): TurnsOutcome {
-  // `--max-turns` is a Claude-CLI flag; the Codex engine carries its own caps,
-  // so a turns-exhausted death can't originate from our turn cap there. Let the
-  // normal review path handle it.
-  if (getModelEngine(objective.model) !== 'claude') return 'skipped'
+  const engine = getModelEngine(objective.model)
+  if (!TURN_CAP_ENGINES.has(engine)) return 'skipped'
+  // The continue is the SAME session through sendFollowUp, which re-picks a seat
+  // of the card's own engine (never another engine). No seat = nothing to run on.
+  if (engine !== 'claude' && seatCount(engine) === 0) return 'skipped'
 
   const count = turnsContinueCounts.get(sessionId) || 0
   const decision = decideTurnsContinue({ count, max: MAX_TURNS_AUTO_CONTINUE })
@@ -195,7 +228,7 @@ export function autoResumeOnTurns(sessionId: string, objective: Objective): Turn
   }
 
   turnsContinueCounts.set(sessionId, count + 1)
-  console.log(`[session-manager] Auto-continuing objective ${objective.id} (session ${sessionId}) after max_turns (attempt ${count + 1}/${MAX_TURNS_AUTO_CONTINUE})`)
+  console.log(`[session-manager] Auto-continuing objective ${objective.id} (session ${sessionId}, ${engine}) after max_turns (attempt ${count + 1}/${MAX_TURNS_AUTO_CONTINUE})`)
   noteStartReason(objective.id, 'turns_continue', 'auto-resume')
   sendFollowUp(sessionId, TURNS_RESUME_MESSAGE, objective)
   return 'continued'

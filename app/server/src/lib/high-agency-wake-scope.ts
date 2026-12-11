@@ -151,7 +151,7 @@ export function wakeMayActOnCard(wake: HighAgencyWake, targetId: number, db: Dat
  * card must sit in `scope.workspace`. Nothing else is consulted, so the two
  * kinds of wake cannot drift apart.
  */
-export function botMayActOnOwnCard(scope: { slug: string; workspace: string }, targetId: number, db: Database.Database): { ok: true } | { ok: false; reason: WakeCardRefusal } {
+export function botMayActOnOwnCard(scope: { slug: string; workspace: string }, targetId: number, db: Database.Database, opts: { approval?: boolean } = {}): { ok: true } | { ok: false; reason: WakeCardRefusal } {
   const wake = scope
   try {
     const row = db
@@ -159,7 +159,8 @@ export function botMayActOnOwnCard(scope: { slug: string; workspace: string }, t
       .get(targetId) as { id: number; workspace: string | null; owner_bot: string | null; agent_context: string | null; deleted_at: string | null } | undefined
     if (!row || row.deleted_at) return { ok: false, reason: 'not_found' }
     if ((row.workspace || '').trim() !== wake.workspace) return { ok: false, reason: 'other_workspace' }
-    if (!ownerHasSlug(cardOwnerBot(row, db), wake.slug)) return { ok: false, reason: 'not_owned' }
+    // `approval` (obj 902860): a merge check never counts an automatically matched role slug.
+    if (!ownerHasSlug(cardOwnerBot(row, db), wake.slug, opts)) return { ok: false, reason: 'not_owned' }
     return { ok: true }
   } catch {
     return { ok: false, reason: 'not_found' }

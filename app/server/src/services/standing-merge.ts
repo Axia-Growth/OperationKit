@@ -344,7 +344,7 @@ async function attemptCard(
   // Only the bot's OWN card, in a workspace the bot may use (same gate as chat).
   const workspace = (card.workspace || '').trim()
   const own = bits.botMayUseWorkspace(slug, workspace)
-    ? bits.botMayActOnOwnCard({ slug, workspace }, card.id, db)
+    ? bits.botMayActOnOwnCard({ slug, workspace }, card.id, db, { approval: true })
     : ({ ok: false, reason: 'other_workspace' } as const)
   if (!own.ok) {
     denyAudit(db, card, g, slug, `grant_merge:${own.reason}`, message)

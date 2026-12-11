@@ -105,7 +105,7 @@ async function press(el: HTMLElement) {
 /** The one exclusion with a switch. */
 const EXCLUSIONS = ['Billing']
 /** Never part of Full access: listed, with no switch at all. */
-const NEVER = ['Secret values', 'Minting or revoking keys', 'DNS and Cloudflare Access']
+const NEVER = ['Shared secrets and secret stores', 'Minting or revoking keys', 'DNS and Cloudflare Access']
 
 describe('Full access section', () => {
   it('lists secret values, keys, DNS / Cloudflare Access and protected pull requests as always blocked, with no switch, on or off', async () => {

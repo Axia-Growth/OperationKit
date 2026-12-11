@@ -3,7 +3,10 @@
 // Full access makes a bot a workspace-wide operator, so four kinds of action
 // are never part of it (shared/full-access.ts):
 //
-//   secret_values — using secrets (the secrets broker, secret stores)   PERMANENT
+//   secret_values — secret stores and Shared secrets                    PERMANENT
+//                   (a plain broker call with a Workspace secret follows the
+//                   bot's own SECRET ACCESS SWITCH instead, obj 902855: Full
+//                   access neither grants nor removes it)
 //   keys          — minting, rotating or revoking keys and tokens       PERMANENT
 //   dns_access    — DNS records and Cloudflare Access                   PERMANENT
 //   billing       — billing, payments, subscriptions                    one switch, off by default
@@ -25,6 +28,7 @@
 // which is one click, where a missed one is a bot changing DNS.
 import { type FullAccessExclusion } from '@operationkit/shared'
 import { exclusionAllowed, fullAccessActive, refuseExclusion } from './bot-full-access.js'
+import { botSecretsSwitch } from './bot-secret-access.js'
 
 export interface OutboundCall {
   /** What to call it in a refusal, e.g. `secret_http POST api.stripe.com`. */
@@ -165,7 +169,8 @@ export interface ExclusionGateInput {
  *
  * Returns null when the call may go ahead: the bot has no Full access in this
  * workspace (this file does not apply to it), or the call falls under no
- * exclusion, or the only exclusion it falls under is billing and that switch is on.
+ * exclusion, or the only exclusion it falls under is billing and that switch is on,
+ * or it is a plain broker call and the bot's secret access switch is on here.
  *
  * Otherwise returns the refusal text, with the refusal ALREADY written to the
  * audit log (one row per exclusion that was off).
@@ -173,10 +178,19 @@ export interface ExclusionGateInput {
 export function exclusionGate(input: ExclusionGateInput): string | null {
   const now = input.now ?? new Date()
   if (!input.workspace || !fullAccessActive(input.slug, input.workspace, now)) return null
-  const blocked = classifyOutbound(input.call).filter(x => !exclusionAllowed(input.slug, input.workspace, x, now))
+  // obj 902855: "this call uses a broker secret" is no longer a Full access wall by itself. When
+  // that is the ONLY thing that makes the call `secret_values` (no secret store host, connector or
+  // tool), the bot's own secret access switch decides, the same switch a bot without Full access
+  // answers to. Keys, DNS / Cloudflare Access, billing and secret stores are judged as before.
+  const brokerUseOnly = !classifyOutbound({ ...input.call, usesSecret: false, secretNames: [] }).includes('secret_values')
+  const secretsOn = brokerUseOnly && botSecretsSwitch(input.slug, input.workspace).enabled
+  const blocked = classifyOutbound(input.call).filter(x => (x === 'secret_values' && secretsOn ? false : !exclusionAllowed(input.slug, input.workspace, x, now)))
   if (blocked.length === 0) return null
   const messages = blocked.map(x =>
-    refuseExclusion({ slug: input.slug, botName: input.botName, workspace: input.workspace, exclusion: x, what: input.call.what, actorUserId: input.userId ?? null }),
+    refuseExclusion({
+      slug: input.slug, botName: input.botName, workspace: input.workspace, exclusion: x, what: input.call.what, actorUserId: input.userId ?? null,
+      secretsSwitchOff: x === 'secret_values' && brokerUseOnly,
+    }),
   )
   return messages[0]
 }

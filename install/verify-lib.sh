@@ -28,3 +28,21 @@ ok_verify_card_json() {
     description: ("This is an automated install check. Reply with exactly this text and nothing else, then stop: " + $m + ". Do not create or edit any files.")
   }'
 }
+
+# ok_verify_card_diagnosis OUTPUT_FILE CARD_JSON DISK_PCT — why the test card
+# gave no answer (obj 902838: deploy #17 rolled back on "FAIL test card #902828:
+# no answer within 600s" and nobody could tell why). Prints one line:
+#   usage limit: yes|no; disk full: yes|no (NN% used)
+# Usage limit = the card's output or row names a seat/usage/rate limit. Disk full
+# = the card was parked waiting for disk, its output says the disk is full, or
+# the filesystem is at 95% or more. PURE apart from reading the two inputs.
+ok_verify_card_diagnosis() {
+  local out=${1:-/dev/null} card=${2:-} pct=${3:-} limit=no disk=no
+  local text; text="$(cat "$out" 2>/dev/null || true) $card"
+  if grep -qiE 'usage limit|rate[ _-]?limit|limit reached|hit your( usage)? limit|out of (extra )?usage|(5-hour|five-hour|weekly) limit|"limit_state" *: *"(5h|weekly)"' <<<"$text"; then limit=yes; fi
+  if grep -qiE 'no space left on device|ENOSPC|disk[ _-]?full|waiting_for_disk|low_disk' <<<"$text"; then disk=yes; fi
+  if [[ "$pct" =~ ^[0-9]{1,3}$ ]] && [ "$pct" -ge 95 ]; then disk=yes; fi
+  printf 'usage limit: %s; disk full: %s' "$limit" "$disk"
+  [[ "$pct" =~ ^[0-9]{1,3}$ ]] && printf ' (%s%% used)' "$pct"
+  return 0
+}

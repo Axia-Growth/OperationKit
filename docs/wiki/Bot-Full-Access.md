@@ -22,6 +22,7 @@ In the workspace where it is on, and nowhere else, the bot may:
 | Comment on any card | `card_comment` (the worker is woken to read it) |
 | Restart any card | `card_restart` |
 | Ask for an AI review of its OWN card (obj 901457) | `card_request_review`: only a card the bot owns (`cardOwnerBot`), in review with a PR and no verdict, inside the review bounce cap (`AI_REVIEW_ITERATION_CAP`, 2 rounds). Same service as `POST /api/internal/ai-review/request` (`requestAiReview`); the work is not re-run |
+| Withdraw a stale "Needs secret" request on a card in the workspace (obj 902874) | `card_withdraw_secret_request {id, names, note?}`: removes exact pending names from the card's request list and from Needs you. Names only: it never reads, saves or changes a secret or secret access, and does not restart the card. See [Request-Secret](./Request-Secret.md) |
 | Read and write the whole workspace knowledge base | the ordinary `search`, `list_folders`, `read_file`, `write_doc`, now over the workspace's whole folder, not just the bot's `knowledge_folders` |
 | Read and edit workflows | `workflow_list`, `workflow_read`, `workflow_save_draft` (a draft; publishing stays the owner's click) |
 | Read and edit scheduled tasks | `routine_list`, `routine_read`, `routine_update` (schedule, on/off, an AI task's title and brief) |
@@ -87,7 +88,7 @@ one is a switch:
 
 | Kind | Covers | Can it be switched on? |
 |---|---|---|
-| Secret values | Using secrets through the secrets broker (`secrets_list`, `secret_http`), Shared secrets included, and connectors to secret stores. | **Never.** No switch. |
+| Shared secrets and secret stores | Shared (install-wide) secrets and connectors to secret stores (a vault, a password manager). | **Never.** No switch. |
 | Minting or revoking keys | Calls that create, rotate or revoke keys and tokens at a provider. | **Never.** No switch. |
 | DNS and Cloudflare Access | DNS providers and Cloudflare (the whole Cloudflare API), by host, path, secret name or connector. | **Never.** No switch. |
 | Billing | Billing, payment and subscription systems, by host, path, secret name or connector. | Yes: one switch, **off by default**, back to off whenever Full access goes off. |
@@ -100,10 +101,20 @@ the audit log (`exclusion_refused`).
 
 What this means in practice:
 
-- Full access **never adds the `secrets` tool**. In a workspace where the bot
-  has Full access, every `secrets_list` / `secret_http` call is refused, even
-  when the bot's own file lists `secrets`. Because every broker call uses a
-  secret, the Billing switch only opens billing **connectors** (MCP).
+- **Workspace secrets are a separate switch (obj 902855).** Full access neither
+  adds nor removes the `secrets` tools. Whether the bot may use this workspace's
+  secrets by name is its own **Secrets** switch (the agent's Settings, Autonomy;
+  table `agent_chat_bot_secret_switch`, no row = on). Switching Full access on
+  never grants secret access and never removes a secret an admin gave the bot.
+  With the Secrets switch off, every `secrets_list` / `secret_http` call is
+  refused and logged and the tools are not offered. With it on, a broker call
+  still stops at the walls in the table above: keys and DNS / Cloudflare Access
+  always, billing unless its switch is on.
+- **Installs that had Full access on before this change:** secrets were blocked
+  for those bots, so a one-time, additive migration
+  (`bot_secret_switch_decouple_full_access_v1`) wrote the Secrets switch as
+  **off** for each such bot and workspace. Nothing widens: an admin switches it
+  on when they want it. See [Autonomy Ladder](./Autonomy-Ladder.md).
 - A bot that has Full access in **any** workspace never reaches a **Shared**
   (install-wide) secret, in any chat: Shared names are left out of
   `secrets_list` and a `secret_http` call that names one is refused and logged.

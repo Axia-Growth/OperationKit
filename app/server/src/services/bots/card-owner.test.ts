@@ -7,7 +7,7 @@ import Database from 'better-sqlite3'
 // check, and the wake brief's "your cards" filter (?owned_by_bot=).
 // Private in-memory DB per test; every function gets the handle explicitly.
 
-const { cardIdsOwnedByBot, cardOwnerBot } = await import('./card-owner.js')
+const { cardIdsOwnedByBot, cardOwnerBot, ownerHasSlug } = await import('./card-owner.js')
 const { reviewHighAgencyWork } = await import('../high-agency-supervisor.js')
 const { botApprovalEligibility } = await import('../bot-close-eligibility.js')
 const { setObjectiveCeiling, recordSpend } = await import('../job-accounting.js')
@@ -167,5 +167,43 @@ describe('edges of the rule', () => {
   it('blank values own nothing', () => {
     expect(cardOwnerBot({ id: 1, owner_bot: '  ', agent_context: '' }, db, { chatBots: CHAT_BOTS })).toBeNull()
     expect(cardOwnerBot({ id: 1, owner_bot: null, agent_context: null }, db, { chatBots: CHAT_BOTS })).toBeNull()
+  })
+})
+
+// L-27 B7 part 4 (obj 902860): a built-in role resolves to the one installed
+// agent, so a card named for the role is that agent's card for wakes and
+// routing. It is NEVER enough for an approval: only an explicit
+// settings.bot_agent_slugs entry is.
+describe('built-in roles and the ownership rule (obj 902860)', () => {
+  const chatBots = [...CHAT_BOTS, { slug: 'acme-co-cto', name: 'Acme CTO' }]
+  const roleCard = { id: 900, owner_bot: 'CTO', agent_context: null }
+
+  it('a card owned by the role is the installed agent\'s card, marked as an automatic match', () => {
+    const owner = cardOwnerBot(roleCard, db, { chatBots })!
+    expect(owner).toMatchObject({ botId: 'Grok: CTO', slugs: ['your-org-cto', 'acme-co-cto'], autoSlugs: ['acme-co-cto'] })
+    expect(ownerHasSlug(owner, 'acme-co-cto')).toBe(true)
+    expect(cardIdsOwnedByBot(db, 'acme-co-cto', [roleCard], { chatBots })).toEqual([900])
+  })
+
+  it('the automatic match never counts for an approval (merge, Full Auto)', () => {
+    const owner = cardOwnerBot(roleCard, db, { chatBots })
+    expect(ownerHasSlug(owner, 'acme-co-cto', { approval: true })).toBe(false)
+    // A card the agent owns under its own slug is unaffected.
+    const own = cardOwnerBot({ id: 901, owner_bot: null, agent_context: 'acme-co-cto' }, db, { chatBots })
+    expect(ownerHasSlug(own, 'acme-co-cto', { approval: true })).toBe(true)
+  })
+
+  it('an explicit settings.bot_agent_slugs entry is not an automatic match: it counts everywhere, as before', () => {
+    db.prepare("INSERT INTO settings (key, value) VALUES ('bot_agent_slugs', ?)").run(JSON.stringify({ CTO: ['acme-co-cto'] }))
+    const owner = cardOwnerBot(roleCard, db, { chatBots })!
+    expect(owner.autoSlugs).toBeUndefined()
+    expect(ownerHasSlug(owner, 'acme-co-cto', { approval: true })).toBe(true)
+  })
+
+  it('no installed agent for the role: the card has a named owner with no chat agent, and nobody is guessed', () => {
+    const owner = cardOwnerBot(roleCard, db, { chatBots: CHAT_BOTS })!
+    expect(owner).toMatchObject({ botId: 'Grok: CTO', slugs: ['your-org-cto'] })
+    expect(owner.autoSlugs).toBeUndefined()
+    expect(cardIdsOwnedByBot(db, 'sales-bot', [roleCard], { chatBots: CHAT_BOTS })).toEqual([])
   })
 })

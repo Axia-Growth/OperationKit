@@ -152,3 +152,42 @@ describe('DecisionPopup auto-advance (obj 902470)', () => {
     expect(document.body.textContent).not.toContain('Moving on in a moment')
   }, 15000)
 })
+
+/* obj 902848 (L-27 B2) — the pop-up carries the card's verification strip, so
+   the person can check the PR, its checks, the AI review and ARTIFACT.md before
+   answering, without opening the card. A decision about a loop as a whole (no
+   card) has nothing to verify and shows no strip. */
+describe('DecisionPopup — the verification strip (obj 902848)', () => {
+  const verification = (id: number) => ({ objective_id: id, status: 'review', prs: [{ number: 77, url: 'https://github.com/acme/app/pull/77', repo: 'acme/app', title: 'The work', state: 'open', checks: { state: 'failed', failed: ['gate'], pending: [], merge_state: 'BLOCKED', checked_at: '2026-12-11T06:00:00Z' } }], review: { verdict: 'fail', findings: '[FAIL] The export button does nothing.', findings_truncated: false, pending: false, iteration: 1, head_sha: null }, artifact: { exists: true, preview: '# Delivered', truncated: false, size: 11, modified_at: null } })
+
+  it('shows the card\'s PR, checks, AI review and ARTIFACT.md, compact first and expandable', async () => {
+    const asked: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      asked.push(String(url))
+      const m = String(url).match(/\/objectives\/(\d+)\/verification$/)
+      return m ? json(200, verification(Number(m[1]))) : json(404, { error: 'not mocked' })
+    }))
+    await render(popup({ item: item(1), onAdvance: () => {} }))
+    await until(() => !!document.querySelector('[data-testid="verification-strip"]'))
+    const strip = document.querySelector('[data-testid="decision-popup"] [data-testid="verification-strip"]')!
+    expect(strip.getAttribute('data-objective-id')).toBe('901')
+    expect(asked.filter(u => u.includes('/verification'))).toEqual(['/api/objectives/901/verification'])
+    expect([...strip.querySelectorAll('[data-chip]')].map(c => c.textContent)).toEqual(['PR 77 open, not merged', '1 check failed', 'AI review failed', 'ARTIFACT.md'])
+    expect(strip.querySelector('[data-testid="verification-details"]')).toBeNull()
+    await click(strip.querySelector('[data-testid="verification-toggle"]'))
+    expect(strip.querySelector('[data-testid="verification-findings"]')!.textContent).toBe('[FAIL] The export button does nothing.')
+    expect(strip.querySelector('[data-testid="verification-pr"]')!.textContent).toContain('Failed: gate')
+    // It only shows: the pop-up's own answer buttons are still the only actions that decide.
+    expect(button('Approve recommended')).not.toBeNull()
+  })
+
+  it('a decision with no card shows no strip and asks for none', async () => {
+    const fetchMock = vi.fn(async () => json(404, { error: 'not mocked' }))
+    vi.stubGlobal('fetch', fetchMock)
+    const loopOnly = { ...item(2), card: null, decision: { ...decision(2), objective_id: null, loop_id: 5 } } as unknown as QueueItem
+    await render(popup({ item: loopOnly, onAdvance: () => {} }))
+    await wait(0)
+    expect(document.querySelector('[data-testid="verification-strip"]')).toBeNull()
+    expect(fetchMock.mock.calls.some(c => String((c as unknown[])[0]).includes('/verification'))).toBe(false)
+  })
+})

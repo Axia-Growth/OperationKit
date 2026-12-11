@@ -6,9 +6,11 @@ import { jailEnabled } from './session-jail.js'
 import { CODEX_HOME_DIR, GROK_HOME_DIR } from './session-spawn-command.js'
 import { antigravityAuthAvailable, antigravityTokenFile } from './antigravity-engine.js'
 import { registerEngineConnectedCheck } from './engine-connected.js'
+import { registerRuntimeWaitSource } from './runtime-wait.js'
 import {
   applyGoodTurn,
   applySeatFailure,
+  availableSeats,
   pickSeat,
   seatHealth,
   seatKind,
@@ -562,6 +564,21 @@ export function pickSeatOfKind(kind: AccountKind, filter?: (account: AccountSlot
 }
 
 /**
+ * Pick a healthy seat for a short-lived chat turn (obj 902680). Unlike a jailed
+ * board card, an Antigravity chat turn stages a fresh read-only copy of the
+ * seat's `~/.gemini` into a throwaway per-turn HOME and never writes back, so
+ * it can share a Google AI seat with a running card instead of failing while a
+ * card is active. Health, enabled state and credential checks still apply.
+ */
+export function pickChatSeatOfKind(kind: AccountKind, filter?: (account: AccountSlot) => boolean): AccountSlot | null {
+  loadState()
+  const seats = state.accounts.filter(a => kind !== 'claude' || isClaudeRotationSlot(a))
+  const opts = pickOptions(kind, filter)
+  if (kind === 'antigravity') opts.exclusive = () => false
+  return pickSeat(seats, opts)
+}
+
+/**
  * Is at least one seat of this engine CONNECTED (enabled, credential present)?
  * Health is not part of it: a cooling-down seat is still connected. Drives
  * whether the model pickers list Gemini 4 Neon (obj 901948).
@@ -648,6 +665,11 @@ export function recordSessionStart(accountId: string, sessionId: string): void {
   if (isNewlyTracked && !alreadyCountedToday) {
     account.sessionsToday++
   }
+  // obj 902850: a worker session that got a seat is no longer waiting for one.
+  // Dropping the queue entry here keeps "Waiting for seat" truthful however the
+  // card was started (the drain, a person, a follow-up).
+  const worker = /^cc-(\d+)-\d+$/.exec(sessionId)
+  if (worker) removeQueuedSession(Number(worker[1]), false)
   saveState()
   console.log(`[account-router] Session ${sessionId} started on account ${accountId} (${account.label}). Active: ${account.activeSessions.length}, Today: ${account.sessionsToday}`)
 }
@@ -723,6 +745,32 @@ export function claudePoolSummary(filter?: (account: AccountSlot) => boolean, no
     // The legacy server-token seat is only a fallback while no pasted seat
     // exists; dormant, it is not an account anyone would count.
     if (a.id === SANDBOX_ACCOUNT_ID && !seatCredentialUsable(a)) continue
+    out.total++
+    if (health === 'cooling_down' || health === 'credits_exhausted') {
+      out.limited++
+      if (health === 'cooling_down') {
+        const t = Date.parse(a.rateLimitResetsAt!)
+        if (earliest === null || t < earliest) earliest = t
+      }
+    } else if (health !== 'healthy' || !seatCredentialUsable(a)) out.signedOut++
+    else out.available++
+  }
+  out.earliestReset = earliest === null ? null : new Date(earliest).toISOString()
+  return out
+}
+
+/**
+ * Where the Google AI (Antigravity) seat pool stands, in counts only (obj 902680)
+ * — drives plain-language chat error messages when no Google AI seat can answer.
+ */
+export function antigravityPoolSummary(filter?: (account: AccountSlot) => boolean, now = Date.now()): ClaudePoolSummary {
+  loadState()
+  const out: ClaudePoolSummary = { total: 0, available: 0, limited: 0, signedOut: 0, earliestReset: null }
+  let earliest: number | null = null
+  for (const a of state.accounts) {
+    if (seatKind(a) !== 'antigravity' || (filter && !filter(a))) continue
+    const health = seatHealth(a, now)
+    if (health === 'disabled') continue
     out.total++
     if (health === 'cooling_down' || health === 'credits_exhausted') {
       out.limited++
@@ -1043,6 +1091,38 @@ export function dequeueSession(): QueuedSession | null {
   const next = state.queue.shift()!
   saveState()
   return next
+}
+
+/** obj 902840: is this card queued for a seat (all seats of its engine were busy or limited)? */
+export function isQueuedForSeat(objectiveId: number): boolean {
+  return state.queue.some(q => q.objectiveId === objectiveId)
+}
+
+/** obj 902850: when the card started waiting for a seat (ISO), or null when it is not waiting. */
+export function seatQueuedSince(objectiveId: number): string | null {
+  return state.queue.find(q => q.objectiveId === objectiveId)?.queuedAt ?? null
+}
+
+registerRuntimeWaitSource({ seatQueuedSince })
+
+/** obj 902850: take one card out of the seat queue wherever it sits. True when it was queued. */
+export function removeQueuedSession(objectiveId: number, persist = true): boolean {
+  const i = state.queue.findIndex(q => q.objectiveId === objectiveId)
+  if (i < 0) return false
+  state.queue.splice(i, 1)
+  if (persist) saveState()
+  return true
+}
+
+/**
+ * obj 902850: how many NEW sessions could start on this engine right now. The
+ * same test `pickSeatOfKind` applies (healthy, usable credential, and an
+ * exclusive CLI login that is not already in use), counted instead of picked.
+ */
+export function freeSeatCount(kind: AccountKind): number {
+  loadState()
+  const seats = state.accounts.filter(a => kind !== 'claude' || isClaudeRotationSlot(a))
+  return availableSeats(seats, pickOptions(kind)).length
 }
 
 export function getQueueDepth(): number {
@@ -1437,30 +1517,73 @@ let drainTimer: ReturnType<typeof setInterval> | null = null
 
 export type DrainCallback = (objectiveId: number) => void
 
-export function startQueueDrain(onReady: DrainCallback): void {
+/**
+ * Which engines a queued card could start on, in order of preference (its own
+ * engine first, then any failover engine its policy allows). `null` = unknown
+ * card: it is treated as a Claude card, as every queued card was before.
+ */
+export type DrainEngineResolver = (objectiveId: number) => readonly AccountKind[] | null
+
+/**
+ * Pure (obj 902850): which queued cards to release this tick.
+ *
+ * Before, the drain counted free seats across ALL engines and popped that many
+ * cards off the front of the queue. With only Claude seats free, a waiting
+ * Codex or Gemini card was popped, failed to start (its own seats were still
+ * busy) and re-queued, every 30 seconds, while a Claude card behind it waited.
+ * Now each card is released only when an engine it can run on has a free seat,
+ * each release uses one seat of that engine's budget, and a card whose engine
+ * has none stays where it is in the queue (its place is kept).
+ */
+export function planQueueDrain(
+  queue: readonly QueuedSession[],
+  enginesOf: DrainEngineResolver,
+  freeSeats: (kind: AccountKind) => number,
+): number[] {
+  const budget = new Map<AccountKind, number>()
+  const left = (k: AccountKind): number => {
+    if (!budget.has(k)) budget.set(k, Math.max(0, freeSeats(k)))
+    return budget.get(k)!
+  }
+  const release: number[] = []
+  for (const q of queue) {
+    let engines: readonly AccountKind[] | null = null
+    try { engines = enginesOf(q.objectiveId) } catch { engines = null }
+    const candidates = engines && engines.length > 0 ? engines : (['claude'] as const)
+    const engine = candidates.find(k => left(k) > 0)
+    if (!engine) continue
+    budget.set(engine, left(engine) - 1)
+    release.push(q.objectiveId)
+  }
+  return release
+}
+
+/** One drain pass. Exported for tests; the timer below calls it every 30s. */
+export function drainQueueOnce(
+  onReady: DrainCallback,
+  enginesOf: DrainEngineResolver = () => null,
+  freeSeats: (kind: AccountKind) => number = freeSeatCount,
+): number[] {
+  if (state.queue.length === 0) return []
+  // Fan out: up to one queued card per free seat of an engine it can run on.
+  // onReady → startSession re-picks the seat itself and re-enqueues if the pool
+  // filled meanwhile, so a batch can never exceed real capacity.
+  const release = planQueueDrain(state.queue, enginesOf, freeSeats)
+  for (const objectiveId of release) {
+    if (!removeQueuedSession(objectiveId)) continue
+    console.log(`[account-router] Draining queue: objective ${objectiveId} (${state.queue.length} remaining)`)
+    onReady(objectiveId)
+  }
+  return release
+}
+
+export function startQueueDrain(onReady: DrainCallback, enginesOf?: DrainEngineResolver): void {
   if (drainTimer) return
-
   drainTimer = setInterval(() => {
-    if (state.queue.length === 0) return
-
-    // Fan out: release up to one queued objective per currently-available account
-    // each tick, instead of a single objective total. The old 1-per-30s drain
-    // serialized recovery — a 12-deep backlog took 6 minutes just to *start* even
-    // when all 5 accounts had freed up at once, fighting "everything in parallel".
-    // onReady → startSession re-picks the account itself and re-enqueues if the
-    // pool fills, so a batch can never exceed real capacity; it just stops the
-    // dribble. Sizing the batch to available-account count avoids a thundering
-    // herd that would instantly re-cook the pool.
-    const availableCount = state.accounts.filter(a => isAccountAvailable(a)).length
-    if (availableCount === 0) return // still all exhausted
-
-    let released = 0
-    while (state.queue.length > 0 && released < availableCount) {
-      const queued = dequeueSession()
-      if (!queued) break
-      console.log(`[account-router] Draining queue: objective ${queued.objectiveId} (${released + 1}/${availableCount} this tick, ${state.queue.length} remaining)`)
-      onReady(queued.objectiveId)
-      released++
+    try {
+      drainQueueOnce(onReady, enginesOf)
+    } catch (err) {
+      console.error('[account-router] Queue drain tick failed:', err)
     }
   }, 30_000) // check every 30s
 

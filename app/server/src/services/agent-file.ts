@@ -66,7 +66,7 @@ export const AGENT_COLOUR_TOKENS: Record<AgentColour, { tw: string; hex: string 
   grey: { tw: 'bg-agent-general', hex: '#8C8A92' },
 }
 
-export const AGENT_PROVIDERS = ['claude', 'anthropic', 'openai', 'xai', 'openai-compatible', 'demo'] as const
+export const AGENT_PROVIDERS = ['claude', 'anthropic', 'openai', 'xai', 'gemini', 'openai-compatible', 'demo'] as const
 export type AgentProvider = (typeof AGENT_PROVIDERS)[number]
 
 /**
@@ -82,7 +82,10 @@ export const AGENT_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,40}$/
 const TOOL_RE = /^[a-z0-9][a-z0-9_.:-]{0,63}$/
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
 const FOLDER_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]*$/
-const MAX_PROMPT = 20000
+// obj 902853: was 20,000. The built-in Dev agent's own instructions are about
+// 34,000 characters, so it could not be saved from the edit form (or exported
+// and pasted back). The whole file is still capped at 200 KB.
+export const MAX_PROMPT = 60000
 
 const KNOWN_KEYS = new Set([
   'name', 'slug', 'description', 'avatar', 'colour', 'color', 'system_prompt',

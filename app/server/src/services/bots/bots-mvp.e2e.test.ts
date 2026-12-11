@@ -293,6 +293,59 @@ describe('G6 — artifact text reaching the thread is redacted', () => {
   })
 })
 
+describe('obj 902872 — a job result ends with links, never a bare URL', () => {
+  const withBase = <T,>(fn: () => T): T => {
+    const prev = process.env.CC_PUBLIC_URL
+    process.env.CC_PUBLIC_URL = 'https://ok.test'
+    try { return fn() } finally {
+      if (prev === undefined) delete process.env.CC_PUBLIC_URL
+      else process.env.CC_PUBLIC_URL = prev
+    }
+  }
+  const bareUrlLine = /^(?!\[).*https?:\/\/\S+\s*$/m
+
+  it('the card and the pull request are markdown links on their own last lines', () => {
+    const body = withBase(() => buildThreadBody('completed', { objective_id: 902672, title: 'Report', status: 'done', pr_url: 'https://github.com/acme/app/pull/7', summary: 'Built it.' }))
+    const lines = body.split('\n')
+    expect(lines[0]).toBe('Your job finished — card #902672 "Report".')
+    expect(lines.slice(-3)).toEqual(['[Open pull request](https://github.com/acme/app/pull/7)', '', '[Open card #902672](https://ok.test/o/902672)'])
+    expect(body).not.toContain('Open the card:')
+    expect(body).not.toContain('Pull request:')
+    expect(body).not.toMatch(bareUrlLine)
+  })
+
+  it('every kind of result carries the card link; no pull request line without a pull request', () => {
+    for (const kind of ['completed', 'blocked', 'clarification'] as const) {
+      for (const summary of ['Something happened.', null]) {
+        const body = withBase(() => buildThreadBody(kind, { objective_id: 12, title: 'T', status: 'cancelled', pr_url: null, summary }))
+        expect(body.split('\n').at(-1)).toBe('[Open card #12](https://ok.test/o/12)')
+        expect(body).not.toContain('Open pull request')
+        expect(body).not.toMatch(bareUrlLine)
+      }
+    }
+  })
+
+  it('a pull request value that is not a web link is left out, not written as text', () => {
+    const body = withBase(() => buildThreadBody('completed', { objective_id: 12, title: 'T', status: 'done', pr_url: 'javascript:alert(1)', summary: 'Done.' }))
+    expect(body).not.toContain('javascript:')
+    expect(body.split('\n').at(-1)).toBe('[Open card #12](https://ok.test/o/12)')
+  })
+
+  it('the delivered message carries the card id the chat control needs', () => {
+    const job = fileJob()
+    expect(job.ok).toBe(true)
+    if (!job.ok) return
+    getDb().prepare('UPDATE objectives SET last_session_summary = ? WHERE id = ?').run('All done.', job.objectiveId)
+    transition(job.objectiveId, 'done')
+    runBotThreadDeliveryTick(getDb())
+    const delivered = threadMessages().find(m => (m.meta ?? '').includes(`"bot_job":${job.objectiveId}`))
+    expect(delivered).toBeTruthy()
+    expect(JSON.parse(delivered!.meta!).bot_job).toBe(job.objectiveId)
+    expect(delivered!.content).toMatch(new RegExp(`\\[Open card #${job.objectiveId}\\]\\(https?://[^)]+/o/${job.objectiveId}\\)$`))
+    expect(delivered!.content).not.toContain('Open the card:')
+  })
+})
+
 describe('G7 — completion is delivered exactly once', () => {
   it('a replayed done event produces ONE delivery and ONE message', () => {
     const job = fileJob()

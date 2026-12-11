@@ -20,6 +20,7 @@ import { api } from '../../lib/api'
 import { Alert, Badge, Button, Card, Skeleton } from '../ui'
 import { Switch } from '../ui/Switch'
 import { errText, formatDateTime } from '../../lib/format'
+import { DeliveryLoopSection } from './DeliveryLoopSection'
 
 export interface FullAutoMergeGrant {
   id: number
@@ -104,7 +105,7 @@ export function SettingsFullAuto() {
           {state?.copy.ships_off ?? 'Off by default. Turning it on does not switch on install-wide auto-merge, auto-deploy, the code-health job or the knowledge curator, and it never deploys.'}
         </p>
         <p className="text-xs text-fg-3" data-testid="full-auto-not-full-access">
-          {state?.copy.not_full_access ?? 'Full Auto is not Full access: Full access gives a bot extra tools; Full Auto gives no one new tools or keys, it only stops everyday asks while that bot works in this workspace.'}
+          {state?.copy.not_full_access ?? "Full Auto is one of the switches behind an agent's autonomy level (open the agent, Settings, Autonomy, to see or change the level in one place). It gives no one new tools or keys: it only stops everyday asks while that agent works in this workspace."}
         </p>
         {error && <Alert tone="alarm">{error}</Alert>}
         {state && !state.can_manage && (
@@ -154,7 +155,7 @@ export function SettingsFullAuto() {
                 )}
               </div>
               {w.bots.length === 0 ? (
-                <p className="text-sm text-fg-3">No bot works in this workspace yet. Give a bot this workspace in Bots → the bot → Settings → Workspace access.</p>
+                <p className="text-sm text-fg-3">No agent works in this workspace yet. Give an agent this workspace in Agents → the agent → Settings → Workspace access.</p>
               ) : (
                 <ul className="divide-y divide-line rounded-md border border-line" aria-label={`Full Auto by bot in ${w.name}`}>
                   {w.bots.map(b => (
@@ -200,6 +201,8 @@ export function SettingsFullAuto() {
           </p>
         </Card>
       )}
+
+      {state?.can_manage && <DeliveryLoopSection />}
     </div>
   )
 }
