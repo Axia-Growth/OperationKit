@@ -6,7 +6,7 @@
 import { getDb } from '../../db/index.js'
 import { createDraft, type EmailDraft, type EventDraft } from './connectors.js'
 import { callerForChat, executeHttp, listForCaller, recordBrokerUse } from '../secrets-broker.js'
-import { botSecretGrants } from './bot-secret-access.js'
+import { botHasSecretsAccessInWorkspace, botSecretGrants, botSecretsSwitch } from './bot-secret-access.js'
 import { rateLimit } from '../file-access.js'
 import { userHasWorkspace } from '../../middleware/workspace.js'
 import { webFetch, webSearch, WebToolError } from './web-tools.js'
@@ -15,6 +15,7 @@ import { activeHelpers } from '../loops/core.js'
 import { fullAccessActive, fullAccessAnywhere, refuseExclusion } from './bot-full-access.js'
 import { exclusionGate, type OutboundCall } from './full-access-exclusions.js'
 import { loopForChatTool } from './loop-tools.js'
+import { replyWakesEnabled } from './bot-reply-wakes.js'
 import {
   BotMessageRefused,
   conversationInScope,
@@ -126,7 +127,7 @@ export async function runBotMessageTool(ctx: ToolContext, fnName: string, args: 
 
   if (fnName === 'message_bot') {
     if (!ctx.workspace && !args.conversation_id && !args.workspace) throw new ToolUseError(noWorkspaceMessage(ctx))
-    const loop = args.loop_id == null || args.loop_id === '' ? null : loopForChatTool(ctx, args.loop_id, 'member')
+    const loop = args.loop_id == null || args.loop_id === '' ? null : loopForChatTool(ctx, args.loop_id)
     try {
       const lane = ctx.lane ?? { kind: 'main' as const }
       const r = sendBotMessage({
@@ -142,6 +143,9 @@ export async function runBotMessageTool(ctx: ToolContext, fnName: string, args: 
         origin: ctx.botWake ? null : { userId: ctx.userId, agentSlug: ctx.agent.slug, threadId: lane.kind === 'thread' ? lane.id : null },
         wake: ctx.botWake ?? null,
         loop: loop ? { id: loop.id, workspace: loop.workspace, members: [loop.owner_bot, ...activeHelpers(getDb(), loop.id)] } : null,
+        // obj 902860: only an ordinary chat turn is woken by the reply; the count of
+        // automatic turns in a row travels with the message so a chain cannot restart.
+        wakeAsker: ctx.botWake || ctx.cardWake ? null : { autoHop: ctx.followup && !ctx.followup.personSpoke ? ctx.followup.hop : 0 },
       })
       return {
         result: {
@@ -153,7 +157,7 @@ export async function runBotMessageTool(ctx: ToolContext, fnName: string, args: 
           status: 'queued',
           note: ctx.botWake
             ? `${r.recipient.name} will answer on bot conversation #${r.conversation.id}; read it later with read_bot_conversation.`
-            : `${r.recipient.name} is being woken now. Its reply will be posted into this chat when it arrives. Tell the person you asked it and that the answer will appear here.`,
+            : `${r.recipient.name} is being woken now. Its reply will be posted into this chat when it arrives${replyWakesEnabled() && !loop && !ctx.cardWake ? ', and you are then woken once in this chat to carry on with it' : ''}. Tell the person you asked it and that the answer will appear here.`,
         },
         summary: `${r.created ? 'Messaged' : 'Followed up with'} ${r.recipient.name} in ${r.conversation.workspace} (bot conversation #${r.conversation.id})`,
         bot_conversation_id: r.conversation.id,
@@ -234,14 +238,22 @@ export async function runSecretTool(ctx: ToolContext, fnName: string, args: Reco
     const refusal = exclusionGate({ slug: ctx.agent.slug, botName: ctx.agent.name, workspace: ctx.workspace, userId: ctx.userId, call: secretCallShape(secretFn, args), now: ctx.now?.() })
     if (refusal) throw new ToolUseError(refusal)
   }
-  if (!agentHasTool(ctx.agent, 'secrets')) throw new ToolUseError(`Tool "${secretFn}" is not allowed for this agent.`)
+  // obj 902855: the secret access switch is the one on/off, with or without Full access. A bot
+  // whose file lists the tool still gets nothing in a workspace where an admin switched it off.
+  if (ctx.workspace && !botSecretsSwitch(ctx.agent.slug, ctx.workspace).enabled) {
+    throw new ToolUseError(`Secret access is switched off for ${ctx.agent.name} in ${ctx.workspace}. An admin can switch it on in the agent's settings.`)
+  }
+  if (!agentHasTool(ctx.agent, 'secrets') && !botHasSecretsAccessInWorkspace(ctx.agent, ctx.workspace, ctx.now?.())) {
+    throw new ToolUseError(`Tool "${secretFn}" is not allowed for this agent.`)
+  }
   if (!ctx.workspace) throw new ToolUseError(noWorkspaceMessage(ctx))
   const role = (getDb().prepare('SELECT role FROM users WHERE id = ?').get(ctx.userId) as { role?: string } | undefined)?.role
   if (role !== 'admin' && !userHasWorkspace(ctx.userId, ctx.workspace)) {
     throw new ToolUseError(`You are not a member of workspace '${ctx.workspace}', so no secrets are available here.`)
   }
   const caller = { ...callerForChat(ctx.userId, ctx.workspace), botGrants: botSecretGrants(ctx.agent.slug, ctx.workspace) }
-  const noShared = !fullAccessHere && fullAccessAnywhere(ctx.agent.slug, ctx.now?.())
+  // A bot with Full access anywhere (this workspace included) never reaches a Shared secret.
+  const noShared = fullAccessAnywhere(ctx.agent.slug, ctx.now?.())
   if (noShared && secretFn === 'secret_http') {
     const shared = new Set(listForCaller(caller, { workspace: ctx.workspace }).filter(x => x.scope === 'global').map(x => x.name))
     const hit = (secretCallShape(secretFn, args).secretNames ?? []).filter(n => shared.has(n))

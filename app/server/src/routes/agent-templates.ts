@@ -16,6 +16,7 @@ import { parseAgentFile } from '../services/agent-file.js'
 import { getDb } from '../db/index.js'
 import { botForAgentSlug } from '../services/bots/bot-registry.js'
 import { findAgent } from '../services/agent-chat/engine.js'
+import { botMayUseWorkspace } from '../services/agent-chat/bot-workspaces.js'
 import { queueAboutRefresh } from '../services/agent-chat/bot-about.js'
 import {
   installSlugState,
@@ -142,9 +143,12 @@ function localizeForInstall(
   return { ok: true, content: out.text }
 }
 
-function getBotSlugs(_req: Request, res: Response): void {
+function getBotSlugs(req: Request, res: Response): void {
   try {
-    res.json(installSlugState(getDb()))
+    // obj 902860: `?workspace=` reports each built-in role for that one workspace
+    // (a role whose agent may not work there is unresolved there).
+    const workspace = typeof req.query.workspace === 'string' && req.query.workspace.trim() ? req.query.workspace.trim() : null
+    res.json(installSlugState(getDb(), workspace ? { workspace, mayWork: botMayUseWorkspace } : {}))
   } catch (err) {
     sendError(res, err)
   }

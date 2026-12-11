@@ -34,6 +34,7 @@ import { checkConnectorCredential, type ConnectorActor } from './connector-guard
 export const CONNECTOR_ID = 'google-workspace'
 import { getJwtSecret } from '../middleware/auth.js'
 import { encryptField, decryptField } from './crypto.js'
+import { getSecret, onSecretSaved, resolveSecrets } from './secrets-store.js'
 import type { UserGoogleConnectionSummary } from '@operationkit/shared'
 
 // ── Test seam ───────────────────────────────────────────────────────────────
@@ -64,10 +65,17 @@ export const USERINFO_ENDPOINT = 'https://openidconnect.googleapis.com/v1/userin
 
 /**
  * Full Workspace scope set. Covers every surface the objective calls for —
- * Gmail, Drive, Docs, Sheets, Slides, Calendar — at the level needed to CREATE
+ * Gmail, Drive, Docs, Sheets, Slides, Calendar, Forms — at the level needed to CREATE
  * artifacts, not just read them, plus openid/email/profile so the callback can
  * resolve which Google account just consented.
  */
+/** The identity scopes every consent asks for (who the account is). */
+export const IDENTITY_SCOPES: readonly string[] = [
+  'openid',
+  'https://www.googleapis.com/auth/userinfo.email',
+  'https://www.googleapis.com/auth/userinfo.profile',
+]
+
 export const GOOGLE_SCOPES: readonly string[] = [
   'openid',
   'https://www.googleapis.com/auth/userinfo.email',
@@ -88,6 +96,10 @@ export const GOOGLE_SCOPES: readonly string[] = [
   // Calendar
   'https://www.googleapis.com/auth/calendar',
   'https://www.googleapis.com/auth/calendar.events',
+  // Forms (obj 902591): create/edit forms and read their responses. A grant
+  // made before this lacks them; the card shows "Add Google permission".
+  'https://www.googleapis.com/auth/forms.body',
+  'https://www.googleapis.com/auth/forms.responses.readonly',
 ]
 
 export interface OAuthClientConfig {
@@ -109,16 +121,75 @@ export function redirectUriFor(): string {
   return base ? `${base}/api/user/google/callback` : 'https://cc.example.com/api/user/google/callback'
 }
 
+const OAUTH_CLIENT_KEYS = ['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET'] as const
+type OAuthClientKey = (typeof OAUTH_CLIENT_KEYS)[number]
+const STORE_CACHE_MS = 30_000
+let storeCache: { at: number; values: Partial<Record<OAuthClientKey, string>> } | null = null
+
 /**
- * Resolve the PRIMARY OAuth client from env (Doppler) — the one new consent
- * flows are granted to. Returns null when unconfigured so callers can render an
- * explicit "not configured" state instead of throwing.
+ * obj 902883: the two client keys from the GLOBAL secrets store, by name.
+ * They reach `process.env` only through boot hydration, so a process that did
+ * not hydrate (a job, a script) or a server whose secret was saved after boot
+ * used to say "no Google sign-in app" while Google was configured. In-process
+ * only: the values are never logged, returned to a client or put into env.
+ * Unaudited (like boot hydration) and cached briefly, since this is read on
+ * every list render.
+ */
+function oauthKeysFromStore(): Partial<Record<OAuthClientKey, string>> {
+  const now = Date.now()
+  if (storeCache && now - storeCache.at < STORE_CACHE_MS) return storeCache.values
+  let values: Partial<Record<OAuthClientKey, string>> = {}
+  try {
+    const wanted = new Set<string>(OAUTH_CLIENT_KEYS)
+    values = resolveSecrets({ audit: false, includeServiceOnly: true, keyFilter: k => wanted.has(k) }) as typeof values
+  } catch {
+    values = {}
+  }
+  storeCache = { at: now, values }
+  return values
+}
+
+// A saved or rotated client key is picked up at once, not after the cache ages out.
+onSecretSaved(e => {
+  if ((OAUTH_CLIENT_KEYS as readonly string[]).includes(e.key)) storeCache = null
+})
+
+/** Test seam: forget the cached store read. */
+export function __resetOAuthClientStoreCacheForTests(): void {
+  storeCache = null
+}
+
+function oauthKey(key: OAuthClientKey): string {
+  return process.env[key] || oauthKeysFromStore()[key] || ''
+}
+
+/**
+ * Resolve the PRIMARY OAuth client — the one new consent flows are granted to.
+ * Env first, then the secrets store by name (obj 902883). Returns null when
+ * unconfigured so callers can render an explicit "not configured" state
+ * instead of throwing.
  */
 export function getOAuthClient(): OAuthClientConfig | null {
-  const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID || ''
-  const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET || ''
+  const clientId = oauthKey('GOOGLE_OAUTH_CLIENT_ID')
+  const clientSecret = oauthKey('GOOGLE_OAUTH_CLIENT_SECRET')
   if (!clientId || !clientSecret) return null
   return { clientId, clientSecret, redirectUri: redirectUriFor() }
+}
+
+/**
+ * Names only (obj 902883): is a Google sign-in app configured on this server?
+ * True when both client keys are in env or saved as global secrets. Never
+ * decrypts a value.
+ */
+export function isGoogleConfigured(): boolean {
+  return OAUTH_CLIENT_KEYS.every(key => {
+    if (process.env[key]) return true
+    try {
+      return getSecret({ scopeType: 'global' }, key) !== null
+    } catch {
+      return false
+    }
+  })
 }
 
 /**
@@ -157,12 +228,41 @@ export function getOAuthClientById(clientId: string): OAuthClientConfig | null {
 // flow to the user who started it; the callback derives the user id from THAT,
 // never from a query param.
 
-interface StatePayload { uid: number }
+interface StatePayload { uid: number; rt?: string }
 
-export function signState(userId: number): string {
-  return jwt.sign({ uid: userId } satisfies StatePayload, getJwtSecret(), {
+/**
+ * `returnTo` (obj 902654): a same-origin app path to land on after consent
+ * (the decision or card the person clicked Connect on). Signed into the state,
+ * so the callback never trusts a query param for it.
+ */
+export function signState(userId: number, returnTo?: string | null): string {
+  const rt = safeReturnPath(returnTo)
+  return jwt.sign({ uid: userId, ...(rt ? { rt } : {}) } satisfies StatePayload, getJwtSecret(), {
     expiresIn: '15m',
   })
+}
+
+/** A same-origin path only ("/needs-you?decision=4"), never a host, scheme or "//". */
+export function safeReturnPath(p: string | null | undefined): string | null {
+  if (typeof p !== 'string') return null
+  const s = p.trim()
+  if (!s.startsWith('/') || s.startsWith('//') || s.startsWith('/\\') || s.length > 500) return null
+  if (s.startsWith('/api/')) return null
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c < 0x20 || c === 0x7f || c === 0x5c /* backslash */) return null
+  }
+  return s
+}
+
+/** The return path signed into a valid state, or null. */
+export function stateReturnTo(state: string): string | null {
+  try {
+    const decoded = jwt.verify(state, getJwtSecret()) as StatePayload
+    return safeReturnPath(decoded.rt ?? null)
+  } catch {
+    return null
+  }
 }
 
 /** Verify a callback `state`. Returns the user id, or null if forged/expired. */
@@ -176,18 +276,22 @@ export function verifyState(state: string): number | null {
 }
 
 /** Build the Google consent URL. `offline` + `prompt=consent` guarantee a refresh token. */
-export function buildAuthUrl(userId: number, client: OAuthClientConfig): string {
+export function buildAuthUrl(userId: number, client: OAuthClientConfig, opts: { scopes?: readonly string[]; returnTo?: string | null } = {}): string {
+  // obj 902654: a Connect button on a decision asks for ONLY the scopes that
+  // option needs (e.g. gmail.readonly) plus sign-in identity; earlier grants are
+  // kept by include_granted_scopes. No scopes given = the full default set.
+  const scopes = opts.scopes?.length ? [...new Set([...IDENTITY_SCOPES, ...opts.scopes])] : GOOGLE_SCOPES
   const params = new URLSearchParams({
     client_id: client.clientId,
     redirect_uri: client.redirectUri,
     response_type: 'code',
-    scope: GOOGLE_SCOPES.join(' '),
+    scope: scopes.join(' '),
     access_type: 'offline',
     // Without prompt=consent Google omits refresh_token on re-consent for an
     // already-granted client, which would silently break reconnects.
     prompt: 'consent',
     include_granted_scopes: 'true',
-    state: signState(userId),
+    state: signState(userId, opts.returnTo),
   })
   return `${AUTH_ENDPOINT}?${params.toString()}`
 }

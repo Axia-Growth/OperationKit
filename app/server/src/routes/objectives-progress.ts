@@ -9,7 +9,10 @@
  *   GET  /:id/artifacts           list objective-memory files (NOTES.md masked)
  *   GET  /:id/artifacts/file      read one (redacted, byte-capped)
  *   GET  /:id/artifacts/image     read one as real bytes (png/jpg/gif/webp only, obj 901028)
+ *   GET  /:id/verification        PR state, live checks, AI review and ARTIFACT.md preview
+ *                                 in one read (verification strip, obj 902848)
  */
+import { endReasonView } from '../services/session-end-reason.js'
 import path from 'path'
 import { Router, type Response } from 'express'
 import type { Database } from 'better-sqlite3'
@@ -37,6 +40,7 @@ import { ArtifactError, listArtifacts, readArtifact, readArtifactImage } from '.
 import { getPersistedSpawnStart } from '../services/session-spawn-clock.js'
 import { toSecretRequestViews } from '../services/secret-requests.js'
 import { queueAutostartCardView, type QueueAutostartCardView } from '../lib/queue-autostart.js'
+import { buildCardVerification } from '../services/card-verification.js'
 
 export interface ProgressView {
   objective_id: number
@@ -59,6 +63,8 @@ export interface ProgressView {
    *  row) — 'queue_autostart' when the queue auto-starter launched it (obj 900625). */
   last_start_reason: string | null
   last_start_at: string | null
+  /** obj 902605: why the last run stopped early, or null. */
+  end_reason: ReturnType<typeof endReasonView>
   /** obj 900625: queue auto-start state — workspace on/off, the card's start
    *  request, hold, blocked_by, and why it has not started yet. */
   queue_autostart: QueueAutostartCardView
@@ -121,6 +127,7 @@ export function buildProgressView(
     session_starts: listSessionStarts(db, objective.id, 10),
     last_start_reason: (objective as { last_start_reason?: string | null }).last_start_reason ?? null,
     last_start_at: (objective as { last_start_at?: string | null }).last_start_at ?? null,
+    end_reason: endReasonView(objective as unknown as Record<string, unknown>),
     queue_autostart: queueAutostartCardView(db, objective),
   }
 }
@@ -214,6 +221,28 @@ export function registerObjectiveProgressRoutes(router: Router): void {
       res.json(out)
     } catch (err) {
       sendArtifactError(res, err)
+    }
+  })
+
+  /**
+   * The verification strip's data (L-27 B2, obj 902848): the card's pull requests
+   * with the checks GitHub reports now, the AI review verdict and findings, and
+   * the first part of ARTIFACT.md. Read-only, same gate as every route above
+   * (`loadReadable` → 404 for a card the caller cannot read). `refresh=1` asks
+   * GitHub again (rate-limited per PR in the service).
+   */
+  router.get('/:id/verification', async (req: AuthRequest, res) => {
+    const objective = loadReadable(req, res)
+    if (!objective) return
+    const unknown = Object.keys(req.query).filter(k => k !== 'refresh')
+    if (unknown.length) {
+      res.status(400).json({ error: `unsupported query param(s): ${unknown.join(', ')} (supported: refresh)`, supported_params: ['refresh'] })
+      return
+    }
+    try {
+      res.json(await buildCardVerification(getDb(), objective, { refresh: req.query.refresh === '1' }))
+    } catch {
+      res.status(500).json({ error: 'verification read failed' })
     }
   })
 

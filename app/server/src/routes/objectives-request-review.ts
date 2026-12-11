@@ -13,6 +13,13 @@
  * the same commit. An agent key is held to the poller's review cap
  * (`AI_REVIEW_ITERATION_CAP`), exactly like the bot chat tool; a person is not.
  *
+ * obj 902852: three cases are no longer dead ends (services/ai-review-backfill.ts):
+ * a card with no pull request, a fail kept over a partial pass, and a review that
+ * could not run its checks. The last two may be reviewed again on the same commit
+ * (an agent key at most `RECHECK_REQUEST_CAP` times per card). The answer carries
+ * `recheck` saying which. Each only starts a real reviewer; none of them passes
+ * a card.
+ *
  * Body: `{ dry_run?: boolean }`. Scope: `board:start` (it spawns
  * a reviewer session) — see middleware/agent-key-guard.ts.
  */
@@ -20,7 +27,7 @@ import type { Router } from 'express'
 import type { Objective } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
 import type { AuthRequest } from '../middleware/auth.js'
-import { requestAiReview, type RequestReviewDeps } from '../services/ai-review-backfill.js'
+import { requestAiReview, RECHECK_REQUEST_CAP, RECHECK_REASONS, type RequestReviewDeps } from '../services/ai-review-backfill.js'
 import { AI_REVIEW_ITERATION_CAP } from '../services/poller-decisions.js'
 import { sessionCapReached, SESSION_CAP_ERROR } from '../lib/session-cap.js'
 import { broadcast } from '../ws/index.js'
@@ -35,13 +42,13 @@ export const REQUEST_REVIEW_REASONS: Record<string, string> = {
   has_verdict: 'it already has a review verdict and there is no record of which commit that review read',
   same_head: 'its review verdict is already for the pull request\'s current commit',
   head_unreadable: 'it has a review verdict and the pull request\'s current commit could not be read',
-  no_pr: 'it has no pull request linked',
   pr_not_open: 'its pull request is not open',
   delegator: 'it is a delegator card',
   strategy: 'it is a Strategy',
   routine: 'it is a scheduled-task run',
   skip_ai_review: 'AI review is switched off for it',
-  iteration_cap: `it has used its ${AI_REVIEW_ITERATION_CAP} AI review rounds; another review needs a person`,
+  iteration_cap: `it has used its ${AI_REVIEW_ITERATION_CAP} AI review rounds; its owner bot gives its own independent review or sends the findings back to the worker (not a question for a person)`,
+  recheck_cap: `it has used its ${RECHECK_REQUEST_CAP} repeat reviews of the same commit; another one needs a person`,
   spawn_failed: 'the reviewer did not start',
   raced: 'the card moved while the reviewer started',
   session_cap: 'the session cap is full; try again when a slot frees',
@@ -101,6 +108,7 @@ export function registerObjectiveRequestReviewRoutes(
       review_round: r.iteration,
       ...(isKey ? { review_cap: AI_REVIEW_ITERATION_CAP } : {}),
       ...(r.stale_verdict ? { replaced_stale_verdict: r.stale_verdict } : {}),
+      ...(r.recheck ? { recheck: { ...r.recheck, why: RECHECK_REASONS[r.recheck.kind] } } : {}),
     })
   })
 }

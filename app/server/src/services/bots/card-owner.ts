@@ -33,7 +33,7 @@ import type { Database } from 'better-sqlite3'
 import { DEFAULT_AGENT_CONTEXT } from '@operationkit/shared'
 import { loadChatAgents, builtinsEnabled } from '../agent-chat/agent-defs.js'
 import { allBotConfigs, applyBotConfig } from '../agent-chat/bot-config.js'
-import { listBots, registryKey, type BotDefinition } from './bot-registry.js'
+import { listBots, listConfiguredBots, registryKey, type BotDefinition } from './bot-registry.js'
 
 /** An installed chat bot: its slug and display name. */
 export interface ChatBotRef {
@@ -52,6 +52,13 @@ export interface CardOwnerBot {
   slugs: string[]
   /** Which card field named the owner. */
   via: 'owner_bot' | 'agent_context'
+  /**
+   * obj 902860: the slugs in `slugs` that come ONLY from the automatic match of
+   * a built-in role to the installed agent (no `settings.bot_agent_slugs` entry
+   * names them). They count for wakes and routing, never for an approval: see
+   * `ownerHasSlug(..., { approval: true })`.
+   */
+  autoSlugs?: string[]
 }
 
 /** The card fields the rule reads. */
@@ -109,7 +116,19 @@ const lower = (v: unknown): string => String(v ?? '').trim().toLowerCase()
  */
 export function cardOwnerResolver(db: Database, opts: CardOwnerOptions = {}): (card: OwnedCard) => CardOwnerBot | null {
   let bots: BotDefinition[]
-  try { bots = listBots(db) } catch { bots = listBots() }
+  // A caller that names the installed chat bots gets the role match computed from that same list.
+  const roleOpts = opts.chatBots ? { installed: opts.chatBots.map(c => c.slug) } : {}
+  try { bots = listBots(db, roleOpts) } catch { bots = listBots() }
+  // obj 902860: what the operator's own rows give each bot, to tell an
+  // automatically matched role slug from a configured one (same order, 1:1).
+  let configured: BotDefinition[] = bots
+  try { configured = listConfiguredBots(db) } catch { configured = bots }
+  const autoSlugsOf = (b: BotDefinition): string[] => {
+    const base = configured[bots.indexOf(b)]
+    if (!base || base.id !== b.id) return []
+    const own = new Set(base.agent_slugs.map(lower))
+    return b.agent_slugs.map(lower).filter(s => !own.has(s))
+  }
   const listed = opts.chatBots ?? installedChatBots()
   const acting = opts.actingBot
   const chatBots = acting && !listed.some(c => lower(c.slug) === lower(acting.slug)) ? [...listed, acting] : listed
@@ -122,21 +141,29 @@ export function cardOwnerResolver(db: Database, opts: CardOwnerOptions = {}): (c
   let filedBy: { get(id: number): unknown } | null = null
   try { filedBy = db.prepare('SELECT agent_slug FROM agent_chat_cards WHERE objective_id = ?') } catch { filedBy = null }
 
+  /**
+   * The registry bot a chat slug belongs to BY THE OPERATOR'S OWN ROWS. The
+   * automatic role match (obj 902860) is deliberately one-way: it makes a card
+   * owned by a role NAME the installed agent's card, and changes nothing about
+   * a card that names the agent's own slug or chat name.
+   */
+  function configuredBySlug(key: string): BotDefinition | undefined {
+    const i = configured.findIndex(b => b.agent_slugs.some(s => registryKey(s) === key))
+    return i >= 0 && bots[i]?.id === configured[i].id ? bots[i] : undefined
+  }
   const actingKey = acting ? registryKey(acting.slug) : ''
   const actingReg = acting
-    ? bots.find(b => b.agent_slugs.some(s => registryKey(s) === actingKey)) ??
+    ? configuredBySlug(actingKey) ??
       bots.find(b => registryKey(b.id) === actingKey || registryKey(b.name) === actingKey)
     : undefined
   const fromRegistry = (b: BotDefinition, via: CardOwnerBot['via']): CardOwnerBot => {
     const slugs = b.agent_slugs.map(lower)
     if (acting && b === actingReg && !slugs.includes(lower(acting.slug))) slugs.push(lower(acting.slug))
-    return { botId: b.id, name: b.name, slugs, via }
+    const autoSlugs = autoSlugsOf(b)
+    return autoSlugs.length ? { botId: b.id, name: b.name, slugs, via, autoSlugs } : { botId: b.id, name: b.name, slugs, via }
   }
   /** The registry bot a chat slug belongs to. Slug match only: never by id or name. */
-  const bySlug = (slug: string): BotDefinition | undefined => {
-    const k = registryKey(slug)
-    return bots.find(b => b.agent_slugs.some(s => registryKey(s) === k))
-  }
+  const bySlug = (slug: string): BotDefinition | undefined => configuredBySlug(registryKey(slug))
   const fromChat = (c: ChatBotRef, via: CardOwnerBot['via']): CardOwnerBot => {
     const reg = bySlug(c.slug)
     return reg ? fromRegistry(reg, via) : { botId: null, name: c.name, slugs: [lower(c.slug)], via }
@@ -189,9 +216,17 @@ export function cardOwnerBot(card: OwnedCard, db: Database, opts: CardOwnerOptio
   return cardOwnerResolver(db, opts)(card)
 }
 
-/** Does the bot with this chat slug own the card? */
-export function ownerHasSlug(owner: CardOwnerBot | null, slug: string): boolean {
-  return !!owner && owner.slugs.includes(lower(slug))
+/**
+ * Does the bot with this chat slug own the card?
+ *
+ * `approval: true` (obj 902860) is for a check that lets a bot MERGE or act
+ * under Full Auto: a slug the bot got only from the automatic built-in role
+ * match does not count there, so that match never widens what a grant covers.
+ * An explicit `settings.bot_agent_slugs` entry still does, as before.
+ */
+export function ownerHasSlug(owner: CardOwnerBot | null, slug: string, opts: { approval?: boolean } = {}): boolean {
+  if (!owner || !owner.slugs.includes(lower(slug))) return false
+  return !(opts.approval && (owner.autoSlugs ?? []).includes(lower(slug)))
 }
 
 /** Of these cards, the ids the bot with this chat slug owns ("your cards"). */

@@ -19,7 +19,7 @@ import { BoardShell, BoardThemeProvider } from './preview/BoardShell'
 import { PreviewBoard } from './preview/PreviewBoard'
 import { PreviewArchive } from './preview/PreviewArchive'
 import { PreviewWorkspace } from './preview/PreviewWorkspace'
-import { SYSTEM_ROUTE, AGENTS_ROUTE, NEEDS_YOU_ROUTE, FEED_ROUTE, COMPONENTS_PREVIEW_ROUTE, LEGACY_REDIRECTS, REMOVED_ROUTES, isCurrentHref, pageTransitionKey, usesPageScroll } from './lib/routes'
+import { SYSTEM_ROUTE, AGENTS_ROUTE, NEEDS_YOU_ROUTE, FEED_ROUTE, BOARD_ROUTE, COMPONENTS_PREVIEW_ROUTE, LEGACY_REDIRECTS, REMOVED_ROUTES, isCurrentHref, isBoardPath, pageTransitionKey, usesPageScroll } from './lib/routes'
 import type { Workspace } from '@operationkit/shared'
 
 const Toaster = lazy(() => import('./components/ui/Toaster').then(m => ({ default: m.Toaster })))
@@ -29,6 +29,8 @@ const Toaster = lazy(() => import('./components/ui/Toaster').then(m => ({ defaul
 // importantly the heavy BlockNote editor pulled in by DocsPage — no longer
 // weighs down the initial bundle that blocks first paint.
 const PreviewComponents = lazy(() => import('./preview/PreviewComponents').then(m => ({ default: m.PreviewComponents })))
+// obj 900912: MCP OAuth consent screen (the authorization_endpoint). Full-page, no app chrome.
+const OAuthConsentPage = lazy(() => import('./components/oauth/OAuthConsentPage').then(m => ({ default: m.OAuthConsentPage })))
 const SystemPage = lazy(() => import('./components/SystemPage').then(m => ({ default: m.SystemPage })))
 const AgentChatPage = lazy(() => import('./components/agent-chat/AgentChatPage').then(m => ({ default: m.AgentChatPage })))
 const DocsPage = lazy(() => import('./components/DocsPage').then(m => ({ default: m.DocsPage })))
@@ -44,6 +46,8 @@ const SetupPage = lazy(() => import('./components/setup/SetupPage').then(m => ({
 const SettingsBranding = lazy(() => import('./components/settings/SettingsBranding').then(m => ({ default: m.SettingsBranding })))
 const SettingsEmail = lazy(() => import('./components/settings/SettingsEmail').then(m => ({ default: m.SettingsEmail })))
 const SettingsKnowledgeSearch = lazy(() => import('./components/settings/SettingsKnowledgeSearch').then(m => ({ default: m.SettingsKnowledgeSearch })))
+const SettingsNotifications = lazy(() => import('./components/settings/SettingsNotifications').then(m => ({ default: m.SettingsNotifications })))
+const SettingsBrowser = lazy(() => import('./components/settings/SettingsBrowser').then(m => ({ default: m.SettingsBrowser })))
 const SettingsFullAuto = lazy(() => import('./components/settings/SettingsFullAuto').then(m => ({ default: m.SettingsFullAuto })))
 const SettingsPhoneApp = lazy(() => import('./components/settings/SettingsPhoneApp').then(m => ({ default: m.SettingsPhoneApp })))
 const AccountSettings = lazy(() => import('./components/AccountSettings').then(m => ({ default: m.AccountSettings })))
@@ -77,7 +81,7 @@ function NotFound() {
         icon={<Compass className="h-5 w-5" aria-hidden="true" />}
         title="Page not found"
         description="Nothing lives at this address. It may have moved, or the link is mistyped."
-        action={<Button variant="primary" onClick={() => navigate('/')}>Back to the board</Button>}
+        action={<Button variant="primary" onClick={() => navigate(BOARD_ROUTE)}>Back to the board</Button>}
       />
     </div>
   )
@@ -164,8 +168,8 @@ function AppContent() {
     localStorage.setItem('cc-workspace', next.length === 1 ? next[0] : 'all')
     // A single workspace maps to /w/<slug>; "all" or a multi-select combination
     // falls back to / so the view stays bookmarkable.
-    if (pathname === '/' || workspaceFromPath(pathname)) {
-      const target = next.length === 1 ? `/w/${next[0]}` : '/'
+    if (pathname === BOARD_ROUTE || workspaceFromPath(pathname)) {
+      const target = next.length === 1 ? `/w/${next[0]}` : BOARD_ROUTE
       if (pathname !== target) routerNavigate(target)
     }
   }
@@ -189,14 +193,19 @@ function AppContent() {
     return <ChangePasswordPage />
   }
 
-  const isBoardPath = pathname === '/' || workspaceFromPath(pathname) !== null
-    || /^\/o\/\d+\/?$/.test(pathname)
-    || pathname === '/archive'
+  // obj 900912: a hosted agent (Claude.ai, ChatGPT) sent the person here to
+  // approve an MCP connection. A signed-out person saw the login card above at
+  // this same URL, so the request survives sign-in. No board chrome: one decision.
+  if (pathname === '/oauth/authorize') {
+    return <Suspense fallback={<AppShellSkeleton />}><OAuthConsentPage /></Suspense>
+  }
+
+  const onBoardPath = isBoardPath(pathname)
 
   // Route key for the page transition: one key per PAGE, not per URL, so a
   // URL change inside a page (workspace on the board, bot on the Bots page)
   // is a prop change, not a remount. See pageTransitionKey (obj 900865).
-  const routeKey = pageTransitionKey(pathname, isBoardPath)
+  const routeKey = pageTransitionKey(pathname, onBoardPath)
 
   return (
     <NavContext.Provider value={navigate}>
@@ -209,21 +218,27 @@ function AppContent() {
       <ErrorBoundary scope="route" resetKey={pathname}>
       <Suspense fallback={<RouteFallback />}>
         <Routes>
-          <Route path="/" element={<BoardShell><PreviewBoard workspaces={selectedWorkspaces} /></BoardShell>} />
+          {/* L-27 C2(A): the app root opens Needs you (the Calm home); the board
+              moved to /board. A redirect (not rendering NeedsYouPage inline at
+              "/") keeps the URL, the sidebar's active item and the page
+              transition key all agreeing with NEEDS_YOU_ROUTE with no second
+              code path to keep in sync. */}
+          <Route path="/" element={<Navigate to={NEEDS_YOU_ROUTE} replace />} />
+          <Route path={BOARD_ROUTE} element={<BoardShell><PreviewBoard workspaces={selectedWorkspaces} /></BoardShell>} />
           <Route path="/w/:ws" element={<BoardShell><PreviewBoard workspaces={selectedWorkspaces} /></BoardShell>} />
           <Route path="/archive" element={<BoardShell><PreviewArchive workspaces={selectedWorkspaces} /></BoardShell>} />
           <Route path="/o/:id" element={<BoardShell><PreviewWorkspace workspaces={selectedWorkspaces} /></BoardShell>} />
           <Route path="/preview/o/:id" element={<PreviewObjectiveRedirect />} />
           {/* Calm components preview (obj 902310): every shared component in light, dark and Clay. */}
           <Route path={COMPONENTS_PREVIEW_ROUTE} element={<PreviewComponents />} />
-          <Route path="/preview" element={<Navigate to="/" replace />} />
-          <Route path="/preview/*" element={<Navigate to="/" replace />} />
+          <Route path="/preview" element={<Navigate to={BOARD_ROUTE} replace />} />
+          <Route path="/preview/*" element={<Navigate to={BOARD_ROUTE} replace />} />
           {/* Dashboard → System, Templates and Settings → Agents → the one Agents page,
               Settings → Platform → Jobs (obj 900495). Old URLs redirect; table in lib/routes.ts. */}
           <Route path={SYSTEM_ROUTE} element={<SystemPage />} />
           {LEGACY_REDIRECTS.map(r => <Route key={r.from} path={r.from} element={<Navigate to={r.to} replace />} />)}
           {/* Unfinished surfaces removed (obj 900543): their old URLs go to the board. */}
-          {REMOVED_ROUTES.map(p => <Route key={p} path={p} element={<Navigate to="/" replace />} />)}
+          {REMOVED_ROUTES.map(p => <Route key={p} path={p} element={<Navigate to={BOARD_ROUTE} replace />} />)}
           <Route path="/config" element={<Navigate to="/settings/workspaces" replace />} />
           {/* The built-in assistant was removed (obj 720115); its old URLs land on the bots page.
               /chat and /chat/:slug are deliberately UNCHANGED by the obj-900327 rename so existing
@@ -240,7 +255,7 @@ function AppContent() {
           <Route path="/docs" element={<Navigate to="/knowledge" replace />} />
           <Route path="/granola" element={<Navigate to="/" replace />} />
           <Route path="/jobs" element={<JobsBoard workspace={workspace} />} />
-          <Route path={NEEDS_YOU_ROUTE} element={<NeedsYouPage />} />
+          <Route path={NEEDS_YOU_ROUTE} element={<NeedsYouPage workspace={workspace} />} />
           <Route path={FEED_ROUTE} element={<FeedPage workspace={workspace} />} />
           {/* One loop's page (obj 902223); the feed above links to it. */}
           <Route path="/loops/:id" element={<LoopPage />} />
@@ -259,6 +274,8 @@ function AppContent() {
             <Route path="workspaces" element={<SettingsOrg />} />
             <Route path="branding" element={<SettingsBranding />} />
             <Route path="email" element={<SettingsEmail />} />
+            <Route path="notifications" element={<SettingsNotifications />} />
+            <Route path="browser" element={<SettingsBrowser />} />
             <Route path="knowledge-search" element={<SettingsKnowledgeSearch />} />
             <Route path="full-auto" element={<SettingsFullAuto />} />
             <Route path="phone-app" element={<SettingsPhoneApp />} />

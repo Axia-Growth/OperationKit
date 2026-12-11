@@ -9,7 +9,7 @@ import type { ToolCatalogEntry } from './bot-tools.js'
 import type { BotFullAccessSummary } from './full-access.js'
 import type { ModelRow, ObjectiveStatus } from './types-core.js'
 
-export const CHAT_PROVIDERS = ['claude', 'anthropic', 'openai', 'xai', 'openai-compatible', 'demo'] as const
+export const CHAT_PROVIDERS = ['claude', 'anthropic', 'openai', 'xai', 'gemini', 'openai-compatible', 'demo'] as const
 export type ChatProviderId = (typeof CHAT_PROVIDERS)[number]
 export type ProviderId = ChatProviderId
 
@@ -243,7 +243,46 @@ export const ACCEPTED_IMAGE_TYPES: readonly string[] = ALLOWED_IMAGE_TYPES
 export const MAX_IMAGES_PER_MESSAGE = 4
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
-/** An image attached to a chat message (obj 900157). */
+/** Document types accepted in agent chat alongside images (obj 902815 / L-27 C5 Option A). */
+export const ALLOWED_DOCUMENT_TYPES = ['application/pdf', 'text/csv', 'text/plain', 'text/markdown'] as const
+export type AllowedDocumentType = (typeof ALLOWED_DOCUMENT_TYPES)[number]
+export const ALLOWED_DOCUMENT_EXTENSIONS = ['.pdf', '.csv', '.txt', '.md'] as const
+export const ALLOWED_ATTACHMENT_TYPES = [...ALLOWED_IMAGE_TYPES, ...ALLOWED_DOCUMENT_TYPES] as const
+export type AllowedAttachmentType = (typeof ALLOWED_ATTACHMENT_TYPES)[number]
+export const ACCEPTED_ATTACHMENT_TYPES: readonly string[] = ALLOWED_ATTACHMENT_TYPES
+export const MAX_ATTACHMENTS_PER_MESSAGE = MAX_IMAGES_PER_MESSAGE
+export const MAX_DOCUMENT_BYTES = MAX_IMAGE_BYTES
+/** File-picker `accept` attribute covering supported images and document extensions. */
+export const ATTACHMENT_FILE_ACCEPT = [...ALLOWED_IMAGE_TYPES, ...ALLOWED_DOCUMENT_EXTENSIONS].join(',')
+
+export function isImageMediaType(mediaType: string): boolean {
+  return (ALLOWED_IMAGE_TYPES as readonly string[]).includes(mediaType.toLowerCase())
+}
+
+export function isDocumentMediaType(mediaType: string): boolean {
+  return (ALLOWED_DOCUMENT_TYPES as readonly string[]).includes(mediaType.toLowerCase())
+}
+
+export function documentBadgeLabel(mediaType: string, name?: string): string {
+  const mt = mediaType.toLowerCase()
+  if (mt === 'application/pdf') return 'PDF'
+  if (mt === 'text/csv') return 'CSV'
+  if (mt === 'text/markdown') return 'MD'
+  if (mt === 'text/plain') {
+    const lower = (name ?? '').toLowerCase()
+    if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'MD'
+    if (lower.endsWith('.csv')) return 'CSV'
+    return 'TXT'
+  }
+  const lower = (name ?? '').toLowerCase()
+  if (lower.endsWith('.pdf')) return 'PDF'
+  if (lower.endsWith('.csv')) return 'CSV'
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'MD'
+  if (lower.endsWith('.txt')) return 'TXT'
+  return 'FILE'
+}
+
+/** An image or document attached to a chat message (obj 900157 / obj 902815). */
 export interface ChatImage {
   id: number
   name: string
@@ -255,6 +294,8 @@ export interface ChatImage {
   alt_text?: string | null
 }
 export type StoredImage = ChatImage
+export type ChatAttachment = ChatImage
+export type StoredAttachment = ChatImage
 
 export interface ChatMessageMeta {
   draft_id?: number
@@ -276,12 +317,23 @@ export interface ChatMessageMeta {
   decision_id?: number
   /** obj 901764: the breakdown a propose_outcome call proposed (or an approval line points at). */
   outcome_proposal_id?: number
+  /** obj 902671: a tool line that REVISED an existing breakdown in place (the card with that id reloads; no second card). */
+  outcome_proposal_revised_id?: number
+  /** obj 902671: a user message the person addressed to a pending proposed breakdown. */
+  proposal_reply_id?: number
+  /** obj 902599: a branding preview a branding_from_website / branding_apply call made — the chat renders it with Apply. */
+  branding_proposal_id?: string
+  /** obj 902617: a request_secret form (the bot's ask, or one the server offered after redacting a paste). */
+  secret_request_id?: number
   question?: string
   /** obj 901084: set at read time when the ask is over (card ended / decision cleared) — the post collapses to one line. */
   resolved?: { text: string; reason: string }
   /** obj 900947: an older High Agency update the UI folds away ("now in Activity"). */
   activity_feed?: boolean
+  /** The card a job result is about (services/bots/bot-thread-delivery.ts). The chat shows an "Open card #N" control for it (obj 902872). */
   bot_job?: number
+  /** obj 902872: the pull request a platform line names (a standing merge); shown as an "Open pull request" control. */
+  pr_url?: string | null
   /** obj 900949: sent while the bot was working; it has not been delivered to the bot yet. */
   queued?: boolean
   /** obj 901488: a queued message that was waiting when the person pressed Stop; it runs only once they confirm. */
@@ -292,10 +344,16 @@ export interface ChatMessageMeta {
   limit?: 'steps' | 'time'
   /** obj 901488 (kind 'continue'): the step-limit answer this Continue press resumes. */
   continue_from?: number
+  /** obj 902825 (a user row): what another connected provider read in this message's images, for a provider that cannot look at images. The quiet notice row is kind 'images_read'. */
+  image_read?: { by: string; text: string }
   /** obj 900977: the id this client gave the message when it sent it; the server stores it and never stores the same id twice in a lane. */
   client_msg_id?: string
   /** obj 901392: the follow-up this row scheduled or cancelled, or (kind 'followup_fired') was started by. */
   followup_id?: number
+  /** obj 902839: a tool line for a call the model wrote as TEXT that the server then ran once through the real tool path. */
+  from_text?: boolean
+  /** obj 902839 (kind 'text_tool_not_run'): the tools a bot wrote as text that still did not run. */
+  text_tools?: string[]
 }
 
 export interface ChatMessage {
@@ -378,6 +436,25 @@ export interface ReplyThreadSummary {
   thread_id: number
   reply_count: number
   last_reply_at: string | null
+  /** obj 902646: bot replies in this thread the person has not opened or answered. Absent on an older server. */
+  unread_count?: number
+}
+
+/**
+ * obj 902646: one reply thread as a "recent activity" row of the MAIN chat. It
+ * is a pointer to the thread (who replied last, a short quote of each side),
+ * never the thread's messages: those stay in the thread's own lane.
+ */
+export interface ReplyThreadActivity {
+  thread_id: number
+  parent_message_id: number
+  parent_role: 'user' | 'assistant'
+  /** One plain line of the parent message. */
+  parent_preview: string
+  reply_count: number
+  unread_count: number
+  /** The newest reply. Message ids are one sequence over every lane, so `id` orders it against the main chat's messages. */
+  last_reply: { id: number; role: 'user' | 'assistant'; preview: string; created_at: string }
 }
 
 /** obj 900949: what the composer needs to know about one lane. */
@@ -476,6 +553,17 @@ export interface ThreadResponse {
    * message's id — only threads that hold at least one reply. Absent on an older server.
    */
   reply_threads?: Record<string, ReplyThreadSummary>
+  /**
+   * obj 902646: the main conversation only. Its reply threads that hold a reply,
+   * oldest activity first, for the "recent activity" rows. Absent on a side
+   * thread, a reply thread and an older server.
+   */
+  thread_activity?: ReplyThreadActivity[]
+  /**
+   * obj 902772: set on a POST with `auto_thread: true` when the question
+   * automatically opened its own reply thread and the bot's reply runs inside it.
+   */
+  auto_thread?: { thread_id: number; parent_message_id: number }
 }
 
 // ── The Bots sidebar (obj 900798) — mirrors services/agent-chat/sidebar.ts ──
@@ -507,6 +595,12 @@ export interface SidebarBot {
   marked_unread: boolean
   /** Unanswered, unopened assistant replies across the main conversation and open side threads. */
   unread_count: number
+  /**
+   * obj 902646: how many of `unread_count` sit in reply threads. Those clear when
+   * the THREAD is opened (or on "Mark as read"), not when the bot is opened.
+   * Absent on an older server.
+   */
+  thread_unread_count?: number
   unread: boolean
   last_message: SidebarLastMessage | null
 }

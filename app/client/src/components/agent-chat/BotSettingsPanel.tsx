@@ -1,15 +1,18 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../../lib/api'
-import { Alert, Button, cn } from '../ui'
+import { Alert, Button, Tabs, cn, type TabItem } from '../ui'
 import { HighAgencySection } from './HighAgencySection'
 import { CardWakesSection } from './CardWakesSection'
 import { LongRepliesSection } from './LongRepliesSection'
-import { DevOpsSection } from './DevOpsSection'
+import { DevOpsSection, DEV_OPS_BOT_SLUG } from './DevOpsSection'
 import { RepoRightsSection } from './RepoRightsSection'
 import { WorkspaceAccessSection } from './WorkspaceAccessSection'
 import { FullAccessSection } from './FullAccessSection'
-import { SecretAccessSection } from './SecretAccessSection'
+import { AutonomySection } from './AutonomySection'
+import { AgentSecretAccessPane } from './AgentSecretAccessPane'
 import { DelegationSection } from './DelegationSection'
+import { AgentForm } from '../agent-builder/AgentForm'
+import { AgentReachPanel } from '../agent-builder/AgentReachPanel'
 import {
   PROVIDER_LABELS,
   type AgentsResponse,
@@ -21,7 +24,7 @@ import {
 } from './types'
 import { Select } from '../ui/Select'
 import { ModelPicker } from '../ModelPicker'
-import { modelOptionLabel, providerForModel } from '../../lib/model-options'
+import { chatProviderOptions, modelMatchesProvider, modelOptionLabel, providerForModel } from '../../lib/model-options'
 import type { ModelRow } from '@operationkit/shared'
 
 /* A bot's settings, on the bot's own page (obj 900671).
@@ -35,21 +38,53 @@ import type { ModelRow } from '@operationkit/shared'
    "Reset to file" removes the override. Everyone else sees the same panel
    read-only, so a person can tell what a bot can do before asking it.
 
-   High Agency (obj 900748) sits at the bottom with its own Save: it is a
+   High Agency (obj 900748) has its own tab and its own Save: it is a
    schedule, not a model/tools override, so "Reset to file" never touches it.
 
-   obj 900862: Workspace access, Approve on my behalf and High Agency sit below
-   the long tool list, out of sight on an ordinary laptop screen even now that
-   the panel scrolls (obj 900864). A "Jump to" row reaches each in one click. */
+   obj 902560: one tab per section (the shared Settings tab row) instead of one
+   long page with a "Jump to" list. Layout only: every section stays MOUNTED and
+   the inactive ones are hidden, so switching is instant (nothing reloads) and
+   an unsaved edit in one tab is still there after a look at another. Each
+   section keeps its own Save. DevOps and Repo rights exist only for the Dev
+   bot, exactly where those sections render anything.
 
-const SECTION_LINKS: Array<{ label: string; idPrefix: string }> = [
-  { label: 'Model and tools', idPrefix: 'bot-model-tools-title' },
-  { label: 'Workspace access', idPrefix: 'bot-ws-title' },
-  { label: 'Full access', idPrefix: 'bot-full-access-title' },
-  { label: 'Approve on my behalf', idPrefix: 'bot-delegation-title' },
-  { label: 'High Agency', idPrefix: 'high-agency-title' },
-  { label: 'Card wakes', idPrefix: 'bot-card-wakes-title' },
+   L-27 B4 (obj 902853): this panel is the ONE agent drawer. Two tabs were added
+   in front: Profile (the form that edits the agent's name, role, avatar,
+   instructions, workspaces and memory folders) and What it can reach (the live
+   summary). The rarely used sections (Card wakes, Long replies, and for the Dev
+   agent DevOps and Repo rights) moved behind one Advanced tab with its own
+   small row. Regrouping only: every section is the same component with the
+   same Save, the same routes and the same permission checks as before. */
+
+export type BotSettingsTab =
+  | 'profile' | 'reach' | 'autonomy'
+  | 'model' | 'workspaces' | 'full-access' | 'secrets' | 'delegation'
+  | 'high-agency' | 'card-wakes' | 'long-replies' | 'dev-ops' | 'repo-rights'
+
+/** Every section. `devOnly` = it renders only for the Dev agent; `advanced` = it sits behind the Advanced tab. */
+export const BOT_SETTINGS_TABS: Array<{ key: BotSettingsTab; label: string; devOnly?: boolean; advanced?: boolean }> = [
+  { key: 'profile', label: 'Profile' },
+  { key: 'reach', label: 'What it can reach' },
+  // obj 902855: the one Autonomy Ladder, with the Secrets switch beside it.
+  { key: 'autonomy', label: 'Autonomy' },
+  { key: 'model', label: 'Model and tools' },
+  { key: 'workspaces', label: 'Workspace access' },
+  { key: 'full-access', label: 'Full access' },
+  { key: 'secrets', label: 'Secret access' },
+  { key: 'delegation', label: 'Approve on my behalf' },
+  { key: 'high-agency', label: 'High Agency' },
+  { key: 'card-wakes', label: 'Card wakes', advanced: true },
+  { key: 'long-replies', label: 'Long replies', advanced: true },
+  { key: 'dev-ops', label: 'DevOps', devOnly: true, advanced: true },
+  { key: 'repo-rights', label: 'Repo rights', devOnly: true, advanced: true },
 ]
+
+/** The key of the tab that holds the rarely used sections. */
+export const ADVANCED_TAB = 'advanced'
+
+export function isBotSettingsTab(v: string | null | undefined): v is BotSettingsTab {
+  return !!v && BOT_SETTINGS_TABS.some(t => t.key === v)
+}
 
 const GROUP_LABELS: Record<ToolGroup, string> = {
   web: 'Web',
@@ -66,8 +101,6 @@ const GROUP_LABELS: Record<ToolGroup, string> = {
 
 const GROUP_ORDER: ToolGroup[] = ['web', 'app', 'knowledge', 'board', 'images', 'bots', 'connectors', 'integrations', 'secrets', 'sandbox']
 
-const PROVIDERS: ProviderId[] = ['claude', 'anthropic', 'openai', 'xai', 'openai-compatible', 'demo']
-
 type Meta = Pick<AgentsResponse, 'tool_catalog' | 'models' | 'model_suggestions' | 'default_models' | 'web' | 'providers'>
 
 /** The picker entry that opens a free-text model id (custom endpoints, ids not in the registry). */
@@ -75,7 +108,8 @@ const CUSTOM_MODEL = '__cc_custom_model__'
 
 /** Old servers only send per-provider id suggestions; shape them as registry rows. */
 function registryRowsFromSuggestions(ids: string[], provider: ProviderId): ModelRow[] {
-  const engine: ModelRow['engine'] = provider === 'xai' ? 'grok' : provider === 'openai' ? 'codex' : 'claude'
+  const engine: ModelRow['engine'] =
+    provider === 'xai' ? 'grok' : provider === 'openai' ? 'codex' : provider === 'gemini' ? 'antigravity' : 'claude'
   return ids.map((id, i) => ({ id, label: id, engine, enabled: true, is_default: false, is_planner: false, sort_order: i }))
 }
 
@@ -92,6 +126,7 @@ export function BotSettingsPanel({
   onSaved,
   onClose,
   fill = false,
+  initialTab = 'model',
 }: {
   agent: ChatAgentInfo
   meta: Meta
@@ -100,6 +135,8 @@ export function BotSettingsPanel({
   onClose: () => void
   /** Grow to the whole pane (a phone, where the chat steps aside; obj 901203). */
   fill?: boolean
+  /** The tab shown first. The chat opens the drawer on Profile. */
+  initialTab?: BotSettingsTab
 }) {
   const catalog: ToolCatalogEntry[] = meta.tool_catalog ?? []
   const fileDefaults = agent.file_defaults ?? { provider: agent.provider, model: agent.model, tools: agent.tools }
@@ -123,23 +160,54 @@ export function BotSettingsPanel({
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const panelRef = useRef<HTMLElement>(null)
-
-  // Scroll THIS panel to a section. Not scrollIntoView: that also scrolls the
-  // page shell, which is overflow-hidden but still programmatically scrollable,
-  // and leaves the header shifted off-screen with a blank band below.
-  const jumpTo = (targetId: string) => {
-    const panel = panelRef.current
-    const el = document.getElementById(targetId)
-    if (!panel || !el) return false
-    const top = el.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop - 12
-    panel.scrollTo?.({ top: Math.max(0, top), behavior: 'smooth' })
-    return true
+  const isDevBot = agent.slug.toLowerCase() === DEV_OPS_BOT_SLUG
+  const sections = BOT_SETTINGS_TABS.filter(t => !t.devOnly || isDevBot)
+  const advancedSections = sections.filter(t => t.advanced)
+  // The top row: the everyday sections, then ONE Advanced tab for the rest.
+  const tabItems: TabItem[] = [
+    ...sections.filter(t => !t.advanced).map(t => ({ key: t.key as string, label: t.label })),
+    ...(advancedSections.length ? [{ key: ADVANCED_TAB, label: 'Advanced' }] : []),
+  ]
+  const [tab, setTab] = useState<BotSettingsTab>(initialTab)
+  const activeTab: BotSettingsTab = sections.some(t => t.key === tab) ? tab : 'model'
+  const inAdvanced = advancedSections.some(t => t.key === activeTab)
+  // Profile and What it can reach load from the server, so they mount on the
+  // first visit and then stay mounted like every other section.
+  const [visited, setVisited] = useState<Set<BotSettingsTab>>(() => new Set([initialTab]))
+  useEffect(() => {
+    setVisited(cur => (cur.has(activeTab) ? cur : new Set(cur).add(activeTab)))
+  }, [activeTab])
+  // A profile save or an access change elsewhere re-reads the reach summary.
+  const [profileVersion, setProfileVersion] = useState(0)
+  // The level is worked out from the other sections' switches, so it is re-read on every visit.
+  const [autonomyVisits, setAutonomyVisits] = useState(0)
+  const chooseTab = (key: string) => {
+    if (key === 'autonomy') setAutonomyVisits(v => v + 1)
+    setTab(key === ADVANCED_TAB ? advancedSections[0].key : (key as BotSettingsTab))
+    // A new tab starts at its top, under the (sticky) tab row. Only THIS panel
+    // scrolls — never scrollIntoView, which also moves the page shell.
+    panelRef.current?.scrollTo?.({ top: 0 })
   }
+  /** One tab's content. Always mounted; hidden unless selected (see the note above). */
+  const pane = (key: BotSettingsTab, children: ReactNode) =>
+    sections.some(t => t.key === key) ? (
+      <div
+        key={key}
+        role="tabpanel"
+        id={`bot-settings-${key}-${agent.slug}`}
+        aria-label={sections.find(t => t.key === key)!.label}
+        data-testid={`bot-settings-tab-${key}`}
+        hidden={activeTab !== key}
+        // The sections' own top rule doubled the tab row's line.
+        className={cn(activeTab === key ? 'flex flex-col gap-4' : 'hidden', '[&>section]:border-t-0 [&>section]:pt-0')}
+      >
+        {children}
+      </div>
+    ) : null
 
   // The provider a turn would use if saved now: the picked one, else the one
   // answering today (the file's, the install default, or automatic).
   const effectiveProvider: ProviderId = provider || fileDefaults.provider || agent.answered_by.id
-  const modelFallback = fileDefaults.model || meta.default_models?.[effectiveProvider] || ''
   // obj 900863: every bot offers the SAME list — the install's enabled model
   // registry, the rows Settings → Models and the card modal use — in the same
   // dropdown. The old free-text field + datalist was filtered by the browser
@@ -151,6 +219,13 @@ export function BotSettingsPanel({
     () => meta.models ?? registryRowsFromSuggestions(meta.model_suggestions?.[effectiveProvider] ?? [], effectiveProvider),
     [meta.models, meta.model_suggestions, effectiveProvider],
   )
+  const providerOptions = useMemo(
+    () => chatProviderOptions(meta.providers, meta.models, provider, fileDefaults.provider),
+    [meta.providers, meta.models, provider, fileDefaults.provider],
+  )
+  const fileModelRow = fileDefaults.model ? models.find(m => m.id === fileDefaults.model) : undefined
+  const fileModelCompatible = !fileModelRow || modelMatchesProvider(fileModelRow.engine, effectiveProvider)
+  const modelFallback = (fileModelCompatible ? fileDefaults.model : '') || meta.default_models?.[effectiveProvider] || ''
   const [customModel, setCustomModel] = useState(false)
   const fallbackRow = models.find(m => m.id === modelFallback)
   const defaultLabel = modelFallback
@@ -161,11 +236,23 @@ export function BotSettingsPanel({
     if (v === CUSTOM_MODEL) { setCustomModel(true); return }
     setCustomModel(false)
     setModel(v)
-    // The full list spans providers: picking an xAI model on a Claude bot
-    // switches the provider too, so the saved pair can actually run.
+    // The full list spans providers: picking an xAI or Gemini model on a Claude
+    // bot switches the provider too, so the saved pair can actually run.
     const row = models.find(m => m.id === v)
     const next = row ? providerForModel(row.engine, effectiveProvider) : null
     if (next) setProvider(next)
+  }
+  const pickProvider = (v: string) => {
+    const next = v as ProviderId | ''
+    setProvider(next)
+    setSaved(false)
+    if (next && model) {
+      const row = models.find(m => m.id === model)
+      if (row && !modelMatchesProvider(row.engine, next)) {
+        setModel('')
+        setCustomModel(false)
+      }
+    }
   }
 
   const byGroup = useMemo(() => {
@@ -275,22 +362,72 @@ export function BotSettingsPanel({
           </Button>
         </div>
 
-        <nav aria-label={`Jump to a section of ${agent.name}'s settings`} className="-mt-2 flex flex-wrap items-center gap-x-1 gap-y-1 text-xs text-fg-2">
-          <span>Jump to:</span>
-          {SECTION_LINKS.map(l => (
-            <a
-              key={l.idPrefix}
-              href={`#${l.idPrefix}-${agent.slug}`}
-              onClick={e => {
-                if (jumpTo(`${l.idPrefix}-${agent.slug}`)) e.preventDefault()
-              }}
-              className="rounded px-1.5 py-0.5 text-accent-hover underline-offset-2 hover:underline focus:outline-none focus:ring-2 focus:ring-accent/30"
-            >
-              {l.label}
-            </a>
-          ))}
-        </nav>
+        {/* Sticky so the tabs stay in reach on a long tab (the tool list). */}
+        <div className="sticky top-0 z-10 -mx-3 -mt-2 bg-surface-1 px-3 sm:-mx-6 sm:px-6">
+          <Tabs items={tabItems} value={inAdvanced ? ADVANCED_TAB : activeTab} onChange={chooseTab} label={`${agent.name} settings`} />
+        </div>
 
+        {inAdvanced && (
+          <div role="group" aria-label="Advanced settings" data-testid="bot-settings-advanced" className="flex flex-col gap-2">
+            <p className="text-xs leading-relaxed text-fg-2">Settings most agents never need to change. Each one works exactly as before.</p>
+            <div className="flex flex-wrap gap-2">
+              {advancedSections.map(t => (
+                <Button
+                  key={t.key}
+                  variant={activeTab === t.key ? 'primary' : 'secondary'}
+                  size="sm"
+                  aria-pressed={activeTab === t.key}
+                  className="min-h-[44px] sm:min-h-0"
+                  onClick={() => chooseTab(t.key)}
+                >
+                  {t.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {pane('profile', visited.has('profile') && (
+          isAdmin ? (
+            <>
+              <div>
+                <h4 id={`bot-profile-title-${agent.slug}`} className="font-display text-sm font-semibold text-fg-0">Profile and instructions</h4>
+                <p className="mt-0.5 text-xs leading-relaxed text-fg-2">Who this agent is and how it should work. Saving writes its agent file for you.</p>
+              </div>
+              <AgentForm
+                mode="edit"
+                slug={agent.slug}
+                onSaved={() => {
+                  setProfileVersion(v => v + 1)
+                  setGrantVersion(v => v + 1)
+                  // Pick up the new name, avatar and instructions.
+                  void api.get<{ agents: ChatAgentInfo[] }>('/agent-chat/agents')
+                    .then(r => { const next = r.agents?.find(a => a.slug === agent.slug); if (next) onSaved(next) })
+                    .catch(() => {})
+                }}
+                onOpenWorkspaceAccess={() => chooseTab('workspaces')}
+              />
+            </>
+          ) : (
+            <div data-testid="bot-profile-readonly" className="flex flex-col gap-2">
+              <h4 className="font-display text-sm font-semibold text-fg-0">Profile and instructions</h4>
+              <p className="text-sm text-fg-0">{agent.name}</p>
+              {agent.description && <p className="text-sm leading-relaxed text-fg-1">{agent.description}</p>}
+              <p className="text-xs text-fg-2">Only an admin can change an agent's profile and instructions.</p>
+            </div>
+          )
+        ))}
+
+        {pane('reach', visited.has('reach') && (
+          <AgentReachPanel
+            slug={agent.slug}
+            agentName={agent.name}
+            version={accessVersion + grantVersion + profileVersion}
+            onOpenTab={t => { if (isBotSettingsTab(t)) chooseTab(t) }}
+          />
+        ))}
+
+        {pane('model', <>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 id={`bot-model-tools-title-${agent.slug}`} className="font-display text-sm font-semibold text-fg-0">Model and tools</h4>
           {modelToolsDirty && (
@@ -325,11 +462,6 @@ export function BotSettingsPanel({
                 className={cn(inputCls, 'mt-2')}
               />
             )}
-            {models.find(m => m.id === model)?.engine === 'antigravity' && (
-              <p className="mt-1 text-xs text-fg-2" data-testid="bot-model-card-only">
-                Gemini 4 Neon runs this agent&apos;s cards on the Google AI seat. Chat replies keep using the AI provider&apos;s own model.
-              </p>
-            )}
             <p className="mt-1 text-xs text-fg-2">
               Answers now with <span className="text-fg-1">{PROVIDER_LABELS[agent.answered_by.id]}{agent.answered_by.model ? ` · ${agent.answered_by.model}` : ''}</span>. Leave empty for the default.
             </p>
@@ -340,12 +472,12 @@ export function BotSettingsPanel({
               id={`bot-provider-${agent.slug}`}
               value={provider}
               disabled={!isAdmin || saving}
-              onChange={v => { setProvider(v as ProviderId | ''); setSaved(false) }}
+              onChange={pickProvider}
             >
               <option value="">{fileDefaults.provider ? `${PROVIDER_LABELS[fileDefaults.provider]} (from the agent file)` : 'Automatic (install default)'}</option>
-              {PROVIDERS.map(p => (
-                <option key={p} value={p}>
-                  {PROVIDER_LABELS[p]}{meta.providers && !meta.providers[p] ? ' — not set up' : ''}
+              {providerOptions.map(p => (
+                <option key={p.id} value={p.id}>
+                  {PROVIDER_LABELS[p.id]}{p.known && !p.connected ? ' — not set up' : ''}
                 </option>
               ))}
             </Select>
@@ -424,30 +556,47 @@ export function BotSettingsPanel({
           </div>
         )}
 
-        <WorkspaceAccessSection agent={agent} isAdmin={isAdmin} version={grantVersion} onChanged={() => setAccessVersion(v => v + 1)} />
+        </>)}
+
+        {/* obj 902855: one ladder over Scheduled wakes, Full access, Full Auto and Approve on my behalf. */}
+        {pane('autonomy', visited.has('autonomy') ? (
+          <AutonomySection
+            agent={agent}
+            isAdmin={isAdmin}
+            version={autonomyVisits}
+            onChanged={() => { setAccessVersion(v => v + 1); setProfileVersion(v => v + 1) }}
+            onOpenTab={t => { if (isBotSettingsTab(t)) chooseTab(t) }}
+          />
+        ) : null)}
+
+        {pane('workspaces', <WorkspaceAccessSection agent={agent} isAdmin={isAdmin} version={grantVersion} onChanged={() => setAccessVersion(v => v + 1)} />)}
 
         {/* obj 900972: per-workspace Full access. Re-reads when the workspace list changes on either side. */}
-        <FullAccessSection
-          agent={agent}
-          isAdmin={isAdmin}
-          version={accessVersion + grantVersion}
-          onChanged={summary => onSaved({ ...agent, full_access: summary })}
-        />
+        {pane('full-access', (
+          <FullAccessSection
+            agent={agent}
+            isAdmin={isAdmin}
+            version={accessVersion + grantVersion}
+            onChanged={summary => onSaved({ ...agent, full_access: summary })}
+          />
+        ))}
 
-        {/* obj 901484: which secrets this bot may use, on one screen with one Save. */}
-        <SecretAccessSection agent={agent} isAdmin={isAdmin} version={accessVersion + grantVersion} onSaved={onSaved} />
+        {/* obj 902858: the one secret access table, narrowed to this agent (it replaced the drawer's own editor). */}
+        {pane('secrets', visited.has('secrets') ? (
+          <AgentSecretAccessPane agent={agent} isAdmin={isAdmin} version={accessVersion + grantVersion} onChanged={() => setProfileVersion(v => v + 1)} />
+        ) : null)}
 
-        <DelegationSection agent={agent} isAdmin={isAdmin} />
+        {pane('delegation', <DelegationSection agent={agent} isAdmin={isAdmin} />)}
 
-        <HighAgencySection agent={agent} isAdmin={isAdmin} accessVersion={accessVersion} onAccessChanged={() => setGrantVersion(v => v + 1)} />
+        {pane('high-agency', <HighAgencySection agent={agent} isAdmin={isAdmin} accessVersion={accessVersion} onAccessChanged={() => setGrantVersion(v => v + 1)} />)}
 
-        <CardWakesSection agent={agent} isAdmin={isAdmin} />
+        {pane('card-wakes', <CardWakesSection agent={agent} isAdmin={isAdmin} />)}
 
-        <LongRepliesSection agent={agent} isAdmin={isAdmin} />
+        {pane('long-replies', <LongRepliesSection agent={agent} isAdmin={isAdmin} />)}
 
-        <DevOpsSection agent={agent} isAdmin={isAdmin} />
+        {pane('dev-ops', <DevOpsSection agent={agent} isAdmin={isAdmin} />)}
 
-        <RepoRightsSection agent={agent} isAdmin={isAdmin} />
+        {pane('repo-rights', <RepoRightsSection agent={agent} isAdmin={isAdmin} />)}
       </div>
     </section>
   )

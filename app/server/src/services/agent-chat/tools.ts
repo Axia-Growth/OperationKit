@@ -16,12 +16,15 @@ import { beginSelfAction, endSelfAction, SELF_ACTION_TOOLS } from './card-wake-r
 import { CARD_SANDBOX_FNS, cardSandboxToolSpecs, runCardSandboxTool } from './card-sandbox-tools.js'
 import { GRANT_MERGE_FNS, grantMergeToolSpecs, runGrantMergeTool } from './grant-merge-tool.js'
 import { CHAT_DEPLOY_FNS, chatDeployToolSpecs, runChatDeployTool } from './chat-deploy-tool.js'
+import { unstickWakeToolRefusal } from '../../lib/unstick-wake.js'
 import { DEV_OPS_ALL_FNS, devOpsToolSpecs, devOpsWakeToolAllowed, runDevOpsTool } from './dev-ops-tools.js'
 import { voiceToolRefusal } from '../../lib/voice-input.js'
 import { FOLLOWUP_FNS, followupToolSpecs, runFollowupTool } from './followups.js'
 import { LOOP_FNS, loopToolSpecs, runLoopTool } from './loop-tools.js'
 import { writeDevOpsAudit } from '../dev-ops/audit.js'
 import { CARD_BROWSER_FNS, cardBrowserToolSpecs, runCardBrowserTool } from './card-browser-tools.js'
+import { SETUP_FNS, runSetupTool, setupToolSpecs } from './setup-tools.js'
+import { REQUEST_SECRET_FNS, requestSecretToolSpecs, runRequestSecretTool } from './chat-secret-requests.js'
 import {
   ToolUseError,
   effectiveTools,
@@ -29,7 +32,8 @@ import {
   type ToolOutcome,
   type ToolSpec,
 } from './tool-types.js'
-import { owningTool, toolSpecsFor } from './tool-specs.js'
+import { owningTool, SPECS, toolSpecsFor } from './tool-specs.js'
+import { botHasSecretsAccessInWorkspace, botSecretsSwitch, workspaceHasBrokerableSecrets } from './bot-secret-access.js'
 import {
   kbWorkspacesForChat,
   runAppRoutesTool,
@@ -52,6 +56,7 @@ import {
   runCreateObjectiveTool,
   runProposeOutcomeTool,
   runRaiseDecisionTool,
+  runReviseProposedOutcomeTool,
 } from './objective-create-tool.js'
 import {
   BOT_MESSAGE_FNS,
@@ -100,11 +105,28 @@ export {
 /**
  * The function specs for one TURN (obj 900972): what the bot's file lists, plus
  * what Full access adds while it counts for this bot, this person and this
- * workspace. Full access NEVER adds the secrets tools.
+ * workspace. Full access NEVER adds the secrets tools: those follow the bot's own secret access switch.
  */
 export function toolSpecsForContext(ctx: ToolContext): ToolSpec[] {
   const elevated = withFullAccess(ctx)
-  const out = toolSpecsFor(elevated.agent)
+  let out = toolSpecsFor(elevated.agent)
+  // obj 902855: with the secret access switch off here, the broker tools are not offered at all,
+  // even when the bot's file lists them (every call would be refused anyway).
+  if (ctx.workspace && !botSecretsSwitch(ctx.agent.slug, ctx.workspace).enabled) {
+    const secretNames = new Set(SPECS.secrets.map(s => s.function.name))
+    out = out.filter(s => !secretNames.has(s.function.name))
+  }
+  // obj 902736: every bot defaults to full secret access in its workspace unless
+  // explicitly restricted (its secret access switch off; Full access is a separate switch
+  // and changes nothing here, obj 902855). Offer secrets_list /
+  // secret_http when the workspace actually has brokerable workspace secrets.
+  if (
+    !out.some(s => s.function.name === 'secret_http') &&
+    botHasSecretsAccessInWorkspace(ctx.agent, ctx.workspace, ctx.now?.()) &&
+    workspaceHasBrokerableSecrets(ctx.workspace)
+  ) {
+    out.push(...SPECS.secrets)
+  }
   out.push(
     ...fullAccessToolSpecs(ctx),
     ...cardSandboxToolSpecs(ctx),
@@ -114,6 +136,9 @@ export function toolSpecsForContext(ctx: ToolContext): ToolSpec[] {
     ...followupToolSpecs(ctx),
     ...devOpsToolSpecs(ctx),
     ...loopToolSpecs(ctx),
+    ...setupToolSpecs(ctx),
+    // obj 902617: every bot may ask the person for a credential through a masked form.
+    ...requestSecretToolSpecs(ctx),
   )
   return out
 }
@@ -136,6 +161,8 @@ const ASYNC_FAMILY_DISPATCH: ReadonlyArray<{ fns: ReadonlySet<string>; run: Asyn
   { fns: SECRET_FNS, run: runSecretTool },
   { fns: MAIL_CALENDAR_FNS, run: runMailCalendarTool },
   { fns: WEB_FNS, run: runWebTool },
+  { fns: SETUP_FNS, run: runSetupTool },
+  { fns: REQUEST_SECRET_FNS, run: runRequestSecretTool },
 ]
 
 let asyncDispatchByFn: Map<string, AsyncFamilyHandler> | null = null
@@ -158,6 +185,7 @@ const SYNC_TOOL_DISPATCH: Readonly<Record<string, SyncToolHandler>> = {
   attach_image: runAttachImageTool,
   create_objective: runCreateObjectiveTool,
   propose_outcome: runProposeOutcomeTool,
+  revise_proposed_outcome: runReviseProposedOutcomeTool,
   raise_decision: runRaiseDecisionTool,
   get_objective: runGetObjectiveTool,
   list_objectives: runListObjectivesTool,
@@ -210,6 +238,9 @@ async function runChatToolInner(ctxIn: ToolContext, fnName: string, args: Record
 export async function runChatTool(ctxIn: ToolContext, fnName: string, args: Record<string, unknown>): Promise<ToolOutcome> {
   const voiceRefused = ctxIn.voiceTurn ? voiceToolRefusal(fnName) : null
   if (voiceRefused) throw new ToolUseError(voiceRefused)
+  // obj 902669: an unstick wake is the bot, never the person. It never merges, deploys or approves.
+  const unstickRefused = ctxIn.cardWake?.unstick ? unstickWakeToolRefusal(fnName) : null
+  if (unstickRefused) throw new ToolUseError(unstickRefused)
   if (ctxIn.cardWake) {
     if (devOpsWakeToolAllowed(ctxIn, fnName)) return withSelfAction(ctxIn, fnName, args, () => runDevOpsTool(withKbFolders(ctxIn), fnName, args))
     if (DEV_OPS_ALL_FNS.has(fnName)) {

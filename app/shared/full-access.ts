@@ -13,7 +13,9 @@
  *
  * Four kinds of action are NOT part of Full access:
  *
- *   secret_values — using secrets (the secrets broker), Shared secrets included
+ *   secret_values — secret stores and Shared secrets. (Workspace secrets
+ *                   through the broker follow the bot's own secret access
+ *                   switch, obj 902855: Full access neither grants nor removes them.)
  *   keys          — minting or revoking keys and tokens
  *   dns_access    — DNS records and Cloudflare Access
  *   billing       — billing, payments and subscriptions
@@ -59,14 +61,14 @@ export function isFullAccessExclusion(raw: unknown): raw is FullAccessExclusion 
 
 /** What a person reads (settings toggles, refusal lines, audit rows). */
 export const FULL_ACCESS_EXCLUSION_LABELS: Record<FullAccessExclusion, string> = {
-  secret_values: 'Secret values',
+  secret_values: 'Shared secrets and secret stores',
   keys: 'Minting or revoking keys',
   dns_access: 'DNS and Cloudflare Access',
   billing: 'Billing',
 }
 
 export const FULL_ACCESS_EXCLUSION_HELP: Record<FullAccessExclusion, string> = {
-  secret_values: 'Using secrets through the secrets broker, Shared secrets included.',
+  secret_values: 'Shared secrets and outside secret stores. Workspace secrets follow the separate Secrets switch.',
   keys: 'Creating, rotating or revoking API keys and tokens.',
   dns_access: 'Changing DNS records or Cloudflare Access rules.',
   billing: 'Reach billing, payment or subscription systems.',

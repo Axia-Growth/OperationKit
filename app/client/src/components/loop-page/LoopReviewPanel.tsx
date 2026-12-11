@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { CheckCircle2, GitPullRequest, TriangleAlert } from 'lucide-react'
 import { Button, FOCUS_RING, cn } from '../ui'
 import { originalGoal, outcomeLacksEvidence, reviewPrs, reviewWarnings, type LoopDetail } from './loopView'
+import { VerificationStrip } from '../verification/VerificationStrip'
 
 /* Loop review, "Goal vs done" (Calm redesign 5/9, obj 902313; Figma 36:3910,
    dark 70:3139, mobile 38:651; first built in obj 902223, design §9.4).
@@ -11,7 +12,9 @@ import { originalGoal, outcomeLacksEvidence, reviewPrs, reviewWarnings, type Loo
      the goal (and the original one     the completion summary
      if it changed), the request        [PR 998 merged] [Card #902197] …
                                         each outcome with its evidence
-                                        linked cards (final summary one tap away)
+                                        linked cards, finished or still in review: the
+                                        summary and the verification strip (PR, checks,
+                                        AI review, ARTIFACT.md) one tap away (obj 902848)
      warnings
      ─────────────────────────────────────────────── (page footer)
      Closing moves the loop to Done. Its cards stay on the board.
@@ -54,6 +57,9 @@ export function LoopReviewPanel({ detail, ownerName, stacked = false }: {
   const done = detail.cards.filter(c => c.status === 'done')
   const cancelled = detail.cards.filter(c => c.status === 'cancelled')
   const finished = [...done, ...cancelled]
+  // obj 902848: a card still in review is finished work waiting for sign-off; it is listed with its summary too.
+  const inReview = detail.cards.filter(c => c.status === 'review')
+  const listed = [...inReview, ...finished]
   const [openCard, setOpenCard] = useState<number | null>(null)
   const canClose = !!detail.viewer?.can_close
 
@@ -146,11 +152,11 @@ export function LoopReviewPanel({ detail, ownerName, stacked = false }: {
           <div className="flex flex-col gap-1">
             <h3 className={LABEL}>Linked cards</h3>
             <p className="text-body-sm text-primary" data-testid="loop-review-card-counts">
-              {done.length} done · {cancelled.length} cancelled{detail.hidden_cards > 0 ? ` · ${detail.hidden_cards} you cannot open` : ''}
+              {done.length} done · {cancelled.length} cancelled{inReview.length > 0 ? ` · ${inReview.length} ready for review` : ''}{detail.hidden_cards > 0 ? ` · ${detail.hidden_cards} you cannot open` : ''}
             </p>
-            {finished.length > 0 && (
+            {listed.length > 0 && (
               <ul className="flex flex-col gap-1">
-                {finished.map(c => (
+                {listed.map(c => (
                   <li key={c.id} className="text-body-sm">
                     <button
                       type="button"
@@ -158,14 +164,20 @@ export function LoopReviewPanel({ detail, ownerName, stacked = false }: {
                       onClick={() => setOpenCard(openCard === c.id ? null : c.id)}
                       className={cn('rounded-sm text-left text-secondary hover:text-primary', FOCUS_RING)}
                       data-testid="loop-review-card"
+                      data-card-status={c.status}
                     >
                       <span className="tabular-nums">#{c.id}</span> {c.title}{' '}
-                      <span className={c.status === 'cancelled' ? 'text-sig-bad-text' : 'text-sig-ok-text'}>({c.status === 'cancelled' ? 'cancelled' : 'done'})</span>
+                      <span className={c.status === 'cancelled' ? 'text-sig-bad-text' : c.status === 'review' ? 'text-sig-review-text' : 'text-sig-ok-text'}>
+                        ({c.status === 'cancelled' ? 'cancelled' : c.status === 'review' ? 'ready for review' : 'done'})
+                      </span>
                     </button>
                     {openCard === c.id && (
-                      <div className="mt-1 rounded-md bg-inset px-3 py-2">
-                        <p className="whitespace-pre-wrap break-words text-body-sm text-primary">{c.final_summary || 'No final summary on this card.'}</p>
-                        <Link to={`/o/${c.id}`} className="mt-1 inline-block text-caption text-accent-text hover:underline">Open card #{c.id}</Link>
+                      <div className="mt-1 flex flex-col gap-2" data-testid="loop-review-card-detail">
+                        <div className="rounded-md bg-inset px-3 py-2">
+                          <p className="whitespace-pre-wrap break-words text-body-sm text-primary">{c.final_summary || 'No final summary on this card.'}</p>
+                          <Link to={`/o/${c.id}`} className="mt-1 inline-block text-caption text-accent-text hover:underline">Open card #{c.id}</Link>
+                        </div>
+                        <VerificationStrip objectiveId={c.id} defaultOpen />
                       </div>
                     )}
                   </li>
@@ -204,7 +216,7 @@ export function LoopReviewActions({ onClose, onSendBack }: { onClose: () => void
   return (
     <div
       data-testid="loop-review-actions"
-      className="sticky bottom-0 z-10 -mx-4 mt-6 flex flex-col gap-3 border-t border-line-default bg-canvas px-4 py-3 sm:-mx-6 sm:flex-row sm:items-center sm:px-6"
+      className="sticky bottom-[calc(3.5rem+env(safe-area-inset-bottom))] z-10 -mx-4 mt-6 flex flex-col gap-3 border-t border-line-default bg-canvas px-4 py-3 sm:bottom-0 sm:-mx-6 sm:flex-row sm:items-center sm:px-6 sm:pb-[calc(0.75rem+env(safe-area-inset-bottom))]"
     >
       <p className="hidden min-w-0 flex-1 text-body-sm text-secondary sm:block">Closing moves the loop to Done. Its cards stay on the board.</p>
       <div className="flex gap-2 [&>*]:flex-1 sm:[&>*]:flex-none">

@@ -1,4 +1,13 @@
-import { isInFlightStatus, isUnverifiableReviewHandoff, type ObjectiveStatus } from '@operationkit/shared'
+import {
+  DEFAULT_AGENT_CONTEXT,
+  isInFlightStatus,
+  isSystemWait,
+  isUnverifiableReviewHandoff,
+  reviewHandledByBots,
+  type CardOwner,
+  type ObjectiveStatus,
+  type RuntimeWait,
+} from '@operationkit/shared'
 
 type ColumnObj = {
   status: ObjectiveStatus
@@ -65,6 +74,9 @@ export function needsYouCards<T extends ColumnObj & { id: number }>(
      planning  status planning or queue (not started yet)
      working   a bot is on it: working, AI review running, a review card with
                a live session, a delegator with workers in flight
+               Also a card that is only WAITING ON THE SYSTEM (obj 902850:
+               waiting for a seat, retrying, blocked on disk space), whatever
+               its stored status. Its chip says which, in plain words.
      needs     ORANGE — a review card a person must unblock or decide: the AI
                review failed or was blocked, a blocker, a missing secret, or a
                job that ended by asking (job_disposition needs_review)
@@ -98,9 +110,26 @@ export const LANE_META: Record<BoardLane, { label: string; short: string; tone: 
 
 type LaneObj = ColumnObj & {
   ai_review_verdict?: string | null
+  has_open_decision?: boolean | number | null
   has_blockers?: boolean | number | null
   needs_secret?: unknown
   job_disposition?: string | null
+  owner_bot?: string | null
+  bot_owner?: string | null
+  agent_context?: string | null
+  current_owner?: Pick<CardOwner, 'bot' | 'handed_off_from_bot'> | null
+  /** obj 902850: waiting on the system (seat busy, retry, disk). Server-derived. */
+  runtime_wait?: RuntimeWait | null
+}
+
+/**
+ * obj 902850 (L-27 B3): is the card only waiting on the system? Every seat of
+ * its engine is busy, a retry is counting down, or the server is out of disk
+ * space. Such a card is work in progress whatever its stored status, so it
+ * must never read as "Ready for review".
+ */
+export function isWaitingOnSystem(obj: Pick<LaneObj, 'runtime_wait'>): boolean {
+  return isSystemWait(obj.runtime_wait)
 }
 
 function hasNeedsSecret(v: unknown): boolean {
@@ -117,13 +146,40 @@ function hasNeedsSecret(v: unknown): boolean {
   return typeof v === 'object'
 }
 
+function isBotOwnedCard(obj: LaneObj): boolean {
+  return Boolean(
+    obj.bot_owner
+    || obj.owner_bot
+    || obj.current_owner?.bot
+    || obj.current_owner?.handed_off_from_bot
+    || (obj.agent_context && obj.agent_context !== DEFAULT_AGENT_CONTEXT),
+  )
+}
+
+/**
+ * L-27 A5: true when Feed / shared/bot-work.ts classifies this review failure
+ * as a bot-handled `review_retry` (bot-owned card with `ai_review_verdict='fail'`).
+ * Such cards belong to the bot to retry, not in the human orange `Needs you` lane.
+ */
+export function isBotHandledReviewRetry(obj: LaneObj): boolean {
+  return reviewHandledByBots({
+    status: obj.status,
+    session_id: obj.session_id,
+    ai_review_verdict: obj.ai_review_verdict,
+    blocked_reason: obj.blocked_reason,
+    bot_owned: isBotOwnedCard(obj),
+  }) === 'review_retry'
+}
+
 /** Does a review card with nobody on it need the person to decide or unblock it (orange)? */
 export function reviewNeedsPerson(obj: LaneObj): boolean {
-  return obj.ai_review_verdict === 'fail'
-    || obj.ai_review_verdict === 'blocked'
-    || obj.has_blockers === true || Number(obj.has_blockers) > 0
-    || hasNeedsSecret(obj.needs_secret)
-    || obj.job_disposition === 'needs_review'
+  if (obj.has_open_decision === true || Number(obj.has_open_decision) > 0) return true
+  if (obj.has_blockers === true || Number(obj.has_blockers) > 0) return true
+  if (hasNeedsSecret(obj.needs_secret)) return true
+  if (obj.job_disposition === 'needs_review') return true
+  if (obj.ai_review_verdict === 'blocked') return true
+  if (obj.ai_review_verdict === 'fail') return !isBotHandledReviewRetry(obj)
+  return false
 }
 
 /** The Calm lane a card sits in (built on {@link boardColumnOf}, so the live-session rules hold). */
@@ -137,7 +193,12 @@ export function boardLaneOf(obj: LaneObj, children?: readonly ColumnChild[] | un
     case 'ai_review':
       return 'working'
     case 'review':
-      return reviewNeedsPerson(obj) ? 'needs' : 'ready'
+      // A real ask of a person always wins. After that, a card that is only
+      // waiting on the system is still Working, never Ready for review.
+      if (reviewNeedsPerson(obj)) return 'needs'
+      if (isWaitingOnSystem(obj)) return 'working'
+      if (isBotHandledReviewRetry(obj)) return 'working'
+      return 'ready'
     case 'done':
       return 'done'
     default:

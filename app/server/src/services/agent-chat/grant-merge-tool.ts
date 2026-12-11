@@ -112,7 +112,7 @@ export async function runGrantMergeTool(ctx: ToolContext, fnName: string, args: 
 
   // 2. Only this bot's OWN card, in a workspace the bot may use.
   const own = workspace && botMayUseWorkspace(ctx.agent.slug, workspace)
-    ? botMayActOnOwnCard({ slug: ctx.agent.slug, workspace }, id, db)
+    ? botMayActOnOwnCard({ slug: ctx.agent.slug, workspace }, id, db, { approval: true })
     : { ok: false as const, reason: 'other_workspace' as const }
   if (!own.ok) {
     try {

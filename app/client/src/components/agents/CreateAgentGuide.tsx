@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../../lib/api'
 import { CopyButton, cn } from '../ui'
 import { agentsTabRoute } from '../../lib/routes'
+import { NEW_AGENT_FORM_ROUTE } from '../agent-builder/CreateAgentDialog'
 
 /**
  * "Make a new bot or skill" (obj 900672; nouns per docs/glossary.md since F7). Before this, the Agents page
@@ -122,7 +123,13 @@ export function CreateAgentGuide() {
         ))}
       </ul>
 
-      <ol className="mt-4 grid gap-3 md:grid-cols-3">
+      <ol className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+        <li className={tile} data-testid="create-guide-form">
+          <p className="text-xs font-semibold uppercase tracking-eyebrow text-fg-3">Fill in a form</p>
+          <h3 className="text-base font-semibold text-fg-0">Create an agent</h3>
+          <p className="text-sm leading-relaxed text-fg-2">Give it a name, a role and instructions in plain words. No file to write.</p>
+          <div><Link to={NEW_AGENT_FORM_ROUTE} className={linkBtn}>New agent</Link></div>
+        </li>
         <li className={tile}>
           <p className="text-xs font-semibold uppercase tracking-eyebrow text-fg-3">1 · Easiest</p>
           {hasDevBot === false ? (

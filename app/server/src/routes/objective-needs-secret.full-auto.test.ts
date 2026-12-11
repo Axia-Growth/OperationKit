@@ -1,15 +1,16 @@
 /**
  * obj 901865 — Full Auto and the worker's `request_secret`, over the real router.
+ * obj 902836 — a name this card's session already holds is NEVER asked again,
+ * Full Auto or not (the value is already in its env or the broker):
  *
- *  - Full Auto OFF (default): a request for a name the vault already holds is
- *    raised to the owner exactly as before.
- *  - Full Auto ON: a held name is answered "already available" — no needs_secret
- *    entry, no owner prompt, one activity line naming it (never a value).
- *  - ON, missing name: still asks the owner.
- *  - ON, bank / payment or DNS / Cloudflare name: still asks, even when held.
- *  - ON in another workspace: this card still asks.
+ *  - Full Auto OFF (default): a held name is answered "already available"
+ *    (no `full_auto` flag), no owner prompt, one activity line (never a value).
+ *  - Full Auto ON: the same, flagged `full_auto`.
+ *  - A missing name still asks the owner.
+ *  - A held bank / payment or DNS / Cloudflare name is not asked again either.
  *  - Mixed request: held names drop out, the rest ask.
- *  - Enforce-mode D4: a held name the session may NOT carry still asks.
+ *  - Enforce-mode D4: a name saved for the workspace that this session may NOT
+ *    carry is not a new paste: it joins ONE access decision (`saved_not_allowed`).
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import fs from 'fs'
@@ -96,7 +97,7 @@ beforeEach(() => {
   db.prepare('DELETE FROM secrets').run()
   db.prepare('DELETE FROM bot_full_auto').run()
   db.prepare("UPDATE objectives SET agent_context = 'dev' WHERE id = ?").run(objId)
-  db.prepare("DELETE FROM activity_log WHERE json_extract(metadata, '$.kind') = 'full_auto_secret_available'").run()
+  db.prepare("DELETE FROM activity_log WHERE json_extract(metadata, '$.kind') IN ('full_auto_secret_available', 'secret_already_held')").run()
   setSessionEnvMode('migration', null)
   for (const key of ['APIFY_API_TOKEN', 'STRIPE_SECRET_KEY', 'CLOUDFLARE_API_TOKEN']) {
     setSecret({ scope: { scopeType: 'workspace', workspace: WS }, key, value: VALUE, actorUserId: 1 })
@@ -104,12 +105,15 @@ beforeEach(() => {
 })
 
 describe('Full Auto off (default)', () => {
-  it('a held name is still raised to the owner, as before', async () => {
+  it('obj 902836: a held name is answered without asking the owner', async () => {
     const r = await request(['APIFY_API_TOKEN'])
     expect(r.status).toBe(200)
-    expect(r.json.request_ids).toEqual([`sr-${objId}-APIFY_API_TOKEN`])
-    expect(r.json.already_available).toBeUndefined()
-    expect(pendingNames()).toEqual(['APIFY_API_TOKEN'])
+    expect(r.json).toMatchObject({ already_available: ['APIFY_API_TOKEN'], request_ids: [] })
+    expect(r.json.full_auto).toBeUndefined()
+    expect(pendingNames()).toEqual([])
+    const line = getDb().prepare("SELECT * FROM activity_log WHERE json_extract(metadata, '$.kind') = 'secret_already_held'").get() as Loose
+    expect(line.title).toContain('APIFY_API_TOKEN')
+    expect(JSON.stringify(line)).not.toContain(VALUE)
   })
 })
 
@@ -133,26 +137,26 @@ describe('Full Auto on', () => {
     expect(pendingNames()).toEqual(['HUNTER_API_KEY'])
   })
 
-  it('a payment credential still asks, even though it is held', async () => {
+  it('obj 902836: a held payment credential is not asked again either', async () => {
     fullAuto(WS, true)
     const r = await request(['STRIPE_SECRET_KEY'])
-    expect(r.json.request_ids).toEqual([`sr-${objId}-STRIPE_SECRET_KEY`])
-    expect(r.json.already_available).toBeUndefined()
-    expect(pendingNames()).toEqual(['STRIPE_SECRET_KEY'])
+    expect(r.json.request_ids).toEqual([])
+    expect(r.json.already_available).toEqual(['STRIPE_SECRET_KEY'])
+    expect(pendingNames()).toEqual([])
   })
 
-  it('a Cloudflare / DNS credential still asks, even though it is held', async () => {
+  it('obj 902836: a held Cloudflare / DNS credential is not asked again either', async () => {
     fullAuto(WS, true)
     await request(['CLOUDFLARE_API_TOKEN'])
-    expect(pendingNames()).toEqual(['CLOUDFLARE_API_TOKEN'])
+    expect(pendingNames()).toEqual([])
   })
 
-  it('a mixed request: held drops out, missing and hard-stop ask', async () => {
+  it('a mixed request: held names drop out, the missing one asks', async () => {
     fullAuto(WS, true)
     const r = await request(['APIFY_API_TOKEN', 'HUNTER_API_KEY', 'STRIPE_SECRET_KEY'])
-    expect(r.json.already_available).toEqual(['APIFY_API_TOKEN'])
-    expect(r.json.request_ids).toEqual([`sr-${objId}-HUNTER_API_KEY`, `sr-${objId}-STRIPE_SECRET_KEY`])
-    expect(pendingNames().sort()).toEqual(['HUNTER_API_KEY', 'STRIPE_SECRET_KEY'])
+    expect(r.json.already_available).toEqual(['APIFY_API_TOKEN', 'STRIPE_SECRET_KEY'])
+    expect(r.json.request_ids).toEqual([`sr-${objId}-HUNTER_API_KEY`])
+    expect(pendingNames()).toEqual(['HUNTER_API_KEY'])
   })
 
   it('a secret held only in ANOTHER workspace is not "held" for this card', async () => {
@@ -162,33 +166,45 @@ describe('Full Auto on', () => {
     expect(pendingNames()).toEqual(['OTHER_ONLY_KEY'])
   })
 
-  it('enforce-mode D4: a held name this session may not carry still asks', async () => {
+  it('enforce-mode D4: a saved name this session may not carry joins ONE access decision, no paste asked', async () => {
     fullAuto(WS, true)
     setSessionEnvMode('enforce', null)
-    await request(['APIFY_API_TOKEN'])
-    expect(pendingNames()).toEqual(['APIFY_API_TOKEN'])
+    const r = await request(['APIFY_API_TOKEN'])
+    expect(pendingNames()).toEqual([])
+    expect(r.json.request_ids).toEqual([])
+    expect(r.json.saved_not_allowed).toHaveLength(1)
+    expect(r.json.saved_not_allowed[0].name).toBe('APIFY_API_TOKEN')
+    expect(typeof r.json.saved_not_allowed[0].decision_id).toBe('number')
+    // Asking again attaches to the same decision.
+    const again = await request(['APIFY_API_TOKEN'])
+    expect(again.json.saved_not_allowed[0].decision_id).toBe(r.json.saved_not_allowed[0].decision_id)
+    const open = getDb().prepare("SELECT COUNT(*) AS n FROM decisions WHERE state = 'open' AND question LIKE '%APIFY_API_TOKEN%'").get() as { n: number }
+    expect(open.n).toBe(1)
   })
 })
 
 describe('Full Auto on in another workspace only', () => {
-  it('this card still asks', async () => {
+  it('obj 902836: this card is not asked either (the name is held); no Full Auto flag', async () => {
     fullAuto(OTHER, true)
-    await request(['APIFY_API_TOKEN'])
-    expect(pendingNames()).toEqual(['APIFY_API_TOKEN'])
+    const r = await request(['APIFY_API_TOKEN'])
+    expect(pendingNames()).toEqual([])
+    expect(r.json.full_auto).toBeUndefined()
   })
 })
 
 describe('Full Auto on for ANOTHER bot in this workspace only', () => {
-  it('this card (worked by dev) still asks', async () => {
+  it('obj 902836: this card (worked by dev) is not asked for a held name either', async () => {
     fullAuto(WS, true, 'sales')
-    await request(['APIFY_API_TOKEN'])
-    expect(pendingNames()).toEqual(['APIFY_API_TOKEN'])
+    const r = await request(['APIFY_API_TOKEN'])
+    expect(pendingNames()).toEqual([])
+    expect(r.json.full_auto).toBeUndefined()
   })
 
-  it('a card no bot works (general) still asks, whoever has Full Auto', async () => {
+  it('a card no bot works (general) is not asked for a held name either', async () => {
     fullAuto(WS, true)
     getDb().prepare("UPDATE objectives SET agent_context = 'general' WHERE id = ?").run(objId)
-    await request(['APIFY_API_TOKEN'])
-    expect(pendingNames()).toEqual(['APIFY_API_TOKEN'])
+    const r = await request(['APIFY_API_TOKEN'])
+    expect(pendingNames()).toEqual([])
+    expect(r.json.full_auto).toBeUndefined()
   })
 })

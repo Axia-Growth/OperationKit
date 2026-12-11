@@ -36,9 +36,9 @@ export function reachLines(a: ChatAgentInfo): string[] {
 
 /** Where the bot's instructions are changed — said plainly, since they cannot be changed here. */
 function instructionsHome(a: ChatAgentInfo): string {
-  if (a.source === 'builtin') return 'They ship with the app; an install can replace them with its own agent file.'
+  if (a.source === 'builtin') return 'They ship with the app. An admin can change them under Agent settings, Profile, which makes this install’s own copy.'
   if (a.source === 'demo') return 'This is the built-in demo agent.'
-  return 'An admin changes them by editing the agent’s file.'
+  return 'An admin changes them under Agent settings, Profile.'
 }
 
 const POLL_MS = 4000
@@ -89,7 +89,6 @@ function useAgentDetail(slug: string, onLoaded?: (a: ChatAgentInfo) => void) {
 const GENERIC_HOW_TO =
   'Write to this agent the way you would message a colleague. It keeps one ongoing conversation with you, so you can pick up where you left off.\n\n' +
   '- Be specific about what you want and what "done" looks like.\n' +
-  '- Use + Side thread for a separate topic; it runs alongside this conversation.\n' +
   '- Never paste a password or API key. Store it in Settings → Secrets and refer to it by name.'
 
 type Block = { kind: 'p'; text: string } | { kind: 'ul'; items: string[] }

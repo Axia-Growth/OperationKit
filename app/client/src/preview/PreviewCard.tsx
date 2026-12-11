@@ -1,9 +1,9 @@
 import { GitPullRequest, ListTree } from 'lucide-react'
-import type { Objective, ObjectiveStatus } from '@operationkit/shared'
+import { RUNTIME_WAIT_LABEL, type Objective, type ObjectiveStatus } from '@operationkit/shared'
 import { Button, Checkbox, RowButton, StatusChip, cn, type ChipTone } from '../components/ui'
 import { formatAbsoluteTime, formatRelativeTime, formatShortAgo } from '../lib/format'
 import { boardCardActionsFor } from '../lib/statusActions'
-import { boardLaneOf, LANE_META, type BoardLane } from '../lib/boardColumns'
+import { boardLaneOf, isWaitingOnSystem, LANE_META, type BoardLane } from '../lib/boardColumns'
 import { OwnerLine } from '../components/OwnerTag'
 import { CardNumber } from '../components/CardNumber'
 import { CardLoopChip } from '../components/loop-page/LoopChip'
@@ -14,10 +14,17 @@ import { CardLoopChip } from '../components/loop-page/LoopChip'
  * a card whose AI review is running says "AI review" in Working.
  * 'Needs you' is orange and 'Ready for review' is violet (Operator's rule).
  */
-export function cardChipOf(o: Objective, lane?: BoardLane | null): { tone: ChipTone; label: string } {
+export function cardChipOf(o: Objective, lane?: BoardLane | null): { tone: ChipTone; label: string; title?: string } {
   const l = lane ?? boardLaneOf(o)
   if (o.status === 'cancelled') return { tone: 'neutral', label: 'Retired' }
   if (!l) return { tone: 'neutral', label: o.status }
+  // obj 902850: a card that is only waiting on the system says so in plain
+  // words (Waiting for seat / Retrying / Blocked), with the reason on hover.
+  // A card in Needs you keeps its own chip: the person's ask comes first.
+  const wait = o.runtime_wait
+  if (wait && (l === 'working' || l === 'planning') && wait.state !== 'queued') {
+    return { tone: wait.state === 'blocked' ? 'bad' : 'warn', label: RUNTIME_WAIT_LABEL[wait.state], title: wait.reason }
+  }
   if (l === 'planning' && o.status === 'queue') return { tone: 'neutral', label: 'Queued' }
   if (l === 'working' && o.status === 'ai_review') return { tone: 'working', label: 'AI review' }
   return { tone: LANE_META[l].tone, label: LANE_META[l].label }
@@ -70,8 +77,10 @@ export function PreviewCard({
   active?: boolean
 }) {
   const lane = givenLane === undefined ? boardLaneOf(objective, children) : givenLane
-  const isLive = lane === 'working' && objective.session_id != null && objective.session_id !== ''
   const chip = cardChipOf(objective, lane)
+  // A card waiting on the system has no session running: its dot does not breathe.
+  const waiting = isWaitingOnSystem(objective)
+  const isLive = !waiting && lane === 'working' && objective.session_id != null && objective.session_id !== ''
   const actions = boardCardActionsFor(lane, objective.status)
   const updatedShort = formatShortAgo(objective.updated_at) || '—'
   const updatedTitle = `Updated ${formatRelativeTime(objective.updated_at)} (${formatAbsoluteTime(objective.updated_at)})`
@@ -85,6 +94,7 @@ export function PreviewCard({
       data-id={objective.id}
       data-lane={lane ?? undefined}
       data-live={isLive ? '1' : undefined}
+      data-wait={waiting ? objective.runtime_wait?.state : undefined}
       data-active={active ? '1' : undefined}
       className={cn(
         'cc-ws-card',
@@ -115,12 +125,16 @@ export function PreviewCard({
         </div>
 
         <div data-testid="card-row-meta" className="flex min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden whitespace-nowrap">
-          <StatusChip tone={chip.tone} size="sm" dot={!isLive}>
-            {/* The old separate "live" dot, folded into the pill: a breathing dot. */}
-            {isLive && <span aria-hidden="true" data-testid="card-live" className="cc-live-breathe inline-block h-1.5 w-1.5 shrink-0" />}
-            {CARD_CHIP_SHORT[chip.label] ?? chip.label}
-            {isLive && <span className="sr-only"> (live)</span>}
-          </StatusChip>
+          {/* obj 902850: a waiting chip carries its reason on hover (and for screen readers). */}
+          <span className="inline-flex shrink-0" title={chip.title} data-testid={waiting ? 'card-wait' : 'card-chip'}>
+            <StatusChip tone={chip.tone} size="sm" dot={!isLive}>
+              {/* The old separate "live" dot, folded into the pill: a breathing dot. */}
+              {isLive && <span aria-hidden="true" data-testid="card-live" className="cc-live-breathe inline-block h-1.5 w-1.5 shrink-0" />}
+              {CARD_CHIP_SHORT[chip.label] ?? chip.label}
+              {isLive && <span className="sr-only"> (live)</span>}
+            </StatusChip>
+            {chip.title && <span className="sr-only">. {chip.title}</span>}
+          </span>
           {/* obj 901080: the card number bots and messages use; click copies it. */}
           <CardNumber id={objective.id} className="text-caption" />
           <OwnerLine objective={objective} className="flex-1" />

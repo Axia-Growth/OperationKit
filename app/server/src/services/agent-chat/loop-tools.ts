@@ -25,10 +25,13 @@ import {
   LoopError, loopsEnabled, createLoop, postLoopUpdate, linkCards, unlinkCard, addHelper, removeHelper,
   handoffLoop, completeLoop, type LoopActor,
 } from '../loops/index.js'
+import { loopBotRole } from '../loops/cards.js'
 import { loopBotRefusal, loopViewerForBot, visibleCardIds, visibleLoop, writeRefusal, type LoopViewer } from '../loops/access.js'
 import { listLoopFeed, loopDetailFor, loopUrl } from '../loops/feed.js'
 import { findLoopByFingerprint, findPossibleDuplicateLoop, loopKeyFingerprint, parseLoopIdempotencyKey, sameLoopTitle } from '../loops/dedupe.js'
 import { loopsPromptBlock } from '../loops/prompt.js'
+import { findRelatedOpenLoop, type RelatedLoop } from '../loops/related.js'
+import { completionNote, hostCardShippedNothing } from '../loops/complete-host.js'
 import { agentHasTool, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tool-types.js'
 import type { ChatAgent } from './agent-defs.js'
 
@@ -54,7 +57,7 @@ const SPECS: ToolSpec[] = [
     })),
   fn('get_loop', 'Read one loop in full: goal, context, the request that started it, helpers, its linked cards with live status and PRs, open decisions and the latest timeline.',
     obj({ loop_id: LOOP_ID }, ['loop_id'])),
-  fn('start_loop', 'Start a loop for a piece of WORK the person asked for (not for a question). You own it. One loop per separate goal. The request that started it is recorded by the server from this turn. If an open loop already covers it, post an update there instead: a near-identical open title comes back as "possible duplicate L-N" with nothing started.',
+  fn('start_loop', 'Start a loop for a piece of WORK the person asked for (not for a question). You own it. One loop per separate goal. The request that started it is recorded by the server from this turn. If an open loop already covers it, post an update there instead: a near-identical open title comes back as "possible duplicate L-N" with nothing started, and a request about the same feature as one of YOUR open loops (or naming it) is added to that loop as an update (result "attached") with nothing started.',
     obj({
       title: { type: 'string', description: 'Short name, e.g. "Knowledge base update"' },
       goal: { type: 'string', description: 'ONE checkable statement: what is true when the loop is done.' },
@@ -63,20 +66,20 @@ const SPECS: ToolSpec[] = [
       card_ids: { ...CARD_IDS, description: 'Existing cards that already do this work (linked with their children).' },
       workspace: { type: 'string', description: 'Workspace slug. Omit for this chat\'s workspace.' },
       idempotency_key: { type: 'string', description: 'One key per loop you intend to start. Reuse it word for word on a retry: you get the same loop, never a second.' },
-      file_anyway: { type: 'boolean', description: 'Only after a "possible duplicate L-N" result, when that loop is genuinely different work.' },
+      file_anyway: { type: 'boolean', description: 'Only after a "possible duplicate L-N" or "attached" result, when that loop is genuinely different work.' },
     }, ['title', 'goal'])),
   fn('post_loop_update', 'Post ONE progress note on a loop you own or help on: what is done, what is pending, what is next. Only when something changed. At most 2,000 characters.',
     obj({ loop_id: LOOP_ID, body: { type: 'string' } }, ['loop_id', 'body'])),
-  fn('link_loop_cards', 'Link existing cards to a loop you own (with their child cards unless include_children is false). A card is in at most one loop: a card in another loop is refused unless move is true, and you may only move it between two loops you own. To file a NEW card for a loop, use create_objective with loop_id.',
+  fn('link_loop_cards', 'Link existing cards to a loop you own (with their child cards unless include_children is false). On a loop you only help on you may link your own cards, never with move. A card is in at most one loop: a card in another loop is refused unless move is true, and you may only move it between two loops you own. To file a NEW card for a loop, use create_objective with loop_id.',
     obj({
       loop_id: LOOP_ID,
       card_ids: CARD_IDS,
       include_children: { type: 'boolean', description: 'Default true' },
       move: { type: 'boolean', description: 'Move a card that is in another loop you own.' },
     }, ['loop_id', 'card_ids'])),
-  fn('unlink_loop_card', 'Take a card out of a loop you own (e.g. it turned out to be other work). Its inherited child cards stay unless include_children is true.',
+  fn('unlink_loop_card', 'Take a card out of a loop you own (e.g. it turned out to be other work). On a loop you only help on you may take out only a card you linked yourself, without its children. Its inherited child cards stay unless include_children is true.',
     obj({ loop_id: LOOP_ID, card_id: { type: 'integer' }, include_children: { type: 'boolean', description: 'Default false' } }, ['loop_id', 'card_id'])),
-  fn('add_loop_helper', 'Bring another bot in to help on a loop you own. It can read the loop and post updates; message it with message_bot and loop_id.',
+  fn('add_loop_helper', 'Bring another bot in to help on a loop you own. It can read the loop, post updates, and file or link its own cards in it; message it with message_bot and loop_id.',
     obj({ loop_id: LOOP_ID, bot: { type: 'string', description: 'The helper bot\'s chat slug.' } }, ['loop_id', 'bot'])),
   fn('remove_loop_helper', 'Remove a helper bot from a loop you own (a helper may also remove itself).',
     obj({ loop_id: LOOP_ID, bot: { type: 'string', description: 'The helper bot\'s chat slug.' } }, ['loop_id', 'bot'])),
@@ -100,6 +103,7 @@ const SPECS: ToolSpec[] = [
           pr_urls: { type: 'array', items: { type: 'string' } },
         }, ['criterion', 'evidence']),
       },
+      fyi: { type: 'boolean', description: 'Set true ONLY when the loop shipped no change at all (read-only work: an audit, a check, a report; no pull request, nothing written, sent or spent outside the cards). The loop is then archived as Completed (FYI) and nobody has to close it. The server checks the cards itself and refuses when one has a pull request, waits for a sign-off, or may have changed something.' },
     }, ['loop_id', 'summary', 'outcomes'])),
 ]
 
@@ -270,6 +274,16 @@ export async function runLoopTool(ctx: ToolContext, fnName: string, args: Record
           if (args.file_anyway !== true) {
             const dup = findPossibleDuplicateLoop(db, c.viewer, workspace, title)
             if (dup) return { duplicate: dup }
+            // obj 902839: a chat request about work one of this bot's open loops
+            // already tracks goes INTO that loop (an update quoting the request, and
+            // any cards linked there) instead of opening a second loop.
+            const related = relatedChatLoop(ctx, workspace, `${title}\n${typeof args.goal === 'string' ? args.goal : ''}`, origin)
+            if (related) {
+              const body = relatedRequestUpdate(title, args.goal, origin)
+              postLoopUpdate(db, related.id, { actor: c.actor, body })
+              const linked = args.card_ids != null ? linkCards(db, related.id, args.card_ids, { actor: c.actor, includeChildren: true }) : null
+              return { attached: related, linked }
+            }
           }
           return {
             created: createLoop(db, {
@@ -305,6 +319,21 @@ export async function runLoopTool(ctx: ToolContext, fnName: string, args: Record
               note: `${formatLoopId(d.id)} "${d.title}" is already open in ${workspace}. Nothing was started. If it is the same work, post the request as an update on it; if it is genuinely different, call start_loop again with file_anyway: true.`,
             },
             summary: `Possible duplicate of ${formatLoopId(d.id)}: nothing was started`,
+          }
+        }
+        if ('attached' in outcome && outcome.attached) {
+          const a = outcome.attached
+          const ref = formatLoopId(a.id)
+          return {
+            result: {
+              started: false,
+              attached: true,
+              loop: shortLoop(a),
+              matched_by: a.reason === 'named' ? 'the request names it' : `shared words: ${a.shared.join(', ')}`,
+              ...(outcome.linked ? { cards: outcome.linked } : {}),
+              note: `${ref} "${a.title}" is your open loop for this work, so the request was added to it as an update instead of starting a new loop. Tell the person in one line ("Added to ${ref} ${a.title}.") and do the work on ${ref}: file its cards with loop_id ${a.id}. Only if this is genuinely separate work, call start_loop again with file_anyway: true.`,
+            },
+            summary: `Added the request to ${ref}: ${a.title}`,
           }
         }
         const created = (outcome as { created: ReturnType<typeof createLoop> }).created
@@ -366,10 +395,10 @@ export async function runLoopTool(ctx: ToolContext, fnName: string, args: Record
       }
       case 'complete_loop': {
         const loop = writable(c, args.loop_id)
-        const after = completeLoop(db, loop.id, { actor: c.actor, summary: args.summary, outcomes: args.outcomes })
+        const after = completeLoop(db, loop.id, { actor: c.actor, summary: args.summary, outcomes: args.outcomes, fyi: args.fyi }, hostCardShippedNothing(db))
         return {
-          result: { ok: true, loop: shortLoop(after), note: `${formatLoopId(after.id)} is now waiting for a person to review and close it. You cannot close it yourself.` },
-          summary: `Marked ${formatLoopId(after.id)} complete; it waits for review`,
+          result: { ok: true, loop: shortLoop(after), note: completionNote(formatLoopId(after.id), after.state) },
+          summary: after.state === 'closed' ? `Completed ${formatLoopId(after.id)} as FYI; it is archived` : `Marked ${formatLoopId(after.id)} complete; it waits for review`,
         }
       }
     }
@@ -383,27 +412,103 @@ export async function runLoopTool(ctx: ToolContext, fnName: string, args: Record
 /**
  * The loop a chat tool names (create_objective / repo_session_start /
  * message_bot `loop_id`): visible to this turn's view, open or in review, in a
- * workspace the person and the bot may write in. `owner`: only the owner bot may
- * (linking cards); otherwise the owner or an active helper (messaging a bot).
+ * workspace the person and the bot may write in, and one this bot works on as
+ * its owner or an active helper. Since obj 902860 (L-27 B7) a helper may file a
+ * card into the loop as well; `writable` already refused a bot that may not work
+ * in the loop's workspace, so being a helper opens no workspace.
  */
-export function loopForChatTool(ctx: LoopTurn, raw: unknown, need: 'owner' | 'member'): { id: number; workspace: string; owner_bot: string; title: string } {
+export function loopForChatTool(ctx: LoopTurn, raw: unknown): { id: number; workspace: string; owner_bot: string; title: string } {
   const db = getDb()
   if (!loopsEnabled(db)) throw new ToolUseError('Loops are switched off on this install; leave loop_id out.')
   const c = caller(ctx)
   const loop = writable(c, raw)
   if (loop.state !== 'open' && loop.state !== 'review') throw new ToolUseError(`Loop ${formatLoopId(loop.id)} is ${loop.state}; a person must reopen it first. Nothing was changed.`)
-  const isOwner = loop.owner_bot === ctx.agent.slug
-  if (need === 'owner' && !isOwner) throw new ToolUseError(`Only ${loop.owner_bot}, the owner of ${formatLoopId(loop.id)}, files or links cards for it. Nothing was changed.`)
-  if (!isOwner) {
-    const helper = db.prepare('SELECT 1 FROM loop_bots WHERE loop_id = ? AND bot_slug = ? AND removed_at IS NULL').get(loop.id, ctx.agent.slug)
-    if (!helper) throw new ToolUseError(`Loop ${formatLoopId(loop.id)} is not one you work on. Nothing was changed.`)
-  }
+  if (!loopBotRole(db, loop, ctx.agent.slug)) throw new ToolUseError(`Loop ${formatLoopId(loop.id)} is not one you work on. Nothing was changed.`)
   return { id: loop.id, workspace: loop.workspace, owner_bot: loop.owner_bot, title: loop.title }
 }
 
 /** Link a freshly filed card to a loop, as the bot of this turn (inside the filing transaction). */
 export function linkFiledCard(ctx: Pick<ToolContext, 'agent' | 'userId'>, loopId: number, cardId: number): void {
-  linkCards(getDb(), loopId, [cardId], { actor: { type: 'bot', slug: ctx.agent.slug, actsForUserId: ctx.userId }, includeChildren: false })
+  linkCards(getDb(), loopId, [cardId], { actor: { type: 'bot', slug: ctx.agent.slug, actsForUserId: ctx.userId }, includeChildren: false, filedByActor: true })
+}
+
+/**
+ * obj 902839: post a plain-language note on a loop this bot may write (owner or
+ * helper), e.g. "an action you asked for did not run". Never throws: returns
+ * whether the note landed. Off / no loop tools / not writable = false.
+ */
+export function noteOnLoop(ctx: ToolContext, loopId: unknown, body: string): boolean {
+  try {
+    const db = getDb()
+    if (!hasLoops(ctx.agent) || !loopsEnabled(db)) return false
+    const c = caller(ctx)
+    const loop = writable(c, loopId)
+    postLoopUpdate(db, loop.id, { actor: c.actor, body })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * obj 902839: the open loop of THIS bot a chat request belongs to, or null.
+ * Only for a chat turn with a person (a wake has no request from the owner) and
+ * only a loop the bot may still write as its owner. `requestText` is matched by
+ * words and by a named loop (`L-21`); the person's own message only by a named
+ * loop (see `findRelatedOpenLoop`).
+ */
+function relatedChatLoop(ctx: ToolContext, workspace: string, requestText: string, origin: Origin = originOf(ctx)): RelatedLoop | null {
+  if (ctx.cardWake || ctx.botWake || origin.kind !== 'chat') return null
+  const db = getDb()
+  if (!hasLoops(ctx.agent) || !loopsEnabled(db)) return null
+  const related = findRelatedOpenLoop(db, { ownerBot: ctx.agent.slug, workspace, requestText, namedText: origin.excerpt ?? '' })
+  if (!related) return null
+  try {
+    loopForChatTool(ctx, related.id)
+  } catch {
+    return null
+  }
+  return related
+}
+
+/** The update a related request leaves on its loop: what was asked, in the person's words when there are some. */
+function relatedRequestUpdate(title: string, goal: unknown, origin: Origin): string {
+  const quoted = origin.excerpt ? `\n\nThe request, as typed: "${origin.excerpt.slice(0, 1500)}"` : ''
+  const goalLine = typeof goal === 'string' && goal.trim() ? ` Goal: ${goal.trim().slice(0, 500)}` : ''
+  return `New request on this loop from chat: ${title.slice(0, 200)}.${goalLine}${quoted}`
+}
+
+/**
+ * The open loop a standalone card filed from chat goes to instead of a new
+ * one (obj 902839), or null. The card's own title and done-when are its request.
+ */
+export function relatedLoopForNewCard(ctx: ToolContext, p: { workspace: string; title: string; doneWhen?: string | null }): RelatedLoop | null {
+  return relatedChatLoop(ctx, p.workspace, `${p.title}\n${p.doneWhen ?? ''}`)
+}
+
+/**
+ * Open a new loop for a standalone card filed from chat with no loop_id of its
+ * own (obj 902704): every card started from chat belongs to an open loop. Owned
+ * by the bot of this turn, in the card's own workspace; the origin (requester,
+ * pointer, quoted request) comes from the turn itself the same way start_loop's
+ * does, never from an argument. Called inside the card's own filing transaction;
+ * returns the new loop's id.
+ */
+export function autoOpenLoopForNewCard(ctx: ToolContext, p: { workspace: string; title: string; goal: string; cardId: number }): number {
+  const origin = originOf(ctx)
+  const created = createLoop(getDb(), {
+    actor: { type: 'bot', slug: ctx.agent.slug, actsForUserId: ctx.userId },
+    workspace: p.workspace,
+    title: p.title.slice(0, 200) || 'Untitled',
+    goal: (p.goal || p.title).slice(0, 2000) || 'Finish this card.',
+    originKind: origin.kind,
+    originRef: origin.ref,
+    originExcerpt: origin.excerpt,
+    requestedByUserId: origin.requestedBy,
+    cardIds: [p.cardId],
+    includeChildren: false,
+  })
+  return created.loop.id
 }
 
 /**

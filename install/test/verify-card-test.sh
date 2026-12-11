@@ -41,5 +41,26 @@ check "cleanup deletes the test card" "$(grep -c 'api DELETE "/api/objectives/$V
 id_line=$(grep -n 'VERIFY_CARD_ID=$id' "$V" | cut -d: -f1); wait_line=$(grep -n 'while \[ "$waited" -lt "$CARD_TIMEOUT" \]' "$V" | cut -d: -f1)
 check "card id recorded before the wait loop" "$([ -n "$id_line" ] && [ -n "$wait_line" ] && [ "$id_line" -lt "$wait_line" ] && echo yes)" yes
 
+echo "== a test card that never answers says why (obj 902838)"
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+printf '%s' '{"type":"result","is_error":true,"result":"Claude AI usage limit reached|1765400000"}' >"$T/limit"
+printf '%s' '{"type":"system","text":"write failed: No space left on device"}' >"$T/disk"
+printf '%s' '{"type":"system","text":"started"}' >"$T/quiet"
+check "usage limit seen in the output" "$(b ok_verify_card_diagnosis "$T/limit" '{"status":"working"}' 41)" "usage limit: yes; disk full: no (41% used)"
+check "disk full seen in the output" "$(b ok_verify_card_diagnosis "$T/disk" '{}' 60)" "usage limit: no; disk full: yes (60% used)"
+check "disk full from the card waiting for disk" "$(b ok_verify_card_diagnosis "$T/quiet" '{"status":"waiting_for_disk"}' '')" "usage limit: no; disk full: yes"
+check "disk full from df at 95%+" "$(b ok_verify_card_diagnosis "$T/quiet" '{}' 97)" "usage limit: no; disk full: yes (97% used)"
+check "neither" "$(b ok_verify_card_diagnosis "$T/quiet" '{"status":"working"}' 40)" "usage limit: no; disk full: no (40% used)"
+check "verify.sh puts the diagnosis on the FAIL line" "$(grep -c 'fail "test card #$id: no answer within ${CARD_TIMEOUT}s — $why' "$V")" 1
+
+echo "== the deploy report names the failing verify check (host-runner.sh, obj 902838)"
+HR=$LIB/../app/server/src/services/dev-ops/host-runner.sh
+eval "$(sed -n '/^  verify_fail_summary() {/,/^  }/p' "$HR")"
+printf '  PASS  app answers\n  FAIL  test card #902828: no answer within 600s — usage limit: no; disk full: yes (97%% used) (docker logs command-center)\n' >"$T/v1"
+printf '  FAIL  health check\n  FAIL  test card #1: no answer within 600s\n' >"$T/v2"
+check "test card only is said so" "$(verify_fail_summary "$T/v1")" "test card only: test card #902828: no answer within 600s — usage limit: no; disk full: yes (97% used) (docker logs command-center)"
+check "several failures are listed" "$(verify_fail_summary "$T/v2")" "health check; test card #1: no answer within 600s"
+check "host-runner keeps verify output for the report" "$(grep -c 'POST_MSG=$(verify_fail_summary "$VERIFY_OUT")' "$HR")" 1
+
 echo
 if [ "$fails" -eq 0 ]; then echo "verify-card-test: all passed"; else echo "verify-card-test: $fails failed"; exit 1; fi

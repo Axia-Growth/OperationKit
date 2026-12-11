@@ -51,7 +51,7 @@ Rules:
 - **Secrets broker.** A scoped bot's `CC_SESSION_TOKEN` sees only its pack through
   `/api/secrets-broker`, so a withheld key is not one HTTP call away.
 - **Which bot.** `agent_context` and `cardOwnerBot()`. A bot filing a card under the
-  `general` persona is still scoped. Two scoped bots on one card → intersection.
+  `general` persona is still scoped. Since obj 902860 the session gets the pack of ONE bot: the scoped bot that WORKS the card (`agent_context`), else the scoped bot that owns it. Two packs are never added together, and a card another scoped bot owns gives the working bot exactly what it has on its own card (before, it got only what both packs shared, and lost access both sides needed).
 - **Kill switch.** `settings.bot_session_scope_enabled='0'` (or env
   `CC_BOT_SESSION_SCOPE=0`) turns per-bot scoping off.
 

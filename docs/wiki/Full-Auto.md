@@ -3,7 +3,7 @@
 Full Auto stops the owner being asked for routine things the install can already answer, while a given bot works in
 a given workspace. It is **off by default** and only an admin signed in to the app in the browser can turn it on.
 
-Where: **Settings → Full Auto** (`/settings/full-auto`). One card per workspace, one switch per bot in it.
+Where: **Settings → Full Auto** (`/settings/full-auto`). One card per workspace, one switch per bot in it. Since obj 902858 the same switch for one agent is also at the bottom of the agent's Settings → Autonomy tab (same route, same checks, same audit row).
 
 - **Each bot has its own switch.** Turning it on for Operation Kit Dev in `operationkit` does not turn it on for any
   other bot there, or for Dev in another workspace.
@@ -13,6 +13,10 @@ Where: **Settings → Full Auto** (`/settings/full-auto`). One card per workspac
 
 **Full Auto is not Full access.** Full access ([Bot Full access](./Bot-Full-Access)) gives a bot extra tools in
 one workspace. Full Auto gives no one a new tool, key or permission. It only stops routine asks.
+
+Since obj 902855 both switches sit on one [Autonomy Ladder](./Autonomy-Ladder.md) in the agent's settings: Full Auto is
+the switch that separates "Work autonomously" from "Auto-ship routine work". The Settings page no longer needs a warning
+that the two differ; it points to the ladder.
 
 ## What changes when it is on for a bot
 

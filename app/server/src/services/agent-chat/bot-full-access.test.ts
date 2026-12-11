@@ -11,10 +11,17 @@
 //   - merge and deploy still need an "approve on my behalf" grant: Full access
 //     with every exclusion on approves nothing;
 //   - a bot WITHOUT Full access is untouched by any of it.
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
+import { setBotSecretsSwitch } from './bot-secret-access.js'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+
+// obj 902755: release_status's deploy-waiting.ts -> drift-guard.ts -> notifier.ts
+// pulls in ../../ws/index.js (-> node-pty) just for `broadcast`; stub it so this
+// unit test doesn't need a real terminal bridge (node-pty has no prebuilt binary
+// / build toolchain in every sandbox).
+vi.mock('../../ws/index.js', () => ({ broadcast: () => {} }))
 
 process.env.JWT_SECRET = 'test-secret-bot-full-access-xxxx'
 const TMP_DB = path.join(os.tmpdir(), `cc-bot-full-access-${process.pid}-${Date.now()}.db`)
@@ -53,7 +60,7 @@ const { fullAccessWorkspaces, fullAccessPromptLine, FULL_ACCESS_FNS, botOwnershi
 const { createGrant, decideDelegatedApproval } = await import('../delegated-approvals.js')
 const { createWorkspace } = await import('../workspaces.js')
 const { saveFlowVersion } = await import('../flow-engine.js')
-const { FULL_ACCESS_EXCLUSIONS, FULL_ACCESS_PERMANENT_EXCLUSIONS, FULL_ACCESS_PROTECTED_PRS, FULL_ACCESS_SWITCHES } = await import('@operationkit/shared')
+const { FULL_ACCESS_PERMANENT_EXCLUSIONS, FULL_ACCESS_PROTECTED_PRS, FULL_ACCESS_SWITCHES } = await import('@operationkit/shared')
 type Agent = import('./agent-defs.js').ChatAgent
 type Exclusion = import('@operationkit/shared').FullAccessExclusion
 
@@ -202,6 +209,7 @@ beforeEach(() => {
   for (const t of ['secrets', 'agent_chat_cards', 'agent_chat_bot_access', 'agent_chat_bot_workspaces', 'agent_chat_bot_full_access', 'agent_chat_bot_full_access_audit', 'delegation_grants', 'delegation_audit']) {
     db.prepare(`DELETE FROM ${t}`).run()
   }
+  db.prepare('DELETE FROM agent_chat_bot_secret_switch').run()
   db.prepare('DELETE FROM settings WHERE key = ?').run(SEED_MARKER)
   db.prepare("DELETE FROM settings WHERE key = 'secrets_broker_policy'").run()
   db.prepare(`DELETE FROM objectives WHERE title NOT IN (${SEEDED.map(() => '?').join(',')})`).run(...SEEDED)
@@ -446,13 +454,15 @@ describe('abilities — allowed when Full access is on', () => {
   it('offers the Full access tools (and the knowledge and board tools it implies) only while it is on', () => {
     grantBotWorkspace('dev', GROWTH, 'jordan')
     const names = (specs: Loose[]) => specs.map(s => s.function.name)
-    expect(names(toolSpecsForContext(ctx(ADMIN, bot())))).toEqual(names(toolSpecsFor(bot())))
+    // The file's tools plus request_secret, which every bot gets in a workspace (obj 902617).
+    const base = [...names(toolSpecsFor(bot())), 'request_secret']
+    expect(names(toolSpecsForContext(ctx(ADMIN, bot())))).toEqual(base)
     fullAccessOn()
     const on = names(toolSpecsForContext(ctx(ADMIN, bot())))
     for (const f of [...FULL_ACCESS_FNS, 'read_file', 'write_doc', 'create_objective', 'list_objectives']) expect(on).toContain(f)
     // Never the secrets tools, and never for a person who is not an admin.
     expect(on).not.toContain('secret_http')
-    expect(names(toolSpecsForContext(ctx(ALICE, bot())))).toEqual(names(toolSpecsFor(bot())))
+    expect(names(toolSpecsForContext(ctx(ALICE, bot())))).toEqual(base)
     expect(fullAccessPromptLine(ctx(ADMIN, bot()))).toMatch(/FULL ACCESS in growth/)
     expect(fullAccessPromptLine(ctx(ALICE, bot()))).toBe('')
   })
@@ -622,32 +632,52 @@ const NEVER = /which a bot with Full access can never do in growth\. There is no
 const mcpCall = (connector: string, tool: string) =>
   exclusionGate({ slug: 'dev', botName: 'Dev', workspace: GROWTH, call: { what: `${tool} on ${connector}`, connector: { slug: connector, name: connector }, tool }, now: NOW })
 
-describe('hard exclusions — secrets, keys and DNS are permanent; billing is one switch, off by default', () => {
-  for (const x of FULL_ACCESS_EXCLUSIONS) {
-    it(`${x}: refused and logged, even with Full access, the bot's own secrets tool, and billing switched on`, async () => {
-      // Billing on changes nothing for the three permanent kinds; the billing path itself still uses a secret.
+describe('hard exclusions — keys, DNS and secret stores are permanent; billing is one switch; broker secrets follow the secret access switch', () => {
+  for (const x of ['keys', 'dns_access'] as const) {
+    it(`${x}: refused and logged, even with Full access, the bot's own secrets tool, secret access on, and billing switched on`, async () => {
       fullAccessOn('dev', GROWTH, { allow: { billing: true } })
       const withSecrets = bot('dev', { tools: ['secrets'] })
       await refused(() => EXCLUDED[x](ctx(ADMIN, withSecrets)), NEVER)
       const rows = audit().filter(r => r.event === 'exclusion_refused')
       expect(rows.length).toBeGreaterThan(0)
       for (const r of rows) expect(r).toMatchObject({ workspace: GROWTH, actor: 'bot:dev' })
-      expect(rows.map(r => r.exclusion)).toContain(x === 'billing' ? 'secret_values' : x)
+      expect(rows.map(r => r.exclusion)).toContain(x)
       // A member chatting with the bot hits the same wall: it is the bot's, not the person's.
       await refused(() => EXCLUDED[x](ctx(ALICE, withSecrets)), NEVER)
     })
   }
 
-  it('Full access never hands the bot the secrets tools, with billing on or off', async () => {
+  // obj 902855: a plain broker call is no longer a Full access wall. It follows the bot's own secret access switch.
+  const SWITCHED_OFF = /needs secret access, which is switched off for .* in growth\. Full access does not include it\..*This refusal was logged\./
+  it('secret access switched off: every broker call of a Full access bot is refused and logged, billing on or off', async () => {
     fullAccessOn('dev', GROWTH, { allow: { billing: true } })
-    const plain = ctx(ADMIN, bot()) // the bot's own file has no secrets tool
-    const names = toolSpecsForContext(plain).map(s => s.function.name)
-    expect(names).toContain('card_read')
+    setBotSecretsSwitch({ slug: 'dev', name: 'Dev' }, GROWTH, false, ADMIN_ACTOR)
+    const withSecrets = bot('dev', { tools: ['secrets'] })
+    await refused(() => EXCLUDED.secret_values(ctx(ADMIN, withSecrets)), SWITCHED_OFF)
+    await refused(() => EXCLUDED.billing(ctx(ADMIN, withSecrets)), SWITCHED_OFF)
+    await refused(() => EXCLUDED.secret_values(ctx(ALICE, withSecrets)), SWITCHED_OFF)
+    const rows = audit().filter(r => r.event === 'exclusion_refused')
+    expect(rows.length).toBeGreaterThanOrEqual(3)
+    for (const r of rows) expect(r).toMatchObject({ workspace: GROWTH, actor: 'bot:dev', exclusion: 'secret_values' })
+    // The tools are not offered either.
+    const names = toolSpecsForContext(ctx(ADMIN, withSecrets)).map(s => s.function.name)
     expect(names).not.toContain('secrets_list')
     expect(names).not.toContain('secret_http')
-    await refused(() => runChatTool(plain, 'secrets_list', {}), NEVER)
-    // A bot whose file DOES list secrets is not offered a way through either: every call is refused.
-    await refused(() => runChatTool(ctx(ADMIN, bot('dev', { tools: ['secrets'] })), 'secret_http', { method: 'GET', url: 'https://api.example.com/v1/things', headers: { Authorization: 'Bearer {{secret:ANY_KEY}}' } }), NEVER)
+  })
+
+  it('secret access on: Full access neither adds nor removes the broker tools; billing still needs its own switch', async () => {
+    fullAccessOn() // billing off
+    const withSecrets = bot('dev', { tools: ['secrets'] })
+    // The same names-only list the bot gets without Full access.
+    expect((await runChatTool(ctx(ADMIN, withSecrets), 'secrets_list', {})).summary).toMatch(/no values/)
+    // Billing stays behind its own switch.
+    await refused(() => EXCLUDED.billing(ctx(ADMIN, withSecrets)), /"Billing", which Full access does not include/)
+    // With Billing switched on the call passes the Full access walls and reaches the broker's own checks.
+    setFullAccess('dev', GROWTH, { enabled: true, allow: { billing: true } }, ADMIN_ACTOR, NOW)
+    await refused(() => EXCLUDED.billing(ctx(ADMIN, withSecrets)), /PAYMENTS_KEY.*does not exist or is not visible/)
+    // Full access is not a second way in: a bot switched off stays off whatever else is on.
+    setBotSecretsSwitch({ slug: 'dev', name: 'Dev' }, GROWTH, false, ADMIN_ACTOR)
+    await refused(() => runChatTool(ctx(ADMIN, bot()), 'secrets_list', {}), SWITCHED_OFF)
   })
 
   it('a Full access bot never reaches a Shared secret, in any workspace, whatever its file lists', async () => {
@@ -687,7 +717,7 @@ describe('hard exclusions — secrets, keys and DNS are permanent; billing is on
     fullAccessOn()
     expect(mcpCall('cloudflare', 'list_zones')).toMatch(/"DNS and Cloudflare Access", which a bot with Full access can never do/)
     expect(mcpCall('github', 'create_deploy_key')).toMatch(/"Minting or revoking keys", which a bot with Full access can never do/)
-    expect(mcpCall('doppler', 'get_secret')).toMatch(/"Secret values", which a bot with Full access can never do/)
+    expect(mcpCall('doppler', 'get_secret')).toMatch(/"Shared secrets and secret stores", which a bot with Full access can never do/)
     expect(mcpCall('stripe', 'create_refund')).toMatch(/"Billing", which Full access does not include/)
     expect(mcpCall('notion', 'search_pages')).toBeNull()
     setFullAccess('dev', GROWTH, { allow: { billing: true } }, ADMIN_ACTOR, NOW)
@@ -778,6 +808,24 @@ describe('release_status — read-only "merged, waiting for deploy" for a Full a
     fullAccessOn()
     await refused(() => runChatTool(withReader(ctx(ADMIN, bot())), 'release_status', { workspace: OTHER }), /no Full access in "other-co"/)
     expect(reads).toBe(0)
+  })
+
+  it('on a checkout-less image install (DRIFT_GUARD=off), says so cleanly like GET /api/admin/deploy-status — never a stale-checkout diff (obj 902755)', async () => {
+    fullAccessOn()
+    const before = process.env.DRIFT_GUARD
+    process.env.DRIFT_GUARD = 'off'
+    try {
+      // No deployStatusReader stub: this proves the tool short-circuits BEFORE
+      // calling collectDeployStatus() (which would otherwise try, and fail, to
+      // read CC_REPO_DIR).
+      const r = await runChatTool(ctx(ADMIN, bot()), 'release_status', {})
+      expect(r.result).toMatchObject({ ok: false, waiting_for_deploy: [], migrations_waiting: 0 })
+      expect((r.result as Loose).error).toMatch(/runs from an image \(DRIFT_GUARD=off\)/)
+      expect(r.summary).toMatch(/runs from an image \(DRIFT_GUARD=off\)/)
+    } finally {
+      if (before === undefined) delete process.env.DRIFT_GUARD
+      else process.env.DRIFT_GUARD = before
+    }
   })
 
   it('is offered only with Full access, and only to an admin', () => {

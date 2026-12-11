@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { friendlyError, humanize } from '../lib/format'
 import { Button, RowButton } from './ui'
+import { BOARD_ROUTE } from '../lib/routes'
 
 interface ObjectiveProposal {
   title: string
@@ -147,7 +148,7 @@ export function ObjectiveProposalCard({ raw }: { raw: string }) {
       <div className="mt-3 flex items-center gap-3">
         {status === 'success' ? (
           <a
-            href="/"
+            href={BOARD_ROUTE}
             className="inline-flex items-center gap-1 rounded-md border border-success/30 bg-success/10 px-3 py-1.5 text-xs font-medium text-success transition-colors hover:bg-success/20"
           >
             View on board

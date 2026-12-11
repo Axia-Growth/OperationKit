@@ -229,4 +229,14 @@ describe('GET /api/loops/:id for the loop page', () => {
     expect(byId.get(cards['page done card'])?.final_summary).toBe('Shipped the importer in PR 12.')
     expect(byId.get(cards['page working card'])?.final_summary).toBeNull()
   })
+
+  it('a card waiting in review carries its summary too (obj 902848); it goes again when the card is back at work', async () => {
+    const id = cards['page working card']
+    getDb().prepare("UPDATE objectives SET status = 'review', last_session_summary = 'Opened PR 13, ready for sign-off.' WHERE id = ?").run(id)
+    const inReview = await call('GET', `/api/loops/${loopId}`, asUser(MEMBER))
+    expect((inReview.json.cards as Array<Record<string, any>>).find(c => c.id === id)?.final_summary).toBe('Opened PR 13, ready for sign-off.')
+    getDb().prepare("UPDATE objectives SET status = 'working' WHERE id = ?").run(id)
+    const back = await call('GET', `/api/loops/${loopId}`, asUser(MEMBER))
+    expect((back.json.cards as Array<Record<string, any>>).find(c => c.id === id)?.final_summary).toBeNull()
+  })
 })

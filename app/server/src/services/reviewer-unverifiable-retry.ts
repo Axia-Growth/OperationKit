@@ -14,8 +14,10 @@
  *     the card is parked in `review` as `blocked` / `reviewer-unverifiable`
  *     and handed back to its OWNER BOT: `isUnverifiableReviewHandoff` makes
  *     the bot its owner, `needs_human` false, and the needs_agent wake asks the
- *     bot for an independent review. A card with no owner bot stays Unassigned
- *     for the bots to route; it is never given to a person.
+ *     bot for an independent review. obj 902852: a card with NO owner bot is
+ *     written as an ordinary `blocked` (no `blocked_reason`), so it is the
+ *     person's and shows in Needs you with the reason: before, nobody was ever
+ *     woken for it and it sat in review unseen.
  *
  * A genuine `fail` never reaches this module: only a pass downgraded for
  * missing tooling carries `reviewer-unverifiable`.
@@ -42,8 +44,20 @@ export const UNVERIFIABLE_HANDOFF_KIND = 'unverifiable_review_handoff'
  */
 export const INDEPENDENT_REVIEW_ASK =
   'AI review could not run its checks, twice (its sandbox, not the work). Do an independent review yourself: '
-  + 'read the pull request diff and run the tests, then move the card on or reopen it with the fixes. '
+  + 'read the work (the pull request diff, or the card\'s ARTIFACT.md when there is no pull request) and run the tests, '
+  + 'then move the card on or reopen it with the fixes. You may also ask for one more AI review of the same commit. '
   + 'Do not hand it to a person for this.'
+
+/**
+ * obj 902852 — the same stop on a card with NO owner bot. Nobody would ever be
+ * woken for it, so it is the person's: it shows in Needs you with this reason.
+ */
+export const PERSON_REVIEW_ASK =
+  'AI review could not run its checks, twice (its sandbox, not the work), and this card has no owner agent to check it. '
+  + 'It is yours: look at the work yourself, ask for another AI review, or send the card back to the worker.'
+
+/** activity_log `metadata.kind` of the one automatic full re-review after a partial pass (obj 902852). */
+export const PARTIAL_PASS_RETRY_KIND = 'partial_pass_review_retry'
 
 export type UnverifiableNext =
   | { action: 'retry' }
@@ -54,18 +68,27 @@ export function decideUnverifiableNext(input: { isRetryResult: boolean }): Unver
   return input.isRetryResult ? { action: 'handoff', cause: 'retry_spent' } : { action: 'retry' }
 }
 
-/** Was this reviewer session started by the automatic unverifiable retry? */
-export function isUnverifiableRetrySession(db: Database.Database, objectiveId: number, reviewerSessionId: string | null | undefined): boolean {
+function isRetrySession(db: Database.Database, objectiveId: number, reviewerSessionId: string | null | undefined, kind: string): boolean {
   if (!reviewerSessionId) return false
   try {
     return !!db.prepare(
       `SELECT 1 FROM activity_log
         WHERE objective_id = ? AND session_id = ? AND json_extract(metadata, '$.kind') = ?
         LIMIT 1`,
-    ).get(objectiveId, reviewerSessionId, UNVERIFIABLE_RETRY_KIND)
+    ).get(objectiveId, reviewerSessionId, kind)
   } catch {
     return false
   }
+}
+
+/** Was this reviewer session started by the automatic unverifiable retry? */
+export function isUnverifiableRetrySession(db: Database.Database, objectiveId: number, reviewerSessionId: string | null | undefined): boolean {
+  return isRetrySession(db, objectiveId, reviewerSessionId, UNVERIFIABLE_RETRY_KIND)
+}
+
+/** Was this reviewer session started by the automatic re-review after a partial pass? */
+export function isPartialPassRetrySession(db: Database.Database, objectiveId: number, reviewerSessionId: string | null | undefined): boolean {
+  return isRetrySession(db, objectiveId, reviewerSessionId, PARTIAL_PASS_RETRY_KIND)
 }
 
 function logActivity(db: Database.Database, obj: Objective, sessionId: string | null, title: string, detail: string, meta: Record<string, unknown>): void {
@@ -91,16 +114,16 @@ export interface RetryDeps {
 export type RetryResult = { ok: true; reviewerSessionId: string; iteration: number } | { ok: false; detail: string }
 
 /**
- * Start the one automatic re-review. The card stays in `ai_review` with a new
+ * Start one automatic re-review. The card stays in `ai_review` with a new
  * reviewer session; the worker is not touched. Conditional on the card still
  * being on the reviewer that just ended, so a person who moved it meanwhile
  * wins and the stray reviewer is stopped.
  */
-export async function retryUnverifiableReview(
+async function startAutomaticReReview(
   db: Database.Database,
   obj: Objective,
-  reasons: UnverifiableReason[],
   deps: RetryDeps,
+  log: (reviewerSessionId: string, iteration: number, firstSession: string | null | undefined) => void,
 ): Promise<RetryResult> {
   const firstSession = obj.ai_review_session_id
   const iteration = (obj.ai_review_iteration || 0) + 1
@@ -133,23 +156,56 @@ export async function retryUnverifiableReview(
     return { ok: false, detail: 'card moved while the re-review started' }
   }
   try { deps.captureHead?.(target, reviewerSessionId) } catch { /* best-effort */ }
+  log(reviewerSessionId, iteration, firstSession)
+  return { ok: true, reviewerSessionId, iteration }
+}
+
+/** The one automatic re-review after a reviewer that could not check the work (obj 902430). */
+export async function retryUnverifiableReview(
+  db: Database.Database,
+  obj: Objective,
+  reasons: UnverifiableReason[],
+  deps: RetryDeps,
+): Promise<RetryResult> {
   const kinds = reasons.map(x => x.kind)
-  logActivity(
+  return startAutomaticReReview(db, obj, deps, (reviewerSessionId, iteration, firstSession) => logActivity(
     db, obj, reviewerSessionId,
     'AI review retried: the reviewer could not check the work',
     `The AI reviewer passed but could not check the work (${kinds.join(', ')}). One automatic re-review started (iteration ${iteration}); the work session was not re-run.`,
     { kind: UNVERIFIABLE_RETRY_KIND, first_session_id: firstSession, reasons: kinds, iteration },
-  )
-  return { ok: true, reviewerSessionId, iteration }
+  ))
+}
+
+/**
+ * obj 902852 — the one automatic FULL re-review after a partial pass was held
+ * (verdict-stickiness.ts). The fail is NOT lifted by starting it: the held
+ * review row keeps every unchecked criterion as `fail`, and the new reviewer's
+ * pass counts only when it marks each of them `[PASS]`. Its own result is never
+ * retried (`isPartialPassRetrySession`), so this cannot loop.
+ */
+export async function retryPartialPassReview(
+  db: Database.Database,
+  obj: Objective,
+  unchecked: string[],
+  deps: RetryDeps,
+): Promise<RetryResult> {
+  return startAutomaticReReview(db, obj, deps, (reviewerSessionId, iteration, firstSession) => logActivity(
+    db, obj, reviewerSessionId,
+    'AI review started again: the last pass did not re-check what had failed',
+    `The earlier review failed. The review after it said pass without re-checking ${unchecked.join(', ')}, so the fail was kept and one full new review started by itself (iteration ${iteration}). The work session was not re-run.`,
+    { kind: PARTIAL_PASS_RETRY_KIND, first_session_id: firstSession, unchecked, iteration },
+  ))
 }
 
 /** The note stored at the top of the card's review findings on handoff. */
 export function handoffFindingsNote(ownerLabel: string | null, cause: 'retry_spent' | 'retry_failed', retryDetail?: string): string {
-  const who = ownerLabel ? `its owner bot, ${ownerLabel},` : 'the bots in this workspace (no owner bot)'
   const how = cause === 'retry_spent'
     ? 'The automatic re-review could not check the work either.'
     : `The automatic re-review did not start${retryDetail ? ` (${retryDetail})` : ''}.`
-  return `> Handed back to ${who} for an independent review — not to a person. ${how}\n> ${INDEPENDENT_REVIEW_ASK}`
+  // obj 902852: no owner bot means nobody would ever be woken for it. It is the
+  // person's, with the reason in plain words.
+  if (!ownerLabel) return `> This card needs you. ${how}\n> ${PERSON_REVIEW_ASK}`
+  return `> Handed back to its owner bot, ${ownerLabel}, for an independent review — not to a person. ${how}\n> ${INDEPENDENT_REVIEW_ASK}`
 }
 
 /**
@@ -173,9 +229,9 @@ export function noteUnverifiableHandoff(
   const note = handoffFindingsNote(ownerBot, cause, retryDetail)
   logActivity(
     db, obj, obj.ai_review_session_id ?? null,
-    ownerBot ? `Independent review requested from ${ownerBot}` : 'Independent review requested from the workspace bots',
+    ownerBot ? `Independent review requested from ${ownerBot}` : 'AI review could not check this card: it needs you',
     note.replace(/^> /gm, ''),
-    { kind: UNVERIFIABLE_HANDOFF_KIND, owner_bot: ownerBot, cause, reasons: reasons.map(x => x.kind), needs_human: false },
+    { kind: UNVERIFIABLE_HANDOFF_KIND, owner_bot: ownerBot, cause, reasons: reasons.map(x => x.kind), needs_human: !ownerBot },
   )
   return { ownerBot, note }
 }

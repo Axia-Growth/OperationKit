@@ -4,6 +4,11 @@
 > card, approve the plan, and the install handles the rest. The built-in setup bot can also draft a
 > bot file for you from a plain description. This page is for consultants who want to shape an
 > install by hand.
+>
+> **No file needed.** An admin can create an agent with **New agent → Fill in a form** and change it
+> later under the agent's **Settings → Profile**. The form writes this same file for you, with the
+> same checks. Fields the form does not show (tools, model, schedules, and any field you added by
+> hand) are kept exactly as they were. See [Agent builder](../wiki/Agent-Builder.md).
 
 An **agent** is an AI helper with its own instructions, the knowledge-base folders
 it may use, and the tools it may use. Every agent is described by **one file**.
@@ -41,11 +46,11 @@ agent's instructions.
 | `description` | recommended | One or two sentences that help people pick the right agent. |
 | `avatar` | no | One emoji or up to two letters shown on the agent's badge. |
 | `colour` | no | `blue`, `pink`, `green`, `amber` or `grey`. (`color` also works.) |
-| `system_prompt` | yes | The agent's instructions, in plain language. |
+| `system_prompt` | yes | The agent's instructions, in plain language. Up to 60,000 characters. |
 | `knowledge_folders` | no | The knowledge-base folders the agent may read and write, e.g. `clients/example-co`. Always a folder *inside* the knowledge base. |
 | `tools` | no | The tools and connectors the agent may use, by name (see below). |
 | `model` | no | A specific AI model. Leave it out to use the workspace default. |
-| `provider` | no | `claude`, `anthropic`, `openai`, `xai`, `openai-compatible` or `demo`. Leave it out to use the workspace default. |
+| `provider` | no | `claude`, `anthropic`, `openai`, `xai`, `gemini`, `openai-compatible` or `demo`. Leave it out to use the workspace default. |
 | `schedules` | no | Jobs the agent runs on a timetable (see below). |
 | `version` | yes for sharing | The file's version, like `1.0.0`. Raise it when you change the agent. |
 | `author` | yes for sharing | Who made it — a person or a company. |
@@ -67,6 +72,7 @@ agent's instructions.
 | `bot_messages` | Message another bot that may work in the same workspace and get its reply on a shared thread. |
 | `email`, `calendar` | Read mail and calendar and prepare **drafts**. Nothing is sent until a person presses Send. |
 | `web_search`, `web_fetch` | Search the public web and read public pages. Search needs a search key on the install (see `docs/product/09-agent-chat.md`). |
+| `setup` | For an **admin** only: `setup_status` (what is set up: branding, email, the built-in bots' tools, the web search key), `branding_read`, `branding_from_website` (read a public company website and show a branding preview: name, colours, logo files; nothing is saved) and `branding_apply` (write that preview after the admin confirms, through the same code as Settings → Branding; env-locked fields are skipped). Never offered to a person who is not an admin, or on a wake. The built-in setup bot has it. See `docs/branding.md`. |
 | `app_routes` | Look up where a page, tab or setting is in this app right now, from the generated app map. Read-only and static. See `docs/wiki/App-Map.md`. |
 | `mcp` | Use the tools of the MCP servers connected in the chat's workspace (Settings → Integrations). See `docs/connectors/MCP-SERVERS.md`. |
 | `secrets` | Call an outside service with a named secret. The server adds the value; the bot never sees it. **Not included in `all`.** |

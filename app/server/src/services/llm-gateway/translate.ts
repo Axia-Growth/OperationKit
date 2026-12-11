@@ -292,6 +292,14 @@ export function parseToolCallsJson(body: string, allowed: string[]): OAIToolCall
 export interface ParsedOutput {
   content: string | null
   toolCalls: OAIToolCall[]
+  /**
+   * obj 902839: the body of a `<tool_calls>` envelope that was found but did not
+   * resolve into an allowed call (bad JSON, a name not offered this call, no
+   * tools offered at all). It is never shown to a person; it is handed back so a
+   * caller (the chat engine) can still run the intended action once through the
+   * real tool path, or say plainly that it did not run, instead of dropping it.
+   */
+  droppedToolText?: string
 }
 
 // The model is instructed to wrap tool calls in `<tool_calls>...</tool_calls>`,
@@ -317,21 +325,30 @@ function findEnvelope(text: string): { triggerStart: number; body: string } | nu
 
 /** Parse a complete model reply into OpenAI message content + tool_calls. */
 export function parseAssistantOutput(text: string, toolNames: string[]): ParsedOutput {
-  if (toolNames.length === 0) return { content: text, toolCalls: [] }
-
   const envelope = findEnvelope(text)
   if (envelope) {
-    const calls = parseToolCallsJson(envelope.body, toolNames)
-    if (calls) {
-      const before = text.slice(0, envelope.triggerStart).trim()
-      return { content: before || null, toolCalls: calls }
-    }
+    // toolNames can be empty when this call offered no tools at all (e.g. the
+    // step-limit summary turn, or a tool-less Q&A/About completion) — the
+    // model can still hallucinate the <tool_calls> protocol from earlier turns
+    // in its context. Either way, a malformed envelope, or one naming a
+    // call that is not on the allowed list, never parses into a real call.
+    const calls = toolNames.length ? parseToolCallsJson(envelope.body, toolNames) : null
+    const before = text.slice(0, envelope.triggerStart).trim()
+    if (calls) return { content: before || null, toolCalls: calls }
+    // A tool-call envelope was found but it did not parse into a real tool
+    // call (bad JSON, an unknown/disallowed name, or no tools offered this
+    // turn at all). Never surface the raw <tool_calls> markup to a person —
+    // drop it and keep only whatever real prose came before it (obj 902787).
+    // The body goes back to the caller out of band (obj 902839).
+    return { content: before || null, toolCalls: [], droppedToolText: envelope.body }
   }
 
-  // No envelope tag found (or it didn't parse) — the model may have skipped
-  // the envelope entirely and replied with a bare JSON tool call. Only treat
-  // the WHOLE reply as a bare call (no prefix/suffix text tolerated here,
-  // unlike the tagged case above) so ordinary prose is never misread as JSON.
+  if (toolNames.length === 0) return { content: text, toolCalls: [] }
+
+  // No envelope tag found — the model may have skipped the envelope entirely
+  // and replied with a bare JSON tool call. Only treat the WHOLE reply as a
+  // bare call (no prefix/suffix text tolerated here, unlike the tagged case
+  // above) so ordinary prose is never misread as JSON.
   const bareCalls = parseToolCallsJson(text, toolNames)
   if (bareCalls) return { content: null, toolCalls: bareCalls }
 
@@ -371,7 +388,10 @@ export class ToolEnvelopeStreamer {
       this.toolBuf += delta
       return ''
     }
-    if (this.toolNames.length === 0) return delta
+    // No early return for toolNames.length === 0: even with no tools offered
+    // this turn, the model can hallucinate the <tool_calls> envelope from
+    // earlier context, and it must be caught and stripped the same way (obj
+    // 902787) rather than streamed straight through.
     this.pending += delta
 
     const m = this.pending.match(ENVELOPE_TRIGGER_RE)
@@ -408,8 +428,84 @@ export class ToolEnvelopeStreamer {
     }
     const close = this.toolBuf.indexOf(TOOL_CALLS_CLOSE)
     const body = close >= 0 ? this.toolBuf.slice(0, close) : this.toolBuf
-    const calls = parseToolCallsJson(body, this.toolNames)
-    if (!calls) return { text: this.triggerText + this.toolBuf, toolCalls: [] }
+    const calls = this.toolNames.length ? parseToolCallsJson(body, this.toolNames) : null
+    // A failed parse never surfaces the raw envelope text (obj 902787): the
+    // "before" text was already streamed out before buffering started, so
+    // dropping the buffered tag + body here is enough — there is nothing left
+    // worth showing for a tool call that did not resolve into a real one.
+    if (!calls) return { text: '', toolCalls: [] }
     return { text: '', toolCalls: calls }
   }
+}
+
+/**
+ * obj 902839: split a reply that carries a (possibly mangled) `<tool_calls>`
+ * envelope into the prose before it and the envelope body. null = no envelope.
+ * For providers whose replies are not parsed by `parseAssistantOutput` (native
+ * tool APIs), where a model can still write the envelope as plain text.
+ */
+export function splitToolEnvelope(text: string): { prose: string; body: string } | null {
+  const envelope = findEnvelope(text)
+  if (!envelope) return null
+  return { prose: text.slice(0, envelope.triggerStart).trim(), body: envelope.body }
+}
+
+/** The first complete JSON array / object in `s` (string-aware bracket match), or null. */
+function firstJsonValue(s: string): string | null {
+  const start = s.search(/[[{]/)
+  if (start < 0) return null
+  const stack: string[] = []
+  let inStr = false
+  let esc = false
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i]
+    if (inStr) {
+      if (esc) esc = false
+      else if (ch === '\\') esc = true
+      else if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '"') inStr = true
+    else if (ch === '[' || ch === '{') stack.push(ch === '[' ? ']' : '}')
+    else if (ch === ']' || ch === '}') {
+      if (stack.pop() !== ch) return null
+      if (stack.length === 0) return s.slice(start, i + 1)
+    }
+  }
+  return null
+}
+
+export interface TextToolCall {
+  name: string
+  arguments: Record<string, unknown>
+}
+
+/**
+ * obj 902839: read the tool calls a model WROTE AS TEXT inside an envelope body,
+ * leniently: fences stripped, the first complete JSON value taken (so trailing
+ * prose or a missing close tag does not spoil it), any tool name kept. The
+ * caller decides which of them it may run. Returns [] when nothing readable.
+ */
+export function readTextToolCalls(body: string): TextToolCall[] {
+  const raw = stripFences(body)
+  let parsed: unknown = safeParseJson(raw)
+  if (parsed === undefined || typeof parsed !== 'object' || parsed === null) {
+    const first = firstJsonValue(raw)
+    parsed = first ? safeParseJson(first) : undefined
+  }
+  if (!parsed || typeof parsed !== 'object') return []
+  const list: unknown[] = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray((parsed as { tool_calls?: unknown[] }).tool_calls) ? (parsed as { tool_calls: unknown[] }).tool_calls : [parsed]
+  const out: TextToolCall[] = []
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as { name?: unknown; arguments?: unknown; function?: { name?: unknown; arguments?: unknown } }
+    const name = typeof rec.name === 'string' ? rec.name : typeof rec.function?.name === 'string' ? rec.function.name : ''
+    if (!/^[A-Za-z0-9_.-]{1,128}$/.test(name)) continue
+    let args: unknown = rec.arguments ?? rec.function?.arguments ?? {}
+    if (typeof args === 'string') args = safeParseJson(args)
+    out.push({ name, arguments: args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {} })
+  }
+  return out
 }

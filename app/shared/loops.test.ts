@@ -125,6 +125,16 @@ describe('loopCardGroup', () => {
     expect(loopCardGroup(status, needs, bots)).toBe(group)
   })
 
+  // obj 902850: a card that only waits on the system (seat busy, retry, disk) is work in
+  // progress whatever its stored status: Working, never Review. A person's ask still wins.
+  it.each([
+    ['review', false, false, 'working'], ['ai_review', false, false, 'working'], ['working', false, false, 'working'],
+    ['review', false, true, 'working'], ['review', true, false, 'needs_you'], ['queue', false, false, 'queued'],
+    ['done', false, false, 'done'], ['cancelled', false, false, 'cancelled'],
+  ] as const)('%s waiting on the system (needs person: %s, bots handling: %s) → %s', (status, needs, bots, group) => {
+    expect(loopCardGroup(status, needs, bots, true)).toBe(group)
+  })
+
   it('empty counts start at zero for every group', () => {
     expect(emptyLoopCardCounts()).toEqual({ needs_you: 0, bots_handling: 0, working: 0, queued: 0, review: 0, done: 0, cancelled: 0, total: 0 })
   })

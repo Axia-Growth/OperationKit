@@ -374,7 +374,27 @@ export function setSecret(input: SetSecretInput): SecretSummary {
     source: input.source ?? 'api',
     detail: via ? `via:${via}` : null,
   })
+  notifySecretSaved({ key, scopeType: input.scope.scopeType, workspace: input.scope.workspace ?? null })
   return rowToSummary(row)
+}
+
+/** obj 902836: told the NAME and scope of every saved secret (never the value), after the write. */
+export type SecretSavedListener = (e: { key: string; scopeType: string; workspace: string | null }) => void
+const savedListeners = new Set<SecretSavedListener>()
+
+export function onSecretSaved(fn: SecretSavedListener): () => void {
+  savedListeners.add(fn)
+  return () => { savedListeners.delete(fn) }
+}
+
+function notifySecretSaved(e: Parameters<SecretSavedListener>[0]): void {
+  if (!savedListeners.size) return
+  // After the caller's own work (fulfilSecret clears + wakes its card first).
+  setImmediate(() => {
+    for (const fn of savedListeners) {
+      try { fn(e) } catch (err) { console.warn('[secrets] saved listener failed:', (err as Error).message.slice(0, 200)) }
+    }
+  })
 }
 
 /**
@@ -602,13 +622,7 @@ export const MCP_SERVER_SECRET_PREFIX = 'CC_MCP_SERVER_'
  * broker call or boot hydration into the shared process env may carry it; the
  * server reads it at call time (services/cf-access-token.ts).
  */
-export const SERVER_ONLY_SECRET_KEYS: readonly string[] = [
-  'CC_SERVER_CF_ACCESS_SYNC_TOKEN',
-  // Issue 21: Linear intake reads these at call time (routes/linear-intake.ts). A card
-  // session holding the API key could edit any issue in the Linear workspace.
-  'CC_SERVER_LINEAR_WEBHOOK_SECRET',
-  'CC_SERVER_LINEAR_API_KEY',
-]
+export const SERVER_ONLY_SECRET_KEYS: readonly string[] = ['CC_SERVER_CF_ACCESS_SYNC_TOKEN']
 export function isServerOnlySecretKey(key: string): boolean {
   return key.startsWith(SERVER_ONLY_SECRET_PREFIX) || key.startsWith(MCP_SERVER_SECRET_PREFIX)
     || SERVER_ONLY_SECRET_KEYS.includes(key)

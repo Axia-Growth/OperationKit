@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { GitPullRequest, Link2, Unlink } from 'lucide-react'
+import { isSystemWait, RUNTIME_WAIT_LABEL } from '@operationkit/shared'
 import { STATUS_META } from '../design/primitives'
 import { CardNumber } from '../CardNumber'
 import { Button, Checkbox, Field, IconButton, StatusChip, Textarea, cn } from '../ui'
@@ -84,16 +85,21 @@ export function LoopCardsSection({
             <h3 className="mb-1 text-label text-secondary">{g.label} <span className="tabular-nums text-tertiary">{g.rows.length}</span></h3>
             <ul className="divide-y divide-line-default rounded-lg border border-line-default bg-raised">
               {g.rows.map(({ card, depth }) => {
+                const wait = card.group !== 'needs_you' && isSystemWait(card.runtime_wait) ? card.runtime_wait : null
                 return (
                   <li key={card.id} className="flex min-w-0 items-start gap-2 px-3 py-2" style={{ paddingLeft: `${0.75 + depth * 1.25}rem` }} data-testid="loop-card" data-card-id={card.id} data-depth={depth}>
                     <div className="min-w-0 flex-1">
                       <Link to={`/o/${card.id}`} className="block break-words text-body-sm font-medium text-primary [overflow-wrap:anywhere] hover:text-accent-text">{card.title}</Link>
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-secondary">
                         <CardNumber id={card.id} />
-                        <span data-testid="loop-card-status" className="inline-flex"><StatusChip tone={CARD_GROUP_TONE[card.group]} size="sm">{statusLabel(card.status)}</StatusChip></span>
+                        {/* obj 902850: a card that only waits on the system says so, never "Review". */}
+                        {wait
+                          ? <span data-testid="loop-card-wait" data-wait={wait.state} className="inline-flex" title={wait.reason}><StatusChip tone={wait.state === 'blocked' ? 'bad' : 'warn'} size="sm">{RUNTIME_WAIT_LABEL[wait.state]}</StatusChip></span>
+                          : <span data-testid="loop-card-status" className="inline-flex"><StatusChip tone={CARD_GROUP_TONE[card.group]} size="sm">{statusLabel(card.status)}</StatusChip></span>}
                         <PrLinks card={card} />
                         {card.inherited_from != null && <span className="text-tertiary">came with #{card.inherited_from}</span>}
                         {botsHandlingNote(card) && <span className="text-tertiary" data-testid="loop-card-bots-handling">{botsHandlingNote(card)}</span>}
+                        {wait && <span className="text-tertiary" data-testid="loop-card-wait-reason">{wait.reason}</span>}
                       </div>
                       {/* obj 902452: a card that needs a decision shows it here, answerable, never just a link. */}
                       {card.group === 'needs_you' && (card.decision_ids?.length ?? 0) > 0 && (
