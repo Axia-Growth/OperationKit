@@ -350,9 +350,13 @@ export function extractDocx(buf: Buffer): Extracted {
 
 // ── PDF ──────────────────────────────────────────────────────────────────────
 
-/** Same bar as the whole-document check below: too little alphabetic text to be "readable". */
+/**
+ * Too little text to be "readable": no run of three letters in any script
+ * (Cyrillic, CJK, Arabic… count; combining marks may sit inside the run, as in
+ * Devanagari). Used per page and for the whole document.
+ */
 function isPageEmpty(text: string): boolean {
-  return !text.trim() || !/[A-Za-z]{3,}/.test(text)
+  return !text.trim() || !/\p{L}[\p{L}\p{M}]{2,}/u.test(text)
 }
 
 /** Collapse consecutive page numbers into ranges, e.g. [2,3,4,9] -> [{label:'2-4',count:3},{label:'9',count:1}]. */
@@ -519,7 +523,7 @@ export function extractPdf(buf: Buffer): Extracted {
     pages = r.pages
     warnings.push(...r.warnings)
   }
-  if (!text.trim() || !/[A-Za-z]{3,}/.test(text)) {
+  if (isPageEmpty(text)) {
     warnings.push('No readable text found in this PDF. It may be a scanned image — ask for the original document or an OCR\'d copy.')
     text = ''
   }
