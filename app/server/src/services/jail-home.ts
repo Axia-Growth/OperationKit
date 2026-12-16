@@ -157,9 +157,74 @@ export function scrubJailSecrets(sessionId: string, root: string = JAIL_HOME_ROO
 }
 
 /**
+ * Lines of `canonical` that `jail` does not already contain, in order. A
+ * follow-up the control plane appended to the canonical file after the jail
+ * file stopped being the live one must survive a merge.
+ */
+function linesMissingFrom(canonical: string, jail: string): string[] {
+  const have = new Set(jail.split('\n').filter(l => l.trim()))
+  return canonical.split('\n').filter(l => l.trim() && !have.has(l))
+}
+
+/**
+ * Recover output the jail wrote that never reached a REAL canonical file.
+ *
+ * The canonical transcript is normally a symlink onto `<home>/.cc/<name>`. When
+ * that link was never made (or was replaced by a copy taken before the worker
+ * wrote anything), the canonical file is a prompt-only stub while the jail file
+ * holds the whole run, and deleting the home would erase it. When the jail file
+ * is larger, rewrite the canonical file as the jail content plus any canonical
+ * lines the jail does not have. Returns true when the canonical file was
+ * rewritten. Both reads go through the jail-path guard.
+ */
+export function recoverJailTranscript(canonicalPath: string, root: string = JAIL_HOME_ROOT): boolean {
+  try {
+    const st = fs.lstatSync(canonicalPath, { throwIfNoEntry: false } as { throwIfNoEntry: false })
+    if (!st || !st.isFile()) return false
+  } catch { return false }
+  return recoverJailTranscriptFile(canonicalPath, root)
+}
+
+function recoverJailTranscriptFile(canonicalPath: string, root: string): boolean {
+  const name = path.basename(canonicalPath)
+  const m = /^(.+)\.(jsonl|log)$/.exec(name)
+  if (!m || !isSafeSessionId(m[1])) return false
+  const jailPath = path.join(root, m[1], '.cc', name)
+  let jst: fs.Stats | null
+  try { jst = fs.lstatSync(jailPath, { throwIfNoEntry: false } as { throwIfNoEntry: false }) ?? null } catch { jst = null }
+  if (!jst || !jst.isFile()) return false // absent, or a link the jail planted
+  const cst = fs.lstatSync(canonicalPath)
+  if (jst.size <= cst.size) return false
+  let jailBytes: Buffer
+  let canonicalBytes: Buffer
+  try {
+    jailBytes = readTranscriptSync(jailPath, { jailHomeRoot: root })
+    canonicalBytes = readTranscriptSync(canonicalPath, { jailHomeRoot: root })
+  } catch (err) {
+    if (err instanceof JailPathError) {
+      console.warn(`[jail-home] transcript ${jailPath} refused, not recovered: ${err.reason}`)
+      return false
+    }
+    throw err
+  }
+  if (jailBytes.length <= canonicalBytes.length) return false
+  const extra = linesMissingFrom(canonicalBytes.toString('utf8'), jailBytes.toString('utf8'))
+  const body = Buffer.concat([
+    jailBytes,
+    ...(extra.length ? [Buffer.from((jailBytes.length && jailBytes[jailBytes.length - 1] !== 0x0a ? '\n' : '') + extra.join('\n') + '\n')] : []),
+  ])
+  fs.rmSync(canonicalPath, { force: true })
+  fs.writeFileSync(canonicalPath, body, { mode: 0o640, flag: 'wx' })
+  console.log(`[jail-home] recovered ${jailBytes.length - canonicalBytes.length} byte(s) of ${name} from the jail home into the canonical transcript`)
+  return true
+}
+
+/**
  * Replace a canonical transcript symlink with a real copy of its target, so the
  * jail home can be deleted without taking the card's transcript with it.
- * A canonical path that is already a real file is left untouched.
+ * A canonical path that is already a real file is left as it is, unless the
+ * session's jail file holds more than it does (see {@link recoverJailTranscript}):
+ * then the jail's output is copied into it first.
  *
  * obj 902465: the target is read through the jail-path guard. The jail owns
  * the `.cc/` folder the link points into, so it could have pointed it at any
@@ -169,6 +234,7 @@ export function scrubJailSecrets(sessionId: string, root: string = JAIL_HOME_ROO
 export function materializeTranscript(canonicalPath: string, root: string = JAIL_HOME_ROOT): boolean {
   try {
     const st = fs.lstatSync(canonicalPath, { throwIfNoEntry: false } as { throwIfNoEntry: false })
+    if (st && st.isFile()) return recoverJailTranscript(canonicalPath, root)
     if (!st || !st.isSymbolicLink()) return false
     let bytes: Buffer
     try {
