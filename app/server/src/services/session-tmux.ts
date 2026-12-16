@@ -114,6 +114,17 @@ export const JAIL_HOME_ROOT = JAIL_HOME_ROOT_CANONICAL
  */
 function linkTranscript(canonicalPath: string, jailPath: string): void {
   try {
+    // Idempotent: when the canonical path already links to a real jail file
+    // (a re-plan after the browser fallback, or a resume), leave BOTH inodes
+    // alone. Recreating the jail file swaps its inode, and any process that
+    // already holds the old one keeps writing into an unlinked file.
+    try {
+      if (
+        fs.lstatSync(canonicalPath).isSymbolicLink() &&
+        fs.readlinkSync(canonicalPath) === jailPath &&
+        fs.lstatSync(jailPath).isFile()
+      ) return
+    } catch { /* not linked yet: fall through and link it */ }
     let existing = ''
     // obj 902465: a resumed session's canonical path may already be a link
     // into its jail HOME; read it through the guard, never blindly.
@@ -357,11 +368,32 @@ export function isJailSession(sessionId: string): boolean {
  * canonical path unchanged.
  */
 export function resolveSessionTranscript(canonicalPath: string, sessionId: string, ext: 'jsonl' | 'log' = 'jsonl'): string {
-  try { if (fs.existsSync(canonicalPath)) return canonicalPath } catch { return canonicalPath }
+  let canonicalSize = -1
+  try {
+    // lstat, so a dangling link counts as missing (like existsSync did) and a
+    // working link is recognised as the normal, healthy case.
+    const lst = fs.lstatSync(canonicalPath)
+    if (lst.isSymbolicLink()) {
+      if (fs.existsSync(canonicalPath)) return canonicalPath
+    } else {
+      canonicalSize = lst.size
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return canonicalPath
+  }
   const dir = jailSessionDir(sessionId)
   if (!dir) return canonicalPath
   const jailPath = path.join(dir, `${sessionId}.${ext}`)
-  try { if (fs.existsSync(jailPath)) return jailPath } catch {}
+  try {
+    const jst = fs.lstatSync(jailPath)
+    // Never follow a link the jail planted at its own name.
+    if (!jst.isFile()) return canonicalPath
+    // Canonical missing → the jail file. Canonical a REGULAR file (the link was
+    // never made, or was replaced by a prompt-only copy) → the jail file when it
+    // holds more than the canonical copy, so output the worker wrote is not
+    // hidden behind a prompt-only stub.
+    if (canonicalSize < 0 || jst.size > canonicalSize) return jailPath
+  } catch {}
   return canonicalPath
 }
 
@@ -866,6 +898,16 @@ exit $EXIT_CODE
         `while tmux has-session -t ${JSON.stringify(tmuxName)} 2>/dev/null; do sleep 5; done`,
       ],
     }
+    // Link the canonical transcript paths onto the jail-visible files BEFORE the
+    // container starts. The wrapper opens `>> <sid>.jsonl` / `2>> <sid>.log` as
+    // soon as it runs, and linkTranscript swaps the jail-side file for a new
+    // inode (to carry the prompt event across). Done after `docker run` that
+    // swap raced the wrapper: when the wrapper won, every byte the worker wrote
+    // went to the unlinked old inode, the canonical file stayed prompt-only, and
+    // the card was blocked as session_no_output. Before the start there is no
+    // writer yet, so the swap cannot lose anything.
+    linkTranscript(jsonlPath, path.join(scriptDirHost, `${sessionId}.jsonl`))
+    linkTranscript(logPath, path.join(scriptDirHost, `${sessionId}.log`))
     let handle: ReturnType<typeof createSessionJailSync>
     try {
       handle = createSessionJailSync(jailOpts)
@@ -889,10 +931,9 @@ exit $EXIT_CODE
     // largest plaintext-credential exposure on the host.
     dropEnvFile(path.join(scriptDirHost, `${sessionId}.env`))
 
-    // Point the caller's canonical transcript paths at the jail-visible files so
-    // every existing reader keeps working without a third mount.
-    linkTranscript(jsonlPath, path.join(scriptDirHost, `${sessionId}.jsonl`))
-    linkTranscript(logPath, path.join(scriptDirHost, `${sessionId}.log`))
+    // The canonical transcript paths were linked onto the jail-visible files
+    // above, before the container started, so every existing reader keeps
+    // working without a third mount.
     console.log(
       `[session-jail] ${handle.containerName} (${handle.containerId}) up for session ${sessionId}; ` +
       `attach: ${handle.attach()}`,

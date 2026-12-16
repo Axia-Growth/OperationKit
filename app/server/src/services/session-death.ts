@@ -7,7 +7,7 @@ import path from 'path'
 import type { Objective } from '@operationkit/shared'
 import { TRANSCRIPT_DIR } from '../config.js'
 import type { ActiveSession } from './session-registry.js'
-import { cleanupJailHome } from './jail-home.js'
+import { cleanupJailHome, recoverJailTranscript } from './jail-home.js'
 import { getDb } from '../db/index.js'
 import { DurableRetryCounter } from './session-retry-counters.js'
 import {
@@ -254,6 +254,14 @@ export function handleSessionDeath(sessionId: string): SessionDeathResult {
   markDeathHandled(sessionId)
 
   const { accountId, jsonlPath, logPath, objective } = session
+  // The session is over, so nothing writes its jail transcripts any more. If the
+  // canonical file is a prompt-only stub while the jail home holds the real run
+  // (the symlink was never made, or was replaced by a copy), pull the output in
+  // BEFORE the scans below read it: they would otherwise count 0 tools and the
+  // card would be blocked as session_no_output. No-op for non-jail sessions.
+  for (const p of [jsonlPath, logPath]) {
+    try { recoverJailTranscript(p) } catch (err) { console.warn(`[session-manager] could not recover jail transcript ${p}:`, (err as Error).message) }
+  }
   let limitHit = false
   let spendCapHit = false
   let overloaded = false

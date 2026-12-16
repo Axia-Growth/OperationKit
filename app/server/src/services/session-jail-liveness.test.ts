@@ -181,3 +181,43 @@ describe('getSessionState for a jailed session', () => {
     expect(getSessionState('cc-59-15')).toBe('dead')
   })
 })
+
+describe('resolveSessionTranscript — canonical stub vs jail file', () => {
+  const prompt = J({ type: 'prompt', text: 'go' })
+  const canon = (sid: string) => path.join(TRANSCRIPTS, `${sid}.jsonl`)
+  const jailFile = (sid: string) => path.join(JAIL_HOMES, sid, '.cc', `${sid}.jsonl`)
+
+  it('symlink case: a healthy canonical link is returned unchanged', () => {
+    jailTranscript('cc-60-1', [prompt, assistantToolUse, resultOk])
+    expect(tmux.resolveSessionTranscript(canon('cc-60-1'), 'cc-60-1')).toBe(canon('cc-60-1'))
+  })
+
+  it('prompt-only REGULAR canonical file + full jail file → the jail file (this blocked cards as session_no_output)', () => {
+    jailTranscript('cc-60-2', [prompt, assistantToolUse, resultOk], { link: false })
+    fs.writeFileSync(canon('cc-60-2'), prompt + '\n')
+    expect(tmux.resolveSessionTranscript(canon('cc-60-2'), 'cc-60-2')).toBe(jailFile('cc-60-2'))
+    expect(getSessionState('cc-60-2')).toBe('review') // result is found, not dead/0 tools
+  })
+
+  it('a regular canonical file at least as large as the jail file stays canonical', () => {
+    jailTranscript('cc-60-3', [prompt], { link: false })
+    fs.writeFileSync(canon('cc-60-3'), prompt + '\n' + prompt + '\n')
+    expect(tmux.resolveSessionTranscript(canon('cc-60-3'), 'cc-60-3')).toBe(canon('cc-60-3'))
+  })
+
+  it('a regular canonical file with no jail home stays canonical (non-jail / already torn down)', () => {
+    fs.writeFileSync(canon('cc-60-4'), prompt + '\n')
+    expect(tmux.resolveSessionTranscript(canon('cc-60-4'), 'cc-60-4')).toBe(canon('cc-60-4'))
+  })
+
+  it('never prefers a link the jail planted at its own transcript name', () => {
+    jailTranscript('cc-60-5', [prompt], { link: false })
+    const planted = jailFile('cc-60-5')
+    fs.rmSync(planted)
+    const host = path.join(DIR, 'host-file.txt')
+    fs.writeFileSync(host, 'x'.repeat(4096))
+    fs.symlinkSync(host, planted)
+    fs.writeFileSync(canon('cc-60-5'), prompt + '\n')
+    expect(tmux.resolveSessionTranscript(canon('cc-60-5'), 'cc-60-5')).toBe(canon('cc-60-5'))
+  })
+})

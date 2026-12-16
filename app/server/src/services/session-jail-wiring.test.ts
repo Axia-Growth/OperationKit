@@ -352,3 +352,47 @@ describe('transcript redaction pipe (obj 715532)', () => {
     expect(script).not.toContain('cc-redact-stream')
   })
 })
+
+describe('jail transcript link is made BEFORE the container starts (card blocked as session_no_output)', () => {
+  it('the canonical paths are already symlinks when docker runs, so a wrapper that writes at once is never orphaned', async () => {
+    process.env.SESSION_ISOLATION = 'docker'
+    const opts = spawnOpts(tmp)
+    const sid = opts.sessionId
+    const jailJsonl = path.join(tmp, 'jail-homes', sid, '.cc', `${sid}.jsonl`)
+    let linkedAtRun: boolean | null = null
+    let inodeAtRun = 0
+    dockerRunResult = () => {
+      linkedAtRun = fs.lstatSync(opts.jsonlPath).isSymbolicLink() && fs.readlinkSync(opts.jsonlPath) === jailJsonl
+      inodeAtRun = fs.statSync(jailJsonl).ino
+      // The wrapper opens `>> jsonl` the moment the container starts and the worker's
+      // first events land immediately. Simulate exactly that, before docker run returns.
+      fs.appendFileSync(jailJsonl, '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}\n')
+      return 'abc123def456\n'
+    }
+    const spawnInTmux = await loadSpawn()
+    spawnInTmux(opts)
+
+    expect(linkedAtRun).toBe(true)
+    // The jail file was NOT replaced after the container started (same inode)...
+    expect(fs.statSync(jailJsonl).ino).toBe(inodeAtRun)
+    // ...so the output written at once is visible through the canonical path,
+    // together with the prompt event that was carried across.
+    const seen = fs.readFileSync(opts.jsonlPath, 'utf8')
+    expect(seen).toContain('"type":"prompt"')
+    expect(seen).toContain('tool_use')
+  })
+
+  it('re-linking an already linked transcript keeps the jail file (idempotent)', async () => {
+    process.env.SESSION_ISOLATION = 'docker'
+    const opts = spawnOpts(tmp)
+    const sid = opts.sessionId
+    const jailJsonl = path.join(tmp, 'jail-homes', sid, '.cc', `${sid}.jsonl`)
+    const spawnInTmux = await loadSpawn()
+    spawnInTmux(opts)
+    fs.appendFileSync(jailJsonl, '{"type":"assistant"}\n')
+    const ino = fs.statSync(jailJsonl).ino
+    spawnInTmux(opts) // a respawn / resume of the same session id
+    expect(fs.statSync(jailJsonl).ino).toBe(ino)
+    expect(fs.readFileSync(opts.jsonlPath, 'utf8')).toContain('{"type":"assistant"}')
+  })
+})
