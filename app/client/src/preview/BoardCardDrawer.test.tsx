@@ -87,10 +87,10 @@ describe('BoardCardDrawer (obj 902312)', () => {
   it('has a "Part of this loop" section with the one sentence, linking to the loop', async () => {
     await open()
     const section = drawer().querySelector<HTMLElement>('[data-testid="part-of-this-loop"]')!
-    expect(section.textContent).toContain('Part of this loop')
+    expect(section.textContent).toContain('Part of this goal')
     expect(section.textContent).toContain('PR chores, end to end')
     expect(section.textContent).toContain(LOOP_EXPLAINER)
-    expect(LOOP_EXPLAINER).toBe('A loop is one goal a bot owns from start to finish. This card is one step of it.')
+    expect(LOOP_EXPLAINER).toBe('A goal is one thing, small or large, that a bot keeps moving until a person signs it off. This card is one step of it.')
     const link = section.querySelector('a')!
     expect(link.getAttribute('href')).toBe('/loops/12')
     await click(link)
@@ -162,7 +162,7 @@ describe('BoardCardDrawer (obj 902312)', () => {
   })
 
   it('a card in the orange lane says why it needs you', async () => {
-    await open({ objective: { ...card, ai_review_verdict: 'fail' } as Objective })
+    await open({ objective: { ...card, bot_owner: null, bot_owner_name: null, ai_review_verdict: 'fail' } as Objective })
     const d = drawer()
     expect(d.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('needs')
     expect(d.querySelector('[data-testid="drawer-needs-you"]')?.textContent).toContain('The AI review failed')

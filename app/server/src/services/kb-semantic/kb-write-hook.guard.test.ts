@@ -55,6 +55,7 @@ const KB_WRITE_MODULES: Record<string, number> = {
   'routes/decisions.ts': 1, // decisions/decision-log.md, through the injected noteWrite
   'services/agent-chat/bot-memory.ts': 2, // journal roll-over: archive month files, kept journal
   'services/memory-log/backfill/cite-backfill.ts': 1, // §13 step 4: cites appended to a bot memory file (obj 902189)
+  'services/decision-digest.ts': 2, // daily decision digest + dated copies, pruning old copies (obj 903259)
   'services/vault-index-pages.ts': 1, // server-generated index.md and active.md (obj 902491, audit F28)
   'services/workspace-vault-move.ts': 3, // moveVaultTree copy + collision copy, retireSourceTree rename
 }
@@ -77,6 +78,7 @@ const STRICT_MODULES = [
   'services/kb-wiki/wiki.ts',
   'services/vault-index-pages.ts',
   'services/workspace-vault-move.ts',
+  'services/decision-digest.ts',
 ]
 
 /** `fs` mutations in STRICT_MODULES that are not knowledge-base files. Match = file + the call as written. */

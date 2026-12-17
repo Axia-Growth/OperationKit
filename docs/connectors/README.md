@@ -5,6 +5,11 @@ server…) to a person, so their agents can work in it. People manage them in
 **Settings → Integrations**. How that page works for them is in
 [You → Connectors](../product/04-you.md#connectors).
 
+**Looking for what to do once a tool is connected?** Three worked examples, in plain words:
+[approve email replies before they go out](../product/examples/email-reply-approvals.md) (Instantly or
+similar), [keep your CRM up to date](../product/examples/crm-upkeep.md) from email, meeting notes and
+call recordings, and [connect your own database](../product/examples/connect-your-database.md).
+
 **One connector is one file.** Put it in `app/server/src/connectors/defs/` and default-export a
 `ConnectorDefinition` (`app/server/src/connectors/types.ts`). The server finds every file in that
 folder when it starts. There is no list to update, and the Settings page draws the card from what

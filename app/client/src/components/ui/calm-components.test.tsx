@@ -283,7 +283,7 @@ describe('Decision card (32:111) and item (32:127)', () => {
     }
     const { container } = await render(<H />)
     const text = container.textContent!
-    for (const s of ['Needs you', 'Loop: Pricing page refresh · from Product bot', 'What it needs from you', 'Your options', 'Recommended', 'Recommended action', 'Anything the bot should know? (optional)', 'Not now', 'Choose the other option', 'Approve recommended']) {
+    for (const s of ['Needs you', 'Goal: Pricing page refresh · from Product bot', 'What it needs from you', 'Your options', 'Recommended', 'Recommended action', 'Anything the bot should know? (optional)', 'Not now', 'Choose the other option', 'Approve recommended']) {
       expect(text).toContain(s)
     }
     expect(container.querySelectorAll('[aria-label="Pro"]').length).toBe(2)
@@ -402,10 +402,10 @@ describe('Card drawer (32:1453), confirm modal (32:1509), empty state, toast', (
       />,
     )
     const loop = container.querySelector('[data-testid="part-of-this-loop"]')!
-    expect(loop.textContent).toContain('Part of this loop')
+    expect(loop.textContent).toContain('Part of this goal')
     expect(loop.textContent).toContain(LOOP_EXPLAINER)
     expect(loop.querySelector('a')!.getAttribute('href')).toBe('/loops/12')
-    expect(LOOP_EXPLAINER).toBe('A loop is one goal a bot owns from start to finish. This card is one step of it.')
+    expect(LOOP_EXPLAINER).toBe('A goal is one thing, small or large, that a bot keeps moving until a person signs it off. This card is one step of it.')
     expect(container.textContent).toContain('Activity')
     expect(container.querySelector('[aria-label="Close"]')).not.toBeNull()
   })
@@ -425,11 +425,11 @@ describe('Card drawer (32:1453), confirm modal (32:1509), empty state, toast', (
   it('empty state and toast render on Calm tokens', async () => {
     const { container } = await render(
       <>
-        <EmptyState title="No loops yet" description="Ask a bot." />
-        <Toast title="Loop closed" />
+        <EmptyState title="No goals yet" description="Ask a bot." />
+        <Toast title="Goal closed" />
       </>,
     )
-    expect(container.textContent).toContain('No loops yet')
+    expect(container.textContent).toContain('No goals yet')
     expect(container.querySelector('[role="status"]')!.className).toContain('bg-inverse')
   })
 })
@@ -456,7 +456,7 @@ describe('Navigation (31:197, 32:356, 32:1239, 32:1282) and Tab (31:188)', () =>
   it('a nav item with href is a link; bottom tabs and the top bar render', async () => {
     const { container } = await render(
       <>
-        <NavItem label="Loops" icon="loops" href="/loops" selected />
+        <NavItem label="Goals" icon="loops" href="/loops" selected />
         <BottomTabs items={NAV} activeKey="needs" />
         <TopBar title="Needs you" />
       </>,

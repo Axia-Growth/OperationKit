@@ -1,6 +1,7 @@
 import { Router, type Response } from 'express'
 import type { AuthRequest } from '../middleware/auth.js'
 import { findAgent, listAgents } from '../services/agent-chat/engine.js'
+import { callerMayUseAgent } from './agent-chat-access.js'
 import {
   createSection,
   deleteSection,
@@ -20,7 +21,8 @@ import {
  *
  *   GET    /                         sections + per-bot pin / section / hidden / unread / last-message preview
  *   PATCH  /bots/:slug               { pinned?, section_id?, hidden? }
- *   POST   /bots/:slug/read          opening a bot: everything so far is read
+ *   POST   /bots/:slug/read          opening a bot: everything so far is read, except reply threads
+ *                                    (those are read by opening the thread, or here with { all: true } = "Mark as read")
  *   POST   /bots/:slug/unread        "Mark as unread"
  *   PUT    /pins/order               { slugs: [...] } — the pinned rail's order
  *   POST   /sections                 { name }
@@ -53,13 +55,13 @@ function fail(res: Response, err: unknown): void {
 }
 
 function state(req: AuthRequest) {
-  return sidebarState(req.user!.id, listAgents().agents.map(a => a.slug))
+  return sidebarState(req.user!.id, listAgents().agents.filter(a => callerMayUseAgent(req, a.slug, 'viewer')).map(a => a.slug))
 }
 
 /** A bot that is not on this install is a 404 — no row is written for a slug nobody can open. */
 function botOr404(req: AuthRequest, res: Response): string | null {
   const a = findAgent(String(req.params.slug))
-  if (!a) {
+  if (!a || !callerMayUseAgent(req, a.slug, 'viewer')) {
     res.status(404).json({ error: `No bot "${req.params.slug}" on this install` })
     return null
   }
@@ -92,7 +94,7 @@ router.post('/bots/:slug/read', (req: AuthRequest, res) => {
   const slug = botOr404(req, res)
   if (!slug) return
   try {
-    markRead(req.user!.id, slug)
+    markRead(req.user!.id, slug, { all: (req.body ?? {}).all === true })
     res.json(state(req))
   } catch (err) {
     fail(res, err)

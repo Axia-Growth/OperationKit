@@ -35,6 +35,7 @@ import { getDb } from '../db/index.js'
 import { getUserWorkspaces } from '../middleware/workspace.js'
 import { findAgent, listAgents } from '../services/agent-chat/engine.js'
 import type { ChatAgent } from '../services/agent-chat/agent-defs.js'
+import { callerMayUseAgent } from './agent-chat-access.js'
 import {
   allHighAgency,
   cronFor,
@@ -174,7 +175,8 @@ router.get('/high-agency', (req: AuthRequest, res) => {
   try { settings = allHighAgency() } catch { /* no table yet → nothing configured */ }
   const now = new Date()
   const bots = listAgents().agents
-    .filter(a => settings.has(a.slug) && mayReadHighAgency(reach, a.slug, settings.get(a.slug)!))
+    .filter(a => settings.has(a.slug) && callerMayUseAgent(req, a.slug, 'viewer', { metadataOnly: true })
+      && mayReadHighAgency(reach, a.slug, settings.get(a.slug)!))
     .map(a => {
       const s = highAgencySummary(a, highAgencyView(a.slug, now, a))
       return {
@@ -197,7 +199,10 @@ router.get('/high-agency', (req: AuthRequest, res) => {
 router.get('/agents/:slug/high-agency', (req: AuthRequest, res, next: NextFunction) => {
   if (!isNamedKey(req)) return next() // browser, JWT, legacy key: the existing handler, unchanged
   const agent = findAgent(String(req.params.slug))
-  if (!agent || !mayReadHighAgency(callerReach(req), agent.slug, getHighAgency(agent.slug))) {
+  // The key's person must also reach the agent itself (card #903031 F2). High
+  // Agency settings are metadata, so an install admin may read them.
+  if (!agent || !callerMayUseAgent(req, agent.slug, 'viewer', { metadataOnly: true })
+    || !mayReadHighAgency(callerReach(req), agent.slug, getHighAgency(agent.slug))) {
     res.status(404).json({ error: `No agent "${req.params.slug}" this key can see` })
     return
   }
@@ -231,7 +236,7 @@ router.put('/agents/:slug/high-agency', (req: AuthRequest, res, next: NextFuncti
   }
 
   const agent = findAgent(String(req.params.slug))
-  if (!agent) {
+  if (!agent || !callerMayUseAgent(req, agent.slug, 'manager')) {
     res.status(404).json({ error: `No agent "${req.params.slug}" on this install` })
     return
   }

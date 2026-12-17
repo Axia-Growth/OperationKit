@@ -24,10 +24,10 @@
  * to the owner's one-click register — never a hand-edited settings row.
  */
 import { Router, type Response } from 'express'
+import { agentForUserOr404 } from './agent-chat-access.js'
 import type { DelegationGrantsResponse } from '@operationkit/shared'
 import { isBrowserAdmin, type AuthRequest } from '../middleware/auth.js'
 import { getDb } from '../db/index.js'
-import { findAgent } from '../services/agent-chat/engine.js'
 import type { ChatAgent } from '../services/agent-chat/agent-defs.js'
 import type { BotDefinition } from '../services/bots/bot-registry.js'
 import { chatBotIdentity, registerChatBot, registrationOptions, type ChatBotIdentity } from '../services/bots/register-chat-bot.js'
@@ -54,10 +54,9 @@ function ownerOr403(req: AuthRequest, res: Response): boolean {
   return false
 }
 
+/** obj 903028: settings route; an admin or the agent's manager/owner (switch off = as before). */
 function agentOr404(req: AuthRequest, res: Response): ChatAgent | null {
-  const a = findAgent(String(req.params.slug))
-  if (!a) res.status(404).json({ error: `No agent "${req.params.slug}" on this install` })
-  return a
+  return agentForUserOr404(req, res, 'manager')
 }
 
 /**

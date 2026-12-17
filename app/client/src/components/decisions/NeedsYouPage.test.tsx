@@ -259,14 +259,31 @@ describe('Needs you home (obj 902311)', () => {
     const { container } = await mount()
     expect(text(rows(container)[0])).toContain('Outreach Bot · loop: Pricing page refresh')
     await review(container)
-    expect(text(pop())).toContain('Loop: Pricing page refresh · from Outreach Bot')
+    expect(text(pop())).toContain('Goal: Pricing page refresh · from Outreach Bot')
+  })
+
+  it('Ready to close: a loop the person may close has a one-click Close; ticking several offers one bulk Close (obj 902832)', async () => {
+    const ready = (id: number, over: Record<string, unknown> = {}) => loopRow(id, { display_status: 'review', status_label: 'Waiting for review', state: 'review', completed_at: '2026-11-15 09:41:00', can_close: true, ...over })
+    loopsOn([ready(11), ready(13), ready(14, { can_close: false })], [loopRow(12, { can_close: true })])
+    const { container } = await mount()
+    await wait(0)
+    const section = container.querySelector('[data-testid="home-ready"]') as HTMLElement
+    expect([...section.querySelectorAll('[data-testid="loop-close-controls"]')].map(e => e.getAttribute('data-loop-id'))).toEqual(['11', '13'])
+    expect(container.querySelector('[data-testid="home-running"] [data-testid="loop-close-controls"]')).toBeNull()
+    expect(section.querySelector('[data-testid="loop-bulk-close"]')).toBeNull()
+    for (const box of section.querySelectorAll('[data-testid="loop-close-select"]')) await click(box)
+    expect(section.querySelector('[data-testid="loop-bulk-close-button"]')?.textContent).toBe('Close 2 selected')
+    await click(section.querySelector('[data-testid="loop-bulk-close-button"]'))
+    await wait(0)
+    const post = requests.find(r => r.method === 'POST' && r.url.endsWith('/loops/bulk-close'))
+    expect(post?.body).toEqual({ ids: [11, 13], close_review_cards: true })
   })
 
   it('with loops on: the summary counts them, Ready to close shows the violet chip and the goal, Running the goal and the last action', async () => {
     loopsOn()
     const { container } = await mount()
     await wait(0)
-    expect(text(container.querySelector('[data-testid="home-summary"]'))).toBe('3 decisions need you. 1 loop is ready to close. 4 are running.')
+    expect(text(container.querySelector('[data-testid="home-summary"]'))).toBe('3 decisions need you. 1 goal is ready to close. 4 are running.')
     const ready = container.querySelector('[data-testid="home-ready"]') as HTMLElement
     expect(text(ready)).toContain('Loop 11')
     expect(text(ready)).toContain('Goal: Goal of loop 11.')
@@ -487,6 +504,43 @@ describe('moving and answering inside the pop-up', () => {
     expect(text(document.querySelector('[data-testid="stack-result"]'))).toContain('was done, so it was reopened')
     await wait(450)
     expect(shownId()).toBe(2)
+  })
+
+  // obj 902869: decision #492 (a High Agency wake card that was already done) was answered and
+  // delivered to the bot, yet stayed on Needs you with "Reopen and apply" / "Leave it closed".
+  it('an answer delivered to the owner bot leaves the list and the count at once, shows no reopen prompt, and moves on', async () => {
+    const DELIVERED = 'You chose A: Send today. Card #901 is already finished, so your answer went straight to Outreach Bot (no reopen needed).'
+    queue = [
+      { ...item(1), card: { ...item(1).card, status: 'done', closed: true, answer_to: 'Outreach Bot' } } as ReturnType<typeof item>,
+      item(2),
+      item(3, {}, 'running'),
+    ]
+    decideReply = (_r, id) => {
+      const d = queue.find(i => i.decision.id === id)!.decision
+      queue = queue.filter(i => i.decision.id !== id)
+      // An older server still says can_reopen: the page must not offer it for a delivered answer.
+      return { body: { decision: { ...d, state: 'decided', chosen: 'A', outcome: 'delivered', delivered_to: 'outreach', can_reopen: true }, outcome: 'delivered', outcome_text: DELIVERED, can_reopen: true } }
+    }
+    const { container } = await mount({ autoAdvanceMs: 400 })
+    // The open ask on the closed card is listed, plainly labelled.
+    expect(rows(container).length).toBe(3)
+    expect(text(rows(container)[0])).toContain('Card closed. Still waiting on your answer; it goes to Outreach Bot.')
+    expect(text(rows(container)[1])).not.toContain('Card closed')
+    await review(container)
+    expect(text(pop()!.querySelector('[data-testid="stack-card-closed"]'))).toBe('Card closed. Still waiting on your answer; it goes to Outreach Bot.')
+    await key('1')
+    await wait(60)
+    // The result moment: delivered, no reopen prompt, and already out of the list and the count.
+    expect(document.querySelector('[data-testid="stack-result"]')?.getAttribute('data-outcome')).toBe('delivered')
+    expect(button(document.body, 'Reopen and apply')).toBeNull()
+    expect(button(document.body, 'Leave it closed')).toBeNull()
+    expect(rows(container).length).toBe(2)
+    expect(rows(container).map(r => text(r)).join(' ')).not.toContain('Send batch 1 today?')
+    expect(text(container.querySelector('[data-testid="home-summary"]'))).toContain('2 decisions need you')
+    // And it moves on by itself to the next waiting decision.
+    await wait(600)
+    expect(shownId()).toBe(2)
+    expect(decides().length).toBe(1)
   })
 
   it('an ask that outlived its card says so and moves on (no dead click)', async () => {
@@ -765,5 +819,77 @@ describe('bot chat: a stale needs-you post', () => {
     const { container } = await render(<MemoryRouter><NeedsYouMessage m={m} agent={agent} /></MemoryRouter>)
     expect(text(container.querySelector('[data-testid="decision-pointer"]'))).toContain('One decision was sent to your Needs you tab: about “Weekly batch”. Open it there to answer.')
     expect(button(container, 'Reply')).toBeFalsy()
+  })
+})
+
+/* obj 902874 — Blocked work kept listing "Needs secret" requests nobody needed any
+   more, and only a code change could remove them. Each name now has one "Not needed"
+   tap for the card owner or an admin; it calls the existing withdraw route with the
+   NAME only (no form, no value) and the row leaves the list. */
+describe('Blocked work: withdraw a stale secret request in one tap (obj 902874)', () => {
+  type Blocker = { id: number; title: string; status: string; workspace: string; bot: string | null; reasons: string[]; needs_secret_names?: string[]; can_withdraw_secret?: boolean; updated_at: string }
+  let blockers: Blocker[] = []
+  const card = (over: Partial<Blocker> = {}): Blocker => ({
+    id: 902733, title: 'CRM report', status: 'review', workspace: 'ops', bot: 'outreach', reasons: ['blocker'],
+    needs_secret_names: ['CRM_PIT', 'CRM_LOCATION'], can_withdraw_secret: true, updated_at: '2026-12-11 16:00:00', ...over,
+  })
+  const withdrawRoutes = (fail?: { status: number; error: string }) => (r: Req) => {
+    if (r.url.includes('/decisions/queue/blockers')) return { body: { cards: blockers, loops: [] } }
+    const m = r.url.match(/\/objectives\/(\d+)\/needs-secret\/([A-Z0-9_]+)$/)
+    if (m && r.method === 'DELETE') {
+      if (fail) return { status: fail.status, body: { error: fail.error } }
+      blockers = blockers
+        .map(b => (b.id === Number(m[1]) ? { ...b, needs_secret_names: (b.needs_secret_names ?? []).filter(n => n !== m[2]) } : b))
+        .filter(b => (b.needs_secret_names ?? []).length > 0)
+      return { body: { needs_secret: [], withdrawn: [m[2]] } }
+    }
+    return null
+  }
+  const deletes = () => requests.filter(r => r.method === 'DELETE')
+  const chip = (root: ParentNode, name: string) => root.querySelector(`[data-testid="secret-request"][data-name="${name}"]`)
+
+  it('an admin or card owner taps "Not needed" once: the request is withdrawn by name and leaves the list', async () => {
+    blockers = [card()]
+    extraRoute = withdrawRoutes()
+    const { container } = await mount()
+    await wait(20)
+    const list = container.querySelector('[data-testid="home-blockers-list"]')!
+    expect(text(chip(list, 'CRM_PIT'))).toContain('Needs secret: CRM_PIT')
+    expect(text(chip(list, 'CRM_LOCATION'))).toContain('Needs secret: CRM_LOCATION')
+
+    await click(button(chip(list, 'CRM_PIT')!, 'Not needed'))
+    await wait(20)
+    // One call, to the existing withdraw route, carrying the name in the path and no body at all.
+    expect(deletes()).toHaveLength(1)
+    expect(deletes()[0].url).toMatch(/\/objectives\/902733\/needs-secret\/CRM_PIT$/)
+    expect(deletes()[0].body).toBeNull()
+    expect(chip(container, 'CRM_PIT')).toBeNull()
+    expect(chip(container, 'CRM_LOCATION')).not.toBeNull()
+
+    // The last request on the card: the whole row leaves Blocked work.
+    await click(button(chip(container, 'CRM_LOCATION')!, 'Not needed'))
+    await wait(20)
+    expect(deletes()).toHaveLength(2)
+    expect(container.querySelector('[data-testid="home-blocker-card"]')).toBeNull()
+  })
+
+  it('a viewer who is neither the owner nor an admin sees the request but gets no button', async () => {
+    blockers = [card({ can_withdraw_secret: false })]
+    extraRoute = withdrawRoutes()
+    const { container } = await mount()
+    await wait(20)
+    expect(text(chip(container, 'CRM_PIT'))).toContain('Needs secret: CRM_PIT')
+    expect(button(container, 'Not needed')).toBeNull()
+  })
+
+  it('a refused withdraw keeps the request on screen and says why', async () => {
+    blockers = [card({ needs_secret_names: ['CRM_PIT'] })]
+    extraRoute = withdrawRoutes({ status: 403, error: 'You do not have access to this objective' })
+    const { container } = await mount()
+    await wait(20)
+    await click(button(chip(container, 'CRM_PIT')!, 'Not needed'))
+    await wait(20)
+    expect(chip(container, 'CRM_PIT')).not.toBeNull()
+    expect(text(container.querySelector('[data-testid="secret-request-chips"] [role="alert"]'))).toContain('You do not have access')
   })
 })

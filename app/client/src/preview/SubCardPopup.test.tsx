@@ -181,7 +181,7 @@ describe('Sub-card pop-up — the card page', () => {
     // With the pop-up gone, Escape on the page keeps its old meaning.
     await press('Escape', document.body)
     await settle()
-    expect(path).toBe('/')
+    expect(path).toBe('/board')
   })
 
   it('Escape typed in the pop-up chat box closes only the pop-up', async () => {

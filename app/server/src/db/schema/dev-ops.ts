@@ -32,6 +32,17 @@
  *
  * `dev_ops_deploys` is one row per update.sh deploy started from chat. The host
  * runner writes the outcome to a file; the tick settles it into this row.
+ *
+ * obj 902811 (L-27 A3): four additive columns record where a chat-started
+ * deploy came from, so `settleDeploys` can post the outcome back once it
+ * settles — `workspace`, `loop_id` (an open loop to post an update on) and
+ * `thread_id` (a chat thread to post in; NULL = the bot's main lane) are set
+ * at insert time from the chat turn that called `dev_deploy`; `notified_at`
+ * is the idempotency marker (`claimDeployNotify` in deploy.ts) so a settled
+ * deploy is reported exactly once, even across a restart. Rows with no
+ * `workspace`/`loop_id`/`thread_id` (every pre-existing row, and every
+ * delivery-loop deploy, which already reports through `services/delivery-loop/sweep.ts`)
+ * are left alone: there is nothing to post.
  */
 import type Database from 'better-sqlite3'
 import { rebuildTableWithOverrides } from '../table-rebuild.js'
@@ -133,6 +144,17 @@ export function initDevOpsSchema(db: Database.Database): void {
   if (!cols.has('head_at')) db.exec('ALTER TABLE dev_ops_pending_merges ADD COLUMN head_at TEXT')
   db.exec('CREATE INDEX IF NOT EXISTS idx_dev_ops_pending_merges_repo ON dev_ops_pending_merges(repo, status)')
   widenDeployStatus(db)
+  // obj 902811: deploy origin + notify-once marker (additive; old rows are all NULL).
+  const deployCols = new Set((db.prepare('PRAGMA table_info(dev_ops_deploys)').all() as Array<{ name: string }>).map(c => c.name))
+  if (!deployCols.has('workspace')) db.exec('ALTER TABLE dev_ops_deploys ADD COLUMN workspace TEXT')
+  if (!deployCols.has('loop_id')) db.exec('ALTER TABLE dev_ops_deploys ADD COLUMN loop_id INTEGER')
+  if (!deployCols.has('thread_id')) db.exec('ALTER TABLE dev_ops_deploys ADD COLUMN thread_id INTEGER')
+  if (!deployCols.has('notified_at')) db.exec('ALTER TABLE dev_ops_deploys ADD COLUMN notified_at TEXT')
+  // obj 902838: the decision whose "Deploy now" answer queued this deploy. The
+  // partial UNIQUE index makes "one deploy per answered decision" a database
+  // fact, so a re-applied answer can never write a second deploy request.
+  if (!deployCols.has('decision_id')) db.exec('ALTER TABLE dev_ops_deploys ADD COLUMN decision_id INTEGER')
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_dev_ops_deploys_decision ON dev_ops_deploys(decision_id) WHERE decision_id IS NOT NULL')
 }
 
 /**

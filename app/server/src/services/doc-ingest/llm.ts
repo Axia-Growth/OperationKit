@@ -3,7 +3,7 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { pickAccount, type AccountSlot } from '../account-router.js'
-import { BackendError, buildClaudeArgs, buildClaudeEnv, isRotatableKind, runClaudeTurn } from '../llm-gateway/claude-cli-backend.js'
+import { BackendError, buildClaudeArgs, buildClaudeEnv, isRotatableKind, runClaudeTurn, withSystemPromptOnStdin } from '../llm-gateway/claude-cli-backend.js'
 
 /**
  * The one AI call document ingest makes (obj 719936).
@@ -70,7 +70,7 @@ function runWithToken(token: string, model: string, systemPrompt: string, prompt
         reject(new Error(`claude exited ${code}: ${(err || out).trim().slice(0, 300)}`))
       }
     }))
-    proc.stdin.end(prompt)
+    proc.stdin.end(withSystemPromptOnStdin(prompt, systemPrompt))
   })
 }
 

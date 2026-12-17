@@ -9,6 +9,8 @@ import { Menu, MenuContent, MenuGroup, MenuGroupLabel, MenuItem, MenuTrigger } f
 import { OrgSwitcher } from './OrgSwitcher'
 import { AlertBell } from './AlertBell'
 import { UsageChip } from './UsageChip'
+import { UpdateSidebarLink } from './settings/UpdateNotice'
+import { SYSTEM_ROUTE } from '../lib/routes'
 import { displayName } from './decisions/home-view'
 
 /* ─────────────────────────────────────────────────────────────────────────
@@ -100,6 +102,8 @@ export function AppSidebar({
         onClick={onUsageClick}
         className={collapsed ? undefined : 'mb-1 w-full'}
       />
+      {/* A newer version is waiting (obj 904177): admins only, shown only then. */}
+      <UpdateSidebarLink enabled={isAdmin} collapsed={collapsed} href={SYSTEM_ROUTE} onClick={onUsageClick} />
       <AlertBell
         side="right"
         align="end"

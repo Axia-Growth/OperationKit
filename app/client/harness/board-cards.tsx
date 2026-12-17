@@ -8,6 +8,8 @@
  *
  *   npx vite --port 5199  →  http://localhost:5199/harness/board-cards.html?theme=dark
  *     &width=256   lane width in px (default 256, the narrowest the board draws)
+ *     &lane=working  show that one lane only (a phone-width shot)
+ *     &drawer=<id> also open that card's drawer (obj 902850: 902301 waits for a seat)
  */
 import { MemoryRouter } from 'react-router-dom'
 import { createRoot } from 'react-dom/client'
@@ -15,10 +17,13 @@ import type { Objective } from '@operationkit/shared'
 import '../src/index.css'
 import '../src/preview/preview.css'
 import { PreviewCard } from '../src/preview/PreviewCard'
+import { BoardCardDrawer } from '../src/preview/BoardCardDrawer'
 import { BOARD_LANES, LANE_META, boardLaneOf, type BoardLane } from '../src/lib/boardColumns'
 
 const params = new URLSearchParams(location.search)
 const width = Number(params.get('width') ?? 256)
+const onlyLane = params.get('lane')
+const drawerId = Number(params.get('drawer') ?? 0)
 
 const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'Content-Type': 'application/json' } })
 window.fetch = (async (input: RequestInfo | URL) => {
@@ -46,6 +51,10 @@ const CARDS: { o: Objective; children?: Objective[] }[] = [
   { o: card(902201, 'Weekly board summary for Operator', 'planning', 30, bot('General')) },
   { o: card(902199, 'Redesign the settings page so every panel uses the same spacing, headings and save bar', 'queue', 90, { project: 'operationkit' }) },
   { o: card(902197, 'Bots do routine PR chores themselves', 'working', 5, { ...bot('Operation Kit Dev'), session_id: 'sess-1', project: 'operationkit', pr_url: PR, pr_number: 1088 }), children: kids(902197, 3) },
+  // Waiting on the system, not on a person (obj 902850): Working lane, plain words on the chip.
+  { o: card(902301, 'Import the October call notes', 'working', 4, { ...bot('Operation Kit Dev'), runtime_wait: { state: 'waiting_for_seat', reason: 'Every Claude account is busy or at its limit. This card starts again on its own when one is free.', since: ago(4) } }) },
+  { o: card(902302, 'Tidy the pricing table copy', 'review', 2, { ...bot('Example CTO'), runtime_wait: { state: 'retrying', reason: 'The AI service was overloaded. Trying again on its own (attempt 2 of 4).', since: ago(2) } }) },
+  { o: card(902303, 'Rebuild the search index', 'review', 9, { ...bot('Operation Kit Dev'), runtime_wait: { state: 'blocked', reason: 'The server disk is full. This card starts again on its own when space is back.', since: ago(9) } }) },
   { o: card(902184, 'Pricing page refresh', 'ai_review', 12, bot('Example CTO')) },
   { o: card(901745, 'Read-only visual map of workflows, styled like the workflow canvas in Twenty (PR only)', 'review', 12, { ...bot('Operation Kit Dev'), ai_review_verdict: 'fail', project: 'operationkit', pr_url: PR, pr_number: 1088 }), children: kids(901745, 2) },
   { o: card(902205, 'Approve the pricing change', 'review', 40, { has_blockers: 1, assigned_usernames: ['admin'] }) },
@@ -73,7 +82,10 @@ function Lane({ lane }: { lane: BoardLane }) {
 createRoot(document.getElementById('root')!).render(
   <MemoryRouter>
     <div className="flex items-start gap-3 p-4" data-testid="harness">
-      {BOARD_LANES.map(l => <Lane key={l} lane={l} />)}
+      {BOARD_LANES.filter(l => !onlyLane || l === onlyLane).map(l => <Lane key={l} lane={l} />)}
     </div>
+    {CARDS.filter(c => c.o.id === drawerId).map(c => (
+      <BoardCardDrawer key={c.o.id} objective={c.o} subCards={c.children ?? []} onClose={noop} onChangeStatus={noop} onOpenFull={noop} />
+    ))}
   </MemoryRouter>,
 )

@@ -104,17 +104,29 @@ jobs:
         run: npx tsc -b --noEmit
         working-directory: app/client
 
+  # obj-904704: the server suite alone (886 files) was clocking 9-12 minutes
+  # against a 12-minute job timeout and got CANCELLED mid-run on a slow runner
+  # (PR 1238, run 49923480394, job 153868251655: started 22:41:59, cancelled
+  # 22:54:05 — 12m06s, the instant Vitest printed its summary). The client
+  # suite was never close (max ~6.7min in the same window) so only the server
+  # leg is split. Sharded the same way a sibling job further down this file
+  # already shards its own server legs (`vitest --shard=N/M`): every test
+  # file runs in exactly one shard, so the union of the shards is the whole
+  # suite — no test is skipped or weakened, and `gate.needs: [... unit ...]`
+  # still waits on every matrix leg before it can pass. timeout-minutes also
+  # moves to 15 (matching the other heavy jobs in this file) as a safety
+  # margin on top of the sharding, not instead of it.
   unit:
-    name: unit (${{ matrix.workspace }})
+    name: unit (${{ matrix.leg }})
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     strategy:
-      # Run both suites even if one fails, so a failure in one is not masked.
+      # Run every leg even if one fails, so a failure in one is not masked.
       fail-fast: false
       matrix:
-        workspace: [server, client]
+        leg: [server 1/2, server 2/2, client]
     defaults:
       run:
         working-directory: app
@@ -126,8 +138,26 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       - run: npm ci --include=dev
-      - name: Run Vitest (${{ matrix.workspace }})
-        run: npm run test --workspace=${{ matrix.workspace }}
+      # One step whose work is selected by a fail-closed `case` (no step-level
+      # `if:`): an unknown leg name exits non-zero instead of silently running
+      # nothing.
+      - name: Run Vitest (${{ matrix.leg }})
+        env:
+          LEG: ${{ matrix.leg }}
+        run: |
+          set -euo pipefail
+          case "$LEG" in
+            "server "[0-9]*/[0-9]*)
+              npm run test --workspace=server -- --shard="${LEG#server }"
+              ;;
+            client)
+              npm run test --workspace=client
+              ;;
+            *)
+              echo "FATAL: unknown unit leg '$LEG'" >&2
+              exit 1
+              ;;
+          esac
 
   build:
     name: build

@@ -26,12 +26,15 @@
 import type { Database } from 'better-sqlite3'
 import {
   BOT_AGENT_SLUGS_SETTING,
+  builtInRoleStatus,
   findBotIndex,
   isValidChatSlug,
+  listConfiguredBots,
   listBots,
   readInstallSlugMap,
   registryKey,
   resolveBot,
+  type RoleResolution,
 } from './bot-registry.js'
 
 /** Placeholders the shipped example agent files use (`docs/bots/trial-roster/`). */
@@ -112,12 +115,15 @@ export interface InstallSlugState {
   configured: Record<string, string[]>
   /** Chat-agent slugs each bot owns on this install, built-in + configured. */
   bots: Array<{ id: string; name: string; agent_slugs: string[] }>
+  /** obj 902860: how each built-in role is wired here (resolved to an installed agent, or unresolved and why). */
+  roles: RoleResolution[]
 }
 
-export function installSlugState(db: Database): InstallSlugState {
+export function installSlugState(db: Database, opts: { workspace?: string | null; mayWork?: (slug: string, workspace: string) => boolean } = {}): InstallSlugState {
   return {
     configured: readInstallSlugMap(db),
     bots: listBots(db).map(b => ({ id: b.id, name: b.name, agent_slugs: b.agent_slugs })),
+    roles: builtInRoleStatus(db, opts),
   }
 }
 
@@ -141,7 +147,8 @@ export function updateInstallSlugs(db: Database, change: { bot?: unknown; add?: 
   const resolved = resolveBot(change.bot, db)
   if (!resolved.ok) return { ok: false, status: 400, error: resolved.error }
   const botKey = String(change.bot).trim()
-  const bots = listBots(db)
+  // The operator's own rows only: an explicit entry outranks the automatic role match (obj 902860).
+  const bots = listConfiguredBots(db)
   const target = findBotIndex(bots, botKey)
   const botId = bots[target].id
   const add = change.add

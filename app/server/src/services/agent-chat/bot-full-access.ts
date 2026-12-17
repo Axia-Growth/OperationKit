@@ -17,9 +17,13 @@
 //   - It counts only while `enabled`, not expired, and the workspace is still
 //     granted. Every check reads the row again, so a switch-off or an expiry
 //     takes effect on the next tool call, mid-conversation.
-//   - Four hard exclusions. Secret values (Shared secrets included), minting
+//   - Four hard exclusions. Secret stores and Shared secrets, minting
 //     or revoking keys, and DNS / Cloudflare Access are PERMANENT: no switch,
 //     no column, always refused. Billing is one switch, OFF by default.
+//     Workspace secrets through the broker are NOT decided here any more
+//     (obj 902855): they follow the bot's own secret access switch
+//     (bot-secret-access.ts `botSecretsSwitch`), which Full access never
+//     reads or writes. Full access on grants no secret; it removes none.
 //     `exclusionAllowed` is the one question every such path asks; a refusal
 //     is written to the audit log (`refuseExclusion`).
 //   - A card that carries a protected pull request (FULL_ACCESS_PROTECTED_PRS)
@@ -286,7 +290,11 @@ export function exclusionAllowed(slug: string, workspace: string, exclusion: Ful
  * Callers throw the returned message; it names the switch so the person knows
  * exactly what would have to change.
  */
-export function refuseExclusion(input: { slug: string; workspace: string; exclusion: FullAccessExclusion; what: string; botName?: string; actorUserId?: number | null }): string {
+export function refuseExclusion(input: {
+  slug: string; workspace: string; exclusion: FullAccessExclusion; what: string; botName?: string; actorUserId?: number | null
+  /** obj 902855: the call was refused because the bot's secret access switch is off here, not because of Full access. */
+  secretsSwitchOff?: boolean
+}): string {
   writeFullAccessAudit({
     event: 'exclusion_refused',
     slug: input.slug,
@@ -297,6 +305,9 @@ export function refuseExclusion(input: { slug: string; workspace: string; exclus
     detail: input.what,
   })
   const label = FULL_ACCESS_EXCLUSION_LABELS[input.exclusion]
+  if (input.secretsSwitchOff) {
+    return `Refused: ${input.what} needs secret access, which is switched off for ${input.botName ?? input.slug} in ${input.workspace}. Full access does not include it. An admin can switch Secrets on in the agent's settings. This refusal was logged.`
+  }
   if (!isFullAccessSwitch(input.exclusion)) {
     return `Refused: ${input.what} is "${label}", which a bot with Full access can never do in ${input.workspace}. There is no switch for it. This refusal was logged.`
   }

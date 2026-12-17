@@ -1,6 +1,10 @@
 import { getTurnLimits, installTurnDefaults, longTurnsEnabled, recentTurnJobs, setTurnLimits, TURN_MINUTES_RANGE, TURN_STEPS_RANGE, TurnLimitsError } from '../services/agent-chat/long-turns.js'
 import { Router, type Response } from 'express'
 import { isBrowserAdmin, isBrowserPerson, requireAuth, type AuthRequest } from '../middleware/auth.js'
+import { agentForUserOr404, agentListedForCaller, callerMayUseAgent } from './agent-chat-access.js'
+import { teamAutoThread } from '../services/agent-chat/team-feed.js'
+import { agentAccessSummary, canApprove, multiplayerAgentsEnabled, recordDraftApproval } from '../services/agent-chat/agent-access.js'
+import { dropIdentityOfDeletedAgent, identityDeliveryUser } from '../services/agent-chat/agent-identity.js'
 import {
   ChatBusyError,
   ChatUnavailableError,
@@ -20,17 +24,26 @@ import {
   laneTurnJob,
   stopTurn,
   submitMessage,
+  addMessage,
+  workspaceFor,
   seedDemoKnowledge,
   setSetting,
   type ChatMessageRow,
 } from '../services/agent-chat/engine.js'
 import { CHAT_PROVIDERS, type ChatAgent } from '../services/agent-chat/agent-defs.js'
-import { availableProviders, chooseProviderId, DEFAULT_MODELS, resolveModel } from '../services/agent-chat/providers.js'
+import { availableProviders, chooseProviderId, DEFAULT_MODELS, defaultGeminiModel, resolveModel } from '../services/agent-chat/providers.js'
 import { effectiveTools, visibleCardStatuses } from '../services/agent-chat/tools.js'
 import { TOOL_CATALOG } from '../services/agent-chat/tool-names.js'
 import { webSearchStatus } from '../services/agent-chat/web-tools.js'
 import { BotConfigError, clearBotConfig, hasAllTools, setBotConfig } from '../services/agent-chat/bot-config.js'
-import { BotSecretAccessError, saveBotSecretAccess, secretAccessPanel, testBotSecretAccess } from '../services/agent-chat/bot-secret-access.js'
+import {
+  BotSecretAccessError,
+  grantAllWorkspaceSecrets,
+  saveBotSecretAccess,
+  secretAccessPanel,
+  testBotSecretAccess,
+  workspaceSecretAccessOverview,
+} from '../services/agent-chat/bot-secret-access.js'
 import { listEnabledModels } from '../services/model-registry.js'
 import { aboutForAgents, ensureAboutFresh, getStoredAbout, queueAboutRefresh, resolveAbout, type BotAbout } from '../services/agent-chat/bot-about.js'
 import { redactForStorage } from '../services/secret-redaction.js'
@@ -67,11 +80,22 @@ import {
 } from '../services/agent-chat/bot-workspaces.js'
 import { listWorkspaces } from '../services/workspaces.js'
 import fullAccessRouter, { fullAccessSummaries } from './agent-chat-full-access.js'
+import autonomyRouter from './agent-chat-autonomy.js'
+import membersRouter from './agent-chat-members.js'
+import identityRouter from './agent-identity.js'
+import chatMcpRouter from './agent-chat-mcp.js'
+import auditRouter from './agent-chat-audit.js'
 import highAgencyKeysRouter from './agent-chat-high-agency-keys.js'
 import { dropFullAccessForRevokedWorkspaces } from '../services/agent-chat/bot-full-access.js'
 import { getUserWorkspaces } from '../middleware/workspace.js'
 import { logActivity } from '../services/activity-log.js'
-import { getAttachment, ImageRejected, parseIncomingImages, type IncomingImage } from '../services/agent-chat/attachments.js'
+import {
+  getAttachment,
+  ImageRejected,
+  isImageMediaType,
+  parseIncomingAttachments,
+  type IncomingAttachment,
+} from '../services/agent-chat/attachments.js'
 import { getSandboxScreenshot } from '../services/agent-chat/sandbox-screenshots.js'
 import {
   createThread,
@@ -80,6 +104,8 @@ import {
   maxThreadsPerBot,
   openReplyThread,
   replyThreadsForLane,
+  replyThreadActivityForLane,
+  markReplyThreadRead,
   resolveLane,
   ThreadRejected,
   updateThread,
@@ -91,6 +117,9 @@ import delegationsRouter from './agent-chat-delegations.js'
 import botMessagesRouter from './agent-chat-bot-messages.js'
 import botWorkRouter from './agent-chat-bot-work.js'
 import outcomeIntakeRouter from './agent-chat-outcome-intake.js'
+import { proposalForLane, saveReplyDraft } from '../services/outcome-intake.js'
+import chatSecretRequestsRouter from './agent-chat-secret-requests.js'
+import { createChatSecretRequest, pendingNamesInLane, redactChatPaste } from '../services/agent-chat/chat-secret-requests.js'
 import { cancelFollowup, followupInfo, followupLog, followupsByIds, followupsEnabled, type FollowupInfo } from '../services/agent-chat/followups.js'
 import { markFeedMessage } from '../services/agent-chat/bot-attention.js'
 import { resolveNeedsYouMessages } from '../services/decision-queue.js'
@@ -107,6 +136,7 @@ import { recordSettingChange } from '../lib/setting-changes.js'
 import { readSetting } from '../lib/settings.js'
 import { voiceHardStop, voiceHardStopRefusal } from '../lib/voice-input.js'
 import { VOICE_HARD_STOP_CODE, VOICE_INPUT } from '@operationkit/shared'
+import { attachmentDisposition } from '../lib/content-disposition.js'
 
 /**
  * Built-in agent chat (obj 719987) — /api/agent-chat
@@ -127,6 +157,7 @@ import { VOICE_HARD_STOP_CODE, VOICE_INPUT } from '@operationkit/shared'
  *   POST   /drafts/:id/send            the person's Send / Add to calendar click
  *   POST   /drafts/:id/discard
  *   /outcome-proposals/*, /outcome-rules  outcome-first intake (obj 901764, routes/agent-chat-outcome-intake.ts)
+ *   /secret-requests/*          request_secret masked forms: save / cancel / delete (obj 902617, routes/agent-chat-secret-requests.ts)
  *   PUT    /settings                   admin: demo on/off, install default provider
  *   PUT    /agents/:slug/config        admin: this bot's default model / provider / tools / all tools (obj 900671)
  *   DELETE /agents/:slug/config        admin: reset the bot to exactly what its agent file says
@@ -191,10 +222,19 @@ router.use(delegationsRouter)
 router.use(botMessagesRouter)
 // obj 900972: per-workspace Full access — admin-browser-only writes, see the file.
 router.use(fullAccessRouter)
+// obj 903028: members, visibility and owner of an agent (multiplayer phase 2).
+router.use(membersRouter)
+router.use(identityRouter)
+router.use(chatMcpRouter)
+router.use(auditRouter)
+// obj 902855: the Autonomy Ladder + the secret access switch + the secret access table (admin in the browser only).
+router.use(autonomyRouter)
 // obj 900947: per-bot Work tab, High Agency Activity feed, sidebar live line — read-only.
 router.use(botWorkRouter)
 // obj 901764: outcome-first intake — proposed breakdowns the person approves, and standing outcome rules.
 router.use(outcomeIntakeRouter)
+// obj 902617: request_secret forms — the person's own browser saves straight to the secrets store.
+router.use(chatSecretRequestsRouter)
 // obj 902337: High Agency for named agent keys (connector read/set); every other caller falls through unchanged.
 router.use(highAgencyKeysRouter)
 
@@ -275,11 +315,13 @@ function modelSuggestions(): Record<string, string[]> {
   try { registry = listEnabledModels() } catch { /* no registry table → defaults only */ }
   const uniq = (xs: string[]) => [...new Set(xs.filter(Boolean))]
   const claude = uniq([...registry.filter(m => m.engine === 'claude').map(m => m.id), DEFAULT_MODELS.claude])
+  const gemini = uniq([...registry.filter(m => m.engine === 'antigravity').map(m => m.id), defaultGeminiModel()])
   return {
     claude,
     anthropic: claude,
     openai: uniq([DEFAULT_MODELS.openai]),
     xai: uniq([...registry.filter(m => m.engine === 'grok').map(m => m.id), DEFAULT_MODELS.xai]),
+    gemini,
     'openai-compatible': [],
     demo: [DEFAULT_MODELS.demo],
   }
@@ -342,12 +384,6 @@ function attachments(userId: number, slug: string, messages: ChatMessageRow[]) {
   return { drafts, cards, followups }
 }
 
-function agentOr404(req: AuthRequest, res: Response): ChatAgent | null {
-  const a = findAgent(String(req.params.slug))
-  if (!a) res.status(404).json({ error: `No agent "${req.params.slug}" on this install` })
-  return a
-}
-
 /** A ThreadRejected carries its own status; anything else is a real 500. */
 function threadError(res: Response, err: unknown): void {
   if (err instanceof ThreadRejected) {
@@ -360,7 +396,7 @@ function threadError(res: Response, err: unknown): void {
 
 /**
  * Which conversation this request means. Returns null AFTER answering, so a
- * caller can `if (!lane) return` the same way it does for agentOr404.
+ * caller can `if (!lane) return` the same way it does for agentForUserOr404.
  */
 function laneOr404(req: AuthRequest, res: Response, slug: string, raw: unknown): ChatLane | null {
   try {
@@ -372,7 +408,10 @@ function laneOr404(req: AuthRequest, res: Response, slug: string, raw: unknown):
 }
 
 router.get('/agents', (req: AuthRequest, res) => {
-  const { agents, problems } = listAgents()
+  const { agents: allAgents, problems } = listAgents()
+  // obj 903028 (multiplayer phase 2): only agents the caller may see (switch off = all).
+  const agents = allAgents.filter(a => agentListedForCaller(req, a.slug))
+  const multiplayer = multiplayerAgentsEnabled()
   // obj 900747: a bot edited outside the app (its file by hand, a built-in by a
   // release) gets its About refreshed the first time the list notices.
   ensureAboutFresh(agents)
@@ -389,7 +428,7 @@ router.get('/agents', (req: AuthRequest, res) => {
     agents: agents.map(a => {
       const h = ha.get(a.slug)
       const acc = access.get(a.slug) ?? { mode: 'restricted' as const, workspaces: [] }
-      return { ...publicAgent(a, false, about.get(a.slug), workspaceAccessSummary(req, acc)), answered_by: providerFor(a), high_agency: { enabled: !!h?.enabled, level: h?.level ?? 1 }, full_access: fullAccess.get(a.slug) ?? { workspaces: [] } }
+      return { ...publicAgent(a, false, about.get(a.slug), workspaceAccessSummary(req, acc)), answered_by: providerFor(a), high_agency: { enabled: !!h?.enabled, level: h?.level ?? 1 }, full_access: fullAccess.get(a.slug) ?? { workspaces: [] }, ...(multiplayer ? { access: agentAccessSummary(a.slug, req.user!.id) } : {}) }
     }),
     demo: isDemoOn(),
     providers: availableProviders(),
@@ -400,7 +439,7 @@ router.get('/agents', (req: AuthRequest, res) => {
     // card modal and Settings → Models — so every bot's model dropdown offers one list, one format.
     models: enabledModelsOrEmpty(),
     model_suggestions: modelSuggestions(),
-    default_models: DEFAULT_MODELS,
+    default_models: { ...DEFAULT_MODELS, gemini: defaultGeminiModel() },
     web: webSearchStatus(),
     // obj 900954: a bot whose file failed to load is not in `agents`; admins get it here
     // as "needs fixing". `withheld` says a shipped bot of the same slug was held back
@@ -411,7 +450,7 @@ router.get('/agents', (req: AuthRequest, res) => {
 
 router.put('/agents/:slug/config', (req: AuthRequest, res) => {
   if (!adminSessionOr403(req, res)) return
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   try {
     setBotConfig(a.slug, (req.body ?? {}) as Record<string, unknown>, req.user!.username)
@@ -429,7 +468,7 @@ router.put('/agents/:slug/config', (req: AuthRequest, res) => {
 
 router.delete('/agents/:slug/config', (req: AuthRequest, res) => {
   if (!adminSessionOr403(req, res)) return
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   clearBotConfig(a.slug)
   const updated = findAgent(a.slug)!
@@ -445,18 +484,25 @@ router.delete('/agents/:slug/config', (req: AuthRequest, res) => {
  * chat history with it is kept. Built-in and demo bots are refused with a 409
  * that says what to do instead.
  */
-router.delete('/agents/:slug', (req: AuthRequest, res) => {
+router.delete('/agents/:slug', async (req: AuthRequest, res) => {
   if (req.user?.role !== 'admin' || req.authVia !== 'session') {
     res.status(403).json({ error: 'Only an admin signed in to the app in the browser can delete a bot.' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   try {
     const result = deleteBotFolder(a)
     console.log(`[agent-chat] bot "${a.slug}" deleted by ${req.user!.username}; folder moved to ${result.moved_to}`)
     // A same-slug built-in hidden behind the file comes back into view.
-    res.json({ ok: true, ...result, still_listed: !!findAgent(a.slug) })
+    const stillListed = !!findAgent(a.slug)
+    // obj 903180 (F1): the agent's own mailbox goes with it: Google sign-in revoked, identity user removed.
+    // A cleanup failure is logged and never fails the delete; an admin can still remove the stranded identity.
+    if (!stillListed) {
+      await dropIdentityOfDeletedAgent(a.slug, req.user!.id).catch(err =>
+        console.error('[agent-chat] identity cleanup after bot delete failed:', err instanceof Error ? err.message : err))
+    }
+    res.json({ ok: true, ...result, still_listed: stillListed })
   } catch (err) {
     if (err instanceof BotDeleteRefused) {
       res.status(err.status).json({ error: err.message })
@@ -500,14 +546,14 @@ function highAgencyError(res: Response, err: unknown): boolean {
 }
 
 router.get('/agents/:slug/high-agency', (req: AuthRequest, res) => {
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'viewer', { metadataOnly: true })
   if (!a) return
   res.json(highAgencyPayload(req, a.slug))
 })
 
 router.put('/agents/:slug/high-agency', (req: AuthRequest, res) => {
   if (!adminSessionOr403(req, res)) return
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   try {
     setHighAgency(a, (req.body ?? {}) as Record<string, unknown>, { id: req.user!.id, username: req.user!.username })
@@ -520,7 +566,7 @@ router.put('/agents/:slug/high-agency', (req: AuthRequest, res) => {
 
 router.post('/agents/:slug/high-agency/wake', async (req: AuthRequest, res) => {
   if (!adminSessionOr403(req, res)) return
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   try {
     const result = await wakeNow(a, { id: req.user!.id, username: req.user!.username })
@@ -560,14 +606,14 @@ function cardWakesPayload(req: AuthRequest, slug: string) {
 }
 
 router.get('/agents/:slug/card-wakes', (req: AuthRequest, res) => {
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'viewer', { metadataOnly: true })
   if (!a) return
   res.json(cardWakesPayload(req, a.slug))
 })
 
 router.put('/agents/:slug/card-wakes', (req: AuthRequest, res) => {
   if (!adminSessionOr403(req, res)) return
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   const enabled = (req.body as { enabled?: unknown } | undefined)?.enabled
   if (typeof enabled !== 'boolean') {
@@ -610,7 +656,7 @@ router.get('/agents/:slug/secret-access', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Only an admin can see which secrets a bot may use.' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'viewer', { metadataOnly: true })
   if (!a) return
   res.setHeader('Cache-Control', 'private, no-store')
   try {
@@ -626,7 +672,7 @@ router.put('/agents/:slug/secret-access', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Secret access is changed from the signed-in web app, not with an API key.' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   const body = (req.body ?? {}) as { workspace?: unknown; grants?: unknown; all_secrets?: unknown; hosts?: unknown }
   try {
@@ -653,11 +699,58 @@ router.post('/agents/:slug/secret-access/test', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Only an admin can test which secrets a bot may use.' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   res.setHeader('Cache-Control', 'private, no-store')
   try {
     res.json({ test: testBotSecretAccess(a, (req.body as { workspace?: unknown } | undefined)?.workspace ?? req.query.workspace) })
+  } catch (err) {
+    secretAccessError(res, err)
+  }
+})
+
+// obj 902736: workspace-wide admin view and one-click "grant all workspace secrets"
+// for one bot or every bot in a workspace. Browser-cookie admin only on write.
+router.get('/workspaces/:workspace/secret-access', (req: AuthRequest, res) => {
+  if (req.user?.role !== 'admin') {
+    res.status(403).json({ error: 'Only an admin can see workspace bot secret access.' })
+    return
+  }
+  res.setHeader('Cache-Control', 'private, no-store')
+  try {
+    res.json({ workspace_secret_access: workspaceSecretAccessOverview(req.params.workspace, listAgents().agents) })
+  } catch (err) {
+    secretAccessError(res, err)
+  }
+})
+
+router.post('/workspaces/:workspace/secret-access/grant-all', (req: AuthRequest, res) => {
+  if (!adminSessionOr403(req, res)) return
+  if (!req.cookies?.token || req.headers.authorization) {
+    res.status(403).json({ error: 'Secret access is changed from the signed-in web app, not with an API key.' })
+    return
+  }
+  const body = (req.body ?? {}) as { mode?: unknown; slugs?: unknown; hosts?: unknown }
+  try {
+    const result = grantAllWorkspaceSecrets(
+      req.params.workspace,
+      listAgents().agents,
+      { id: req.user!.id, username: req.user!.username },
+      { mode: body.mode, slugs: body.slugs, hosts: body.hosts, source: 'ui' },
+    )
+    try {
+      logActivity({
+        project: 'operationkit',
+        event_type: 'decision',
+        title: `Workspace ${result.workspace}: all-secrets access granted (${result.mode}) to ${result.granted.length} bot(s) by ${req.user!.username}`,
+        metadata: { kind: 'workspace_bot_secret_access_grant_all', ...result },
+      })
+    } catch { /* the feed never decides the change */ }
+    res.setHeader('Cache-Control', 'private, no-store')
+    res.json({
+      result,
+      workspace_secret_access: workspaceSecretAccessOverview(result.workspace, listAgents().agents),
+    })
   } catch (err) {
     secretAccessError(res, err)
   }
@@ -686,14 +779,14 @@ function turnLimitsPayload(req: AuthRequest, slug: string) {
 }
 
 router.get('/agents/:slug/turn-limits', (req: AuthRequest, res) => {
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'viewer', { metadataOnly: true })
   if (!a) return
   res.json(turnLimitsPayload(req, a.slug))
 })
 
 router.put('/agents/:slug/turn-limits', (req: AuthRequest, res) => {
   if (!adminSessionOr403(req, res)) return
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   const body = (req.body ?? {}) as { max_steps?: unknown; max_minutes?: unknown }
   try {
@@ -750,7 +843,7 @@ function repoRightsPayload(slug: string) {
 }
 
 router.get('/agents/:slug/repo-rights', (req: AuthRequest, res) => {
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'viewer', { metadataOnly: true })
   if (!a) return
   res.json(repoRightsPayload(a.slug))
 })
@@ -763,7 +856,7 @@ router.put('/agents/:slug/repo-rights', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Only an admin signed in to the app in the browser can change GitHub repo rights.', code: 'admin_only' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   const body = (req.body ?? {}) as { repo?: unknown; enabled?: unknown }
   if (typeof body.enabled !== 'boolean') {
@@ -799,14 +892,14 @@ router.put('/agents/:slug/repo-rights', (req: AuthRequest, res) => {
 })
 
 router.get('/agents/:slug/dev-ops', (req: AuthRequest, res) => {
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'viewer', { metadataOnly: true })
   if (!a) return
   res.json(devOpsPayload(req, a.slug))
 })
 
 router.put('/agents/:slug/dev-ops', (req: AuthRequest, res) => {
   if (!adminSessionOr403(req, res)) return
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   const enabled = (req.body as { enabled?: unknown } | undefined)?.enabled
   if (typeof enabled !== 'boolean') {
@@ -874,14 +967,14 @@ function logAccessChange(req: AuthRequest, a: ChatAgent, action: 'granted' | 're
 }
 
 router.get('/agents/:slug/workspaces', (req: AuthRequest, res) => {
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'viewer', { metadataOnly: true })
   if (!a) return
   res.json(workspaceAccessPayload(req, a.slug))
 })
 
 router.put('/agents/:slug/workspaces', (req: AuthRequest, res) => {
   if (!adminSessionOr403(req, res)) return
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   try {
     const r = setBotWorkspaces(a.slug, (req.body ?? {}).workspaces, req.user!.username)
@@ -898,7 +991,7 @@ router.put('/agents/:slug/workspaces', (req: AuthRequest, res) => {
 
 router.post('/agents/:slug/workspaces', (req: AuthRequest, res) => {
   if (!adminSessionOr403(req, res)) return
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   try {
     const r = grantBotWorkspace(a.slug, (req.body ?? {}).workspace, req.user!.username)
@@ -914,7 +1007,7 @@ router.post('/agents/:slug/workspaces', (req: AuthRequest, res) => {
 
 router.delete('/agents/:slug/workspaces/:workspace', (req: AuthRequest, res) => {
   if (!adminSessionOr403(req, res)) return
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'manager')
   if (!a) return
   try {
     const ws = String(req.params.workspace)
@@ -930,9 +1023,10 @@ router.delete('/agents/:slug/workspaces/:workspace', (req: AuthRequest, res) => 
 })
 
 router.get('/agents/:slug', (req: AuthRequest, res) => {
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'viewer', { metadataOnly: true })
   if (!a) return
-  res.json({ agent: agentResponse(a) })
+  const access = multiplayerAgentsEnabled() ? { access: agentAccessSummary(a.slug, req.user!.id) } : {}
+  res.json({ agent: { ...agentResponse(a), ...access } })
 })
 
 router.get('/agents/:slug/messages', (req: AuthRequest, res) => {
@@ -940,7 +1034,7 @@ router.get('/agents/:slug/messages', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Chat history is private to the person' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'viewer')
   if (!a) return
   const lane = laneOr404(req, res, a.slug, req.query.thread_id)
   if (!lane) return
@@ -956,7 +1050,36 @@ router.get('/agents/:slug/messages', (req: AuthRequest, res) => {
     turn_job: laneTurnJob(req.user!.id, a.slug, lane),
     // obj 901373: "N replies" under every message of this lane that has a thread.
     reply_threads: replyThreadsForLane(req.user!.id, a.slug, lane),
+    ...threadActivity(req.user!.id, a.slug, lane),
   })
+})
+
+/**
+ * obj 902646: the main conversation also lists its reply threads as recent
+ * activity (a pointer per thread, never the thread's messages). Main only: a
+ * named side thread and a reply thread are answered exactly as before.
+ */
+function threadActivity(userId: number, slug: string, lane: ChatLane): { thread_activity?: ReturnType<typeof replyThreadActivityForLane> } {
+  return lane.kind === 'main' ? { thread_activity: replyThreadActivityForLane(userId, slug, lane) } : {}
+}
+
+/**
+ * obj 902646: opening a reply thread reads it. The thread's unread mark in the
+ * main chat clears and its replies leave the bot's unread badge. Reply threads
+ * only: a named side thread is read with the bot, as before (404 here).
+ */
+router.post('/agents/:slug/threads/:id/read', (req: AuthRequest, res) => {
+  if (req.authVia === 'agent_api_key') {
+    res.status(403).json({ error: 'Chat history is private to the person' })
+    return
+  }
+  const a = agentForUserOr404(req, res, 'viewer')
+  if (!a) return
+  if (!markReplyThreadRead(req.user!.id, a.slug, Number(req.params.id))) {
+    res.status(404).json({ error: 'Thread not found' })
+    return
+  }
+  res.json({ ok: true })
 })
 
 /**
@@ -970,7 +1093,7 @@ router.post('/agents/:slug/messages/:id/thread', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Chat history is private to the person' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'member')
   if (!a) return
   try {
     const r = openReplyThread(req.user!.id, a.slug, Number(req.params.id))
@@ -989,7 +1112,7 @@ router.get('/agents/:slug/followups', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Follow-ups belong to a person\'s chat with the bot.' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'viewer')
   if (!a) return
   res.json({ followups: followupLog(req.user!.id, a.slug, Number(req.query.limit) || 30), enabled: followupsEnabled() })
 })
@@ -1000,7 +1123,7 @@ router.delete('/agents/:slug/followups/:id', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Follow-ups are cancelled by the person in the Bots page.' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'member')
   if (!a) return
   const id = Number(req.params.id)
   const row = Number.isInteger(id) && id > 0 ? cancelFollowup({ userId: req.user!.id, slug: a.slug, id, by: 'person' }) : null
@@ -1022,7 +1145,7 @@ router.post('/agents/:slug/stop', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Use the MCP tools to work with agents from another AI client' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'member')
   if (!a) return
   const lane = laneOr404(req, res, a.slug, req.body?.thread_id)
   if (!lane) return
@@ -1039,7 +1162,7 @@ router.post('/agents/:slug/queued/release', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Use the MCP tools to work with agents from another AI client' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'member')
   if (!a) return
   const lane = laneOr404(req, res, a.slug, req.body?.thread_id)
   if (!lane) return
@@ -1057,7 +1180,7 @@ router.delete('/agents/:slug/queued/:id', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Chat history is private to the person' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'member')
   if (!a) return
   const r = removeQueuedMessage(req.user!.id, a.slug, Number(req.params.id))
   if (!r.removed || !r.lane) {
@@ -1074,7 +1197,7 @@ router.get('/agents/:slug/threads', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Chat history is private to the person' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'viewer')
   if (!a) return
   const threads = listThreads(req.user!.id, a.slug, { includeArchived: req.query.archived === '1' })
   res.json({ threads, max_open: maxThreadsPerBot() })
@@ -1085,7 +1208,7 @@ router.post('/agents/:slug/threads', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Chat history is private to the person' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'member')
   if (!a) return
   try {
     res.status(201).json({ thread: createThread(req.user!.id, a.slug, (req.body ?? {}).title) })
@@ -1099,7 +1222,7 @@ router.patch('/agents/:slug/threads/:id', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Chat history is private to the person' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'member')
   if (!a) return
   const b = (req.body ?? {}) as Record<string, unknown>
   try {
@@ -1118,7 +1241,7 @@ router.delete('/agents/:slug/threads/:id', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Chat history is private to the person' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'member')
   if (!a) return
   const lane = laneOr404(req, res, a.slug, req.params.id)
   if (!lane) return
@@ -1127,19 +1250,50 @@ router.delete('/agents/:slug/threads/:id', (req: AuthRequest, res) => {
   res.json({ ok: true, removed })
 })
 
+/**
+ * obj 902617: after a paste was redacted, put a masked form in the lane for each
+ * value so the person can save it securely. Names only; never fatal.
+ */
+function offerSecretForms(userId: number, slug: string, lane: ChatLane, names: string[]): void {
+  const ws = workspaceFor(userId, slug)
+  for (const name of names.slice(0, 3)) {
+    try {
+      const row = createChatSecretRequest({
+        userId, slug, lane, workspace: ws, origin: 'pasted',
+        raw: { name, label: 'Save the key you pasted', description: 'Something in your message looked like a key, so it was removed before the agent saw it. Paste it here to save it securely instead.' },
+      })
+      if ('error' in row) continue
+      addMessage(userId, slug, { role: 'tool', content: `Something in this message looked like a key, so it was removed before the agent saw it ([REDACTED:${name}]). A secure form to save it as ${row.name} is below; nobody should paste it into the chat again.`, provider: null, model: null, tool_name: 'request_secret', meta: { ok: true, kind: 'secret_paste_offer', secret_request_id: row.id } }, [], lane)
+    } catch (err) {
+      console.warn('[agent-chat] could not offer a secret form:', err instanceof Error ? err.message : 'unknown')
+    }
+  }
+}
+
 router.post('/agents/:slug/messages', async (req: AuthRequest, res) => {
   if (req.authVia === 'agent_api_key') {
     res.status(403).json({ error: 'Use the MCP tools to work with agents from another AI client' })
     return
   }
-  const a = agentOr404(req, res)
+  const a = agentForUserOr404(req, res, 'member')
   if (!a) return
   const lane = laneOr404(req, res, a.slug, req.body?.thread_id)
   if (!lane) return
-  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : ''
-  let images: IncomingImage[]
+  const typed = typeof req.body?.text === 'string' ? req.body.text.trim() : ''
+  // obj 902617: a key pasted as a message is cut out HERE, before it is stored,
+  // queued, logged or shown to the model; the person is offered a masked form
+  // to save it properly instead. The value itself is dropped.
+  const pasted = typed ? redactChatPaste(typed, pendingNamesInLane(req.user!.id, a.slug, lane)) : { text: typed, names: [] as string[] }
+  const text = pasted.text
+  let images: IncomingAttachment[]
   try {
-    images = parseIncomingImages(req.body?.images)
+    const rawAttachments =
+      req.body?.images !== undefined && req.body?.attachments !== undefined
+        ? (Array.isArray(req.body.images) && Array.isArray(req.body.attachments)
+            ? [...req.body.images, ...req.body.attachments]
+            : req.body.images)
+        : (req.body?.images ?? req.body?.attachments)
+    images = parseIncomingAttachments(rawAttachments)
   } catch (err) {
     res.status(400).json({ error: err instanceof ImageRejected ? err.message : 'That attachment could not be read.' })
     return
@@ -1183,6 +1337,31 @@ router.post('/agents/:slug/messages', async (req: AuthRequest, res) => {
     res.status(409).json({ error: voiceHardStopRefusal(voiceStop), code: VOICE_HARD_STOP_CODE, hard_stop: voiceStop.key })
     return
   }
+  // obj 902671: a reply the person addressed to a pending proposed breakdown.
+  // It is an ordinary message in the same chat; the server only checks that the
+  // proposal is this lane's own and still pending, keeps the person's hand edits
+  // as its current content, and tags the message so the bot is shown that
+  // content. It files nothing and is never an approval.
+  let proposalReplyId: number | undefined
+  const rawReply = req.body?.proposal_reply
+  if (rawReply !== undefined && rawReply !== null) {
+    const reply = (typeof rawReply === 'object' ? rawReply : {}) as { id?: unknown; proposal?: unknown }
+    if (!isBrowserPerson(req)) {
+      res.status(403).json({ error: 'Only the person, signed in to the app, can reply to a proposed breakdown' })
+      return
+    }
+    if (continueFrom || !text) {
+      res.status(400).json({ error: 'A reply to proposed work needs your words: say what to change' })
+      return
+    }
+    const check = proposalForLane(getDb() as never, Number(reply.id), { userId: req.user!.id, agentSlug: a.slug, threadId: lane.kind === 'thread' ? lane.id : null })
+    if (!check.ok) {
+      res.status(check.code === 'not_found' ? 404 : 409).json({ error: check.error, code: `proposal_${check.code}` })
+      return
+    }
+    saveReplyDraft(getDb() as never, check.row.id, reply.proposal)
+    proposalReplyId = check.row.id
+  }
   // obj 901329: a response that closes before we answer (tab closed, page
   // reloaded, network blip, the client's own 240s UI timeout, a proxy hanging
   // up) is NOT the person pressing Stop. The turn is never bound to this
@@ -1202,7 +1381,30 @@ router.post('/agents/:slug/messages', async (req: AuthRequest, res) => {
     // obj 901393: the server's own stamp of "the owner typed this in the browser",
     // from how THIS request authenticated — never from the body.
     const ownerBrowser = isBrowserAdmin(req)
-    const r = await submitMessage({ userId: req.user!.id, username: req.user!.username, agent: a, text, images, lane, clientMsgId, continueFrom, sendAgain: req.body?.send_again === true, ownerBrowser, voice, responseGone: () => disconnectedAt !== null, browserSession: isBrowserPerson(req) })
+    // obj 902772: a new top-level question from the bot chat composer opens its
+    // own reply thread automatically; the bot's reply posts inside that thread.
+    // obj 903028 (multiplayer phase 4): on a Team agent every new message in the
+    // main lane opens its own thread, so several people asking never collide.
+    const autoThread = (req.body?.auto_thread === true || teamAutoThread(a.slug)) && lane.kind === 'main' && !continueFrom && !proposalReplyId
+    if (pasted.names.length && !autoThread) offerSecretForms(req.user!.id, a.slug, lane, pasted.names)
+    const r = await submitMessage({
+      userId: req.user!.id,
+      username: req.user!.username,
+      agent: a,
+      text,
+      images,
+      lane,
+      clientMsgId,
+      continueFrom,
+      sendAgain: req.body?.send_again === true,
+      ownerBrowser,
+      voice,
+      proposalReplyId,
+      autoThread,
+      onAutoThreadCreated: autoThread && pasted.names.length ? threadLane => offerSecretForms(req.user!.id, a.slug, threadLane, pasted.names) : undefined,
+      responseGone: () => disconnectedAt !== null,
+      browserSession: isBrowserPerson(req),
+    })
     if (disconnectedAt !== null) {
       console.log(`[agent-chat] disconnect: turn finished ${Date.now() - disconnectedAt}ms after the response closed (${where}); ${r.messages.length} row(s) stored for the person to see on return`)
       return
@@ -1215,6 +1417,7 @@ router.post('/agents/:slug/messages', async (req: AuthRequest, res) => {
       ...attachments(req.user!.id, a.slug, r.messages),
       queued: r.queued,
       ...(r.background ? { background: true } : {}),
+      ...(r.autoThread ? { auto_thread: r.autoThread } : {}),
       // obj 900977 / 901488: true when this message was already accepted (same
       // id, same Continue press, or the same text again with nothing between) —
       // nothing new was added or run. `duplicate_state` says where it stands.
@@ -1222,6 +1425,7 @@ router.post('/agents/:slug/messages', async (req: AuthRequest, res) => {
       turn: laneTurnState(req.user!.id, a.slug, lane),
       turn_job: laneTurnJob(req.user!.id, a.slug, lane),
       reply_threads: replyThreadsForLane(req.user!.id, a.slug, lane),
+      ...threadActivity(req.user!.id, a.slug, lane),
     })
   } catch (err) {
     if (disconnectedAt !== null) {
@@ -1253,6 +1457,7 @@ router.delete('/agents/:slug/messages', (req: AuthRequest, res) => {
     res.status(403).json({ error: 'Chat history is private to the person' })
     return
   }
+  if (!agentForUserOr404(req, res, 'member')) return
   const slug = String(req.params.slug)
   const lane = laneOr404(req, res, slug, req.query.thread_id)
   if (!lane) return
@@ -1269,14 +1474,17 @@ router.delete('/agents/:slug/messages', (req: AuthRequest, res) => {
 router.get('/attachments/:id', (req: AuthRequest, res) => {
   const id = Number(req.params.id)
   const a = Number.isInteger(id) ? getAttachment(id) : null
-  if (!a || a.user_id !== req.user!.id) {
+  // Own row AND still at viewer level on its agent (card #903033); switch off = own row only.
+  if (!a || a.user_id !== req.user!.id || !callerMayUseAgent(req, a.agent_slug, 'viewer')) {
     res.status(404).json({ error: 'Attachment not found' })
     return
   }
+  const forceDownload = req.query.download === '1' || req.query.download === 'true'
+  const disposition = forceDownload || !isImageMediaType(a.media_type) ? 'attachment' : 'inline'
   res.set({
     'Content-Type': a.media_type,
     'Content-Length': String(a.bytes.length),
-    'Content-Disposition': `inline; filename="${a.name.replace(/"/g, '')}"`,
+    'Content-Disposition': attachmentDisposition(disposition, a.name),
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; sandbox",
     'Cache-Control': 'private, max-age=3600',
@@ -1293,7 +1501,7 @@ router.get('/attachments/:id', (req: AuthRequest, res) => {
 router.get('/sandbox-screenshots/:id', (req: AuthRequest, res) => {
   const id = Number(req.params.id)
   const s = Number.isInteger(id) ? getSandboxScreenshot(id) : null
-  if (!s || s.user_id !== req.user!.id) {
+  if (!s || s.user_id !== req.user!.id || !callerMayUseAgent(req, s.agent_slug, 'viewer')) {
     res.status(404).json({ error: 'Screenshot not found' })
     return
   }
@@ -1310,13 +1518,33 @@ router.get('/sandbox-screenshots/:id', (req: AuthRequest, res) => {
 
 // ── drafts: only the owning person, only from a signed-in browser ──
 
+/** Own draft AND still at member level on its agent (card #903033): a removed member, a viewer or a
+ *  non-member gets the 404 and cannot edit, send or discard it. Switch off: own row only, as before. */
 function ownDraft(req: AuthRequest, res: Response): DraftRow | null {
   const d = getDraft(Number(req.params.id))
-  if (!d || d.user_id !== req.user!.id) {
+  if (!d || d.user_id !== req.user!.id || !callerMayUseAgent(req, d.agent_slug, 'member')) {
     res.status(404).json({ error: 'Draft not found' })
     return null
   }
   return d
+}
+
+/**
+ * obj 903028 (multiplayer phase 5 + 6, spec §8 / §9.1): a draft made from a Team
+ * agent's OWN mailbox (its connector names the agent identity's address) is sent
+ * by any approver (`canApprove`), the author included, and is delivered ONLY with
+ * the agent identity user's connection, never the author's or the approver's. A
+ * draft made from a person's own mailbox has no identity delivery and stays its
+ * author's (404 to anyone else). Switch off, Private agent, a viewer or a
+ * non-browser caller = the old own-draft rule.
+ */
+function teamDraftForApprover(req: AuthRequest): { draft: DraftRow; identityUserId: number } | null {
+  const d = getDraft(Number(req.params.id))
+  if (!d) return null
+  const identity = identityDeliveryUser(d.agent_slug, d.connector)
+  if (identity === null) return null
+  if (!canApprove(d.agent_slug, req.user!.id, isBrowserPerson(req))) return null
+  return { draft: d, identityUserId: identity }
 }
 
 router.put('/drafts/:id', (req: AuthRequest, res) => {
@@ -1352,13 +1580,16 @@ const draftsInFlight = new Set<number>()
  * delivers a draft. Signed-in browser of the draft's own person only; agent
  * keys and tools can never reach it. A Google draft is sent from the clicking
  * person's own account, and only if it is still the account it was made for.
+ * Team agent (obj 903028 phase 5): an approver (`canApprove`) may send a
+ * teammate's draft, delivered from the AGENT's own identity only.
  */
 router.post('/drafts/:id/send', async (req: AuthRequest, res) => {
   if (!isBrowserPerson(req)) {
     res.status(403).json({ error: 'Only the person, signed in to the app, can send a draft' })
     return
   }
-  const d = ownDraft(req, res)
+  const team = teamDraftForApprover(req)
+  const d = team ? team.draft : ownDraft(req, res)
   if (!d) return
   if (d.status !== 'draft') {
     res.status(409).json({ error: `This draft is already ${d.status}` })
@@ -1368,7 +1599,7 @@ router.post('/drafts/:id/send', async (req: AuthRequest, res) => {
     res.status(409).json({ error: 'This draft is already being sent' })
     return
   }
-  const delivery = resolveDelivery(req.user!.id, d.connector)
+  const delivery = resolveDelivery(team ? team.identityUserId : req.user!.id, d.connector)
   if (!delivery) {
     res.status(409).json({ error: d.kind === 'email' ? 'The email account this draft was made for is not connected any more' : 'The calendar this draft was made for is not connected any more' })
     return
@@ -1382,6 +1613,7 @@ router.post('/drafts/:id/send', async (req: AuthRequest, res) => {
       await delivery.addEvent(d.payload as EventDraft)
       setDraftStatus(d.id, 'added')
     }
+    if (team && d.user_id !== req.user!.id) recordDraftApproval(d.agent_slug, d.id, req.user!.id, d.user_id)
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : String(err) })
     return
