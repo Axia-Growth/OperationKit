@@ -204,7 +204,7 @@ describe('read-only instructions + generated About (obj 900747)', () => {
     expect(pre.textContent).toBe(PROMPT)
     expect(pre.querySelector('b')).toBeNull()
     expect(p.textContent).toContain('Read-only')
-    expect(p.textContent).toContain('An admin changes them by editing the agent’s file.')
+    expect(p.textContent).toContain('An admin changes them under Agent settings, Profile.')
     // Nothing in the panel can change the prompt.
     expect(p.querySelector('textarea, input, [contenteditable="true"]')).toBeNull()
     expect([...p.querySelectorAll('button')].map(b => b.textContent)).not.toEqual(expect.arrayContaining([expect.stringMatching(/edit|save/i)]))

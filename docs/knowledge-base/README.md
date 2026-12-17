@@ -9,9 +9,11 @@ It follows a simple idea popularised by Andrej Karpathy (the "LLM wiki"): keep t
 **original files untouched**, let the AI **write and maintain the wiki** from them, and
 **file good answers back** into the wiki so it gets better every time you use it.
 
-You find it on the **Knowledge base** page (Docs in the menu): click **Import files** to add files, chats and calls, ask questions, browse the wiki and see the cleanup report.
+You find it on the **Memory** page (Memory in the sidebar): click **Import files** to add files, chats and calls, ask questions, browse the wiki and see the cleanup report.
 
-**Starting from a pile of existing files?** Use **Knowledge base → Set up**: drop in whole folders of documents, spreadsheets, slide decks, exports and notes, and the Knowledge Base Setup agent files them into people, companies & clients, projects, decisions, processes, products and a glossary — and asks you about anything it should not guess. See [How to set up your knowledge base](setup-agent.md).
+**Just installed?** [Teach Operation Kit your business](../product/teach-your-business.md) walks through filling the knowledge base from Notion, Google Drive, past AI chats, call transcripts and files, with the Operation Kit Dev agent doing the work.
+
+**Starting from a pile of existing files?** Use **Memory → Set up**: drop in whole folders of documents, spreadsheets, slide decks, exports and notes, and the Knowledge Base Setup agent files them into people, companies & clients, projects, decisions, processes, products and a glossary — and asks you about anything it should not guess. See [How to set up your knowledge base](setup-agent.md).
 
 **Where does your data live?** Keep a [data-access map](data-access-map.md): a page that tells agents which system holds what and how to query it, kept current by flags. The knowledge base never stores a copy of your warehouse or CRM.
 

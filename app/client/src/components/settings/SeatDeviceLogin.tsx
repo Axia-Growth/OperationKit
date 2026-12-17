@@ -11,6 +11,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../lib/api'
 import { errText } from '../../lib/format'
 import { Alert, Button, Input, SectionHeader, Spinner } from '../../components/ui'
+import { secondAccountHint } from './SeatAddAccounts'
+
+/** Where each engine's sign-in happens, for the "adding another account" hint. */
+const ACCOUNT_SITE: Record<string, string> = { Codex: 'your OpenAI (ChatGPT) account', Grok: 'your Grok account', 'Google AI': 'your Google account' }
 
 export const LOGIN_POLL_MS = 3000
 
@@ -24,9 +28,12 @@ export function SeatDeviceLogin<S>({
   engine,
   onSuccess,
   onCancel,
+  newAccount = false,
 }: {
   seatId: string
   engine: string
+  /** A seat just added (not a reconnect): show the "adding another account" hint. */
+  newAccount?: boolean
   onSuccess: (seat: S | undefined, models?: ModelsReport) => void
   onCancel: () => void
 }) {
@@ -181,6 +188,7 @@ export function SeatDeviceLogin<S>({
                   {url}
                 </a>
               )}
+              {newAccount && <p className="mt-1.5 text-xs text-fg-3">{secondAccountHint(ACCOUNT_SITE[engine] ?? `your ${engine} account`)}</p>}
             </li>
             {flow === 'code' && (
               <li>

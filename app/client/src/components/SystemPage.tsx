@@ -14,6 +14,9 @@ import { MODELS_SETTINGS_ROUTE } from '../lib/routes'
 import { SPEND_DISCLAIMER, todayUsageTotals, formatTokens } from '../lib/usage-totals'
 import { CostModule } from './CostModule'
 import { BuildFooter } from './settings/BuildFooter'
+import { UpdateNotice } from './settings/UpdateNotice'
+import { useOptionalAuthUser } from '../context/AuthContext'
+import { GoldenTestsSection } from './golden/GoldenTestsSection'
 import {
   PageContainer,
   PageHeader,
@@ -150,6 +153,7 @@ function MetricCard({
 }
 
 export function SystemPage() {
+  const user = useOptionalAuthUser()
   const [accounts, setAccounts] = useState<AccountsData | null>(null)
   const [system, setSystem] = useState<SystemData | null>(null)
   // When the host numbers were last received. A failed poll used to leave the
@@ -351,6 +355,9 @@ export function SystemPage() {
           </Card>
         ) : null}
 
+        {/* Golden tests (obj 902573): re-run fixed cases on every model in use to catch a model getting worse. */}
+        <GoldenTestsSection />
+
         {/* Seats are managed in Settings → Models (Sprint 4b) — one link, no widgets. */}
         <Link
           to={MODELS_SETTINGS_ROUTE}
@@ -380,6 +387,8 @@ export function SystemPage() {
         )}
 
       </div>
+      {/* A newer version waiting? (obj 904177) Admins only; read-only, never updates anything. */}
+      <UpdateNotice isAdmin={user?.role === 'admin'} />
       {/* Which build is running (obj 720210) — moved here from every Settings tab (polish F5). */}
       <BuildFooter />
     </PageContainer>

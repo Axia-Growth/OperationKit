@@ -88,7 +88,7 @@ const NAV: NavEntry[] = [
   { key: 'needs', label: 'Needs you', icon: 'needs-you', count: 3, countTone: 'needs' },
   { key: 'bots', label: 'Bots', icon: 'bots' },
   { key: 'board', label: 'Board', icon: 'board' },
-  { key: 'loops', label: 'Loops', icon: 'loops' },
+  { key: 'loops', label: 'Goals', icon: 'loops' },
   { key: 'memory', label: 'Memory', icon: 'memory' },
   { key: 'workflows', label: 'Workflows', icon: 'workflows' },
   { key: 'settings', label: 'Settings', icon: 'settings' },
@@ -217,7 +217,7 @@ function Gallery({ theme }: { theme: (typeof THEMES)[number] }) {
         </div>
         <Row label="Sizes and icon buttons">
           <Button variant="primary" size="xs">Extra small</Button>
-          <Button variant="primary" size="sm" leftIcon={<CalmIcon name="plus" />}>New loop</Button>
+          <Button variant="primary" size="sm" leftIcon={<CalmIcon name="plus" />}>New goal</Button>
           <Button variant="primary">Save branding</Button>
           <IconButton label="More"><CalmIcon name="more" /></IconButton>
           <IconButton label="Add" variant="secondary"><CalmIcon name="plus" /></IconButton>
@@ -242,7 +242,7 @@ function Gallery({ theme }: { theme: (typeof THEMES)[number] }) {
           onChange={setTab}
           items={[
             { key: 'chat', label: 'Chat' },
-            { key: 'loops', label: 'Loops', count: 3 },
+            { key: 'loops', label: 'Goals', count: 3 },
             { key: 'runs', label: 'Runs' },
             { key: 'setup', label: 'Setup', disabled: true },
           ]}
@@ -320,7 +320,7 @@ function Gallery({ theme }: { theme: (typeof THEMES)[number] }) {
 
       <Block title="Chat message" figma="32:93 · 32:96 · 32:104">
         <div className="flex max-w-2xl flex-col gap-4">
-          <ChatMessage role="system">Loop started · Pricing page refresh · Fri 9:14 AM</ChatMessage>
+          <ChatMessage role="system">Goal started · Pricing page refresh · Fri 9:14 AM</ChatMessage>
           <ChatMessage role="user" time="9:15 AM">Raise Pro for new customers and update the pricing page.</ChatMessage>
           <ChatMessage role="bot" name="Product bot" time="9:16 AM" avatar={<Avatar name="Product bot" kind="bot" size="sm" />}>
             On it. I changed the price, updated the page copy and opened PR #998. One decision is waiting for you in Needs you.
@@ -336,13 +336,13 @@ function Gallery({ theme }: { theme: (typeof THEMES)[number] }) {
           <DecisionItem
             question="Approve the pricing change?"
             summary="Raises Pro from $49 to $59 for new customers."
-            meta={['Product bot', 'loop: Pricing page refresh', '12 min ago']}
+            meta={['Product bot', 'goal: Pricing page refresh', '12 min ago']}
             onReview={() => undefined}
           />
           <DecisionItem
             question="Send the Q4 recap to the client list?"
             summary="Draft is ready. 214 recipients, sends at 9:30 AM."
-            meta={['General', 'loop: Q4 recap', '40 min ago']}
+            meta={['General', 'goal: Q4 recap', '40 min ago']}
             onReview={() => undefined}
           />
         </div>
@@ -376,7 +376,7 @@ function Gallery({ theme }: { theme: (typeof THEMES)[number] }) {
         </div>
       </Block>
 
-      <Block title="Loop feed item" figma="32:240">
+      <Block title="Goal feed item" figma="32:240">
         <div className="max-w-2xl rounded-lg border border-line-default">
           <LoopFeedItem title="PR chores, end to end" tone="review" goal="bots update branches, wait for checks and merge green pull requests without asking you." meta={['Dev bot marked it complete', '3 cards', '9:41 AM']} />
           <LoopFeedItem title="Q4 recap to the client list" tone="needs" goal="send one clear Q4 recap to all 214 clients." meta={['General', 'waiting on your decision', '40 min ago']} />
@@ -390,7 +390,7 @@ function Gallery({ theme }: { theme: (typeof THEMES)[number] }) {
           <TimelineRow kind="card" time="Today · 9:41 AM" cardId={902197}>Moved to Ready for review</TimelineRow>
           <TimelineRow kind="event" time="Today · 9:38 AM">PR #998 merged after checks passed</TimelineRow>
           <TimelineRow kind="decision" time="Today · 8:50 AM" onOpenRef={() => undefined}>Asked: merge without a deploy?</TimelineRow>
-          <TimelineRow kind="event" time="Wed · 11:02 AM">Loop started</TimelineRow>
+          <TimelineRow kind="event" time="Wed · 11:02 AM">Goal started</TimelineRow>
         </Timeline>
       </Block>
 
@@ -435,7 +435,7 @@ function Gallery({ theme }: { theme: (typeof THEMES)[number] }) {
 
       <Block title="Confirm modal" figma="32:1509">
         <Row className="items-start">
-          <ConfirmPanel title="Close this loop?" message="Closing moves the loop to Done. Its cards stay on the board." confirmLabel="Close loop" />
+          <ConfirmPanel title="Close this goal?" message="Closing moves the goal to Done. Its cards stay on the board." confirmLabel="Close goal" />
           <ConfirmPanel title="Delete this note?" message="It is removed for everyone. This cannot be undone." confirmLabel="Delete note" danger />
         </Row>
       </Block>
@@ -444,16 +444,16 @@ function Gallery({ theme }: { theme: (typeof THEMES)[number] }) {
         <div className="max-w-md rounded-lg border border-line-default">
           <EmptyState
             icon={<CalmIcon name="loops" size="lg" />}
-            title="No loops yet"
-            description="A loop is one goal a bot owns from start to finish. Ask a bot for something and it starts one."
-            action={<Button variant="primary" size="sm" leftIcon={<CalmIcon name="plus" />}>Start a loop</Button>}
+            title="No goals yet"
+            description="A goal is one thing, small or large, that a bot keeps moving until a person signs it off. Ask a bot for something and it starts one."
+            action={<Button variant="primary" size="sm" leftIcon={<CalmIcon name="plus" />}>Start a goal</Button>}
           />
         </div>
       </Block>
 
       <Block title="Toast" figma="32:1535">
         <Row className="items-start">
-          <Toast tone="verify" title="Loop closed" action={<Button variant="ghost" size="xs" className="text-on-inverse hover:bg-transparent hover:text-on-inverse hover:underline">Undo</Button>} onDismiss={() => undefined}>PR chores, end to end moved to Done.</Toast>
+          <Toast tone="verify" title="Goal closed" action={<Button variant="ghost" size="xs" className="text-on-inverse hover:bg-transparent hover:text-on-inverse hover:underline">Undo</Button>} onDismiss={() => undefined}>PR chores, end to end moved to Done.</Toast>
           <Toast tone="alarm" title="Could not save" onDismiss={() => undefined}>Check your connection and try again.</Toast>
           <Toast tone="info" title="Saved" />
         </Row>
@@ -473,7 +473,7 @@ function LiveOverlays() {
     <div className="flex flex-wrap gap-2">
       <Button size="sm" variant="secondary" onClick={() => setDecisionOpen(true)}>Open the decision pop-up</Button>
       <Button size="sm" variant="secondary" onClick={() => setDrawerOpen(true)}>Open the card drawer</Button>
-      <Button size="sm" variant="secondary" onClick={() => void confirm({ title: 'Close this loop?', message: 'Closing moves the loop to Done. Its cards stay on the board.', confirmLabel: 'Close loop' })}>
+      <Button size="sm" variant="secondary" onClick={() => void confirm({ title: 'Close this goal?', message: 'Closing moves the goal to Done. Its cards stay on the board.', confirmLabel: 'Close goal' })}>
         Open the confirm modal
       </Button>
       <DecisionDialog

@@ -154,6 +154,42 @@ export function enqueueFollowUp(
   return Number(r.lastInsertRowid)
 }
 
+/**
+ * What every follow-up caller does when `sendFollowUp` (`sendFollowUpHeld`)
+ * throws `FollowUpQueuedError`: every seat of the card's engine is busy right
+ * now (e.g. an exclusive `cli_login` seat like Antigravity/Codex already in use
+ * elsewhere), and `sendFollowUp` has already called `enqueueSession`, so the
+ * account-router's drain retries once a seat of that engine frees up.
+ *
+ * The message is parked in `followup_queue` instead of being lost. The card's
+ * status is NOT touched (obj 902850, L-27 B3): a `working` card stays
+ * `working`. It used to be flipped to `review` here (obj 902752) so the drain's
+ * status PATCH would be a real start, which made waiting work look finished.
+ * The drain now resumes a waiting `working` card itself
+ * (`resumeSeatWaitingCard`, services/seat-wait.ts), and the card reads
+ * "Waiting for seat" through `runtime_wait` while it sits in the seat queue.
+ *
+ * Safe to call twice for the same message (the unanswered-message net can
+ * retry): an identical message already parked for the card is not parked again.
+ * Returns true when the message was parked by this call.
+ */
+export function recoverSeatBusyFollowUp(
+  db: Database.Database,
+  objective: { id: number; status: string },
+  queuedSessionId: string,
+  message: string,
+  sender?: MessageSender,
+): boolean {
+  try {
+    if (listPendingFollowUps(db, objective.id).some(p => p.message === message)) return false
+    enqueueFollowUp(db, objective.id, queuedSessionId, message, sender)
+    return true
+  } catch (err) {
+    console.error(`[followup-queue] followup_queue write failed for seat-busy objective ${objective.id}:`, err)
+    return false
+  }
+}
+
 function rowToQueued(r: {
   id: number; objective_id: number; session_id: string; message: string; sender_json: string | null; created_at: string
 }): QueuedFollowUp {

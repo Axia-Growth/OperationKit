@@ -4,7 +4,7 @@
 No. OperationKit is self-hosted — you run it on your own server, with your own accounts and your own keys. There's no hosted version this wiki is describing.
 
 **Does it only work with Claude?**
-No. Claude, Codex (OpenAI), and Grok are native engines today. Gemini and local open-weight models (via Ollama) are reachable through the bundled LiteLLM proxy for specific model groups. See [Model Portability](./Model-Portability) for exactly what's shipped vs. roadmap — don't assume every workload already routes to every provider; it doesn't yet.
+No. Cards run on Claude, Codex (OpenAI), Grok or Gemini 4 Neon. Bot chats can also use any OpenAI-compatible endpoint, including a local or open-source model. Cards cannot run on a local or open-source model yet. See [Model Portability](./Model-Portability) for what is shipped and what is not.
 
 **Can more than one team/client use the same install?**
 Yes — that's the multi-tenant half of the category claim. Workspaces isolate cards, repos, and knowledge context per team; roles gate admin actions. See [Workspaces & Multi-tenancy](./Workspaces-and-Multi-tenancy).

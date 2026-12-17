@@ -64,7 +64,7 @@ describe('the card chip', () => {
     const chips = container.querySelectorAll('[data-testid="card-loop-chip"]')
     expect(chips).toHaveLength(2)
     expect(chips[0].getAttribute('href')).toBe('/loops/12')
-    expect(chips[0].textContent).toContain('Part of this loop L-12')
+    expect(chips[0].textContent).toContain('Part of this goal L-12')
     expect(chips[0].textContent).toContain('Knowledge base update')
     // Cached: a second ask does not go to the server again.
     await act(async () => { await loadCardLoop(902177) })
@@ -114,7 +114,7 @@ describe('the card chip', () => {
     const { container } = await render(<MemoryRouter><LoopChip id={7} title="Email setup" status="stuck" /></MemoryRouter>)
     const chip = container.querySelector('[data-testid="loop-chip"]')!
     expect(chip.getAttribute('href')).toBe('/loops/7')
-    expect(chip.textContent).toBe('Loop L-7:Email setup')
+    expect(chip.textContent).toBe('Goal L-7:Email setup')
     expect(chip.querySelector('.bg-sig-bad')).toBeTruthy()
   })
 })
@@ -162,7 +162,7 @@ describe('decisions name their loop', () => {
     expect(card.querySelector('[data-testid="decision-card-link"]')?.textContent).toContain('#902180')
     const chip = card.querySelector('[data-testid="stack-loop-chip"]')!
     expect(chip.getAttribute('href')).toBe('/loops/12')
-    expect(chip.textContent).toContain('Loop L-12')
+    expect(chip.textContent).toContain('Goal L-12')
     await cleanup()
     // A decision on the loop as a whole: no card link, the chip leads to the loop.
     items = [{ decision: decision(1), card: null, loop, urgency: 'running' }]

@@ -13,6 +13,13 @@
  *     &open=1  open the first decision (Needs you)
  *     &brand=clay  the Clay alternate accent
  *     &decisions=many  seven decisions (five on cards with long titles), so View all shows
+ *     &verify=1  verification strip samples (obj 902848): a card decision first in Needs you, and a
+ *              linked card still in review on loop 12; every card answers /verification
+ *     &ship=1    shipping pipeline samples (obj 902857): PR merged, Public repo synced, Live on server
+ *              on cards 902150 / 902196 / 902197 and on loop 12 (/api/loops/12/delivery)
+ *     &insets=0,44,20,0  stand in for the native shell's safe area (top,right,bottom,left; obj 902575):
+ *              sends the same `ok-native-resize` event the iPhone app does, so a folded
+ *              foldable's camera strip (44px on the right) can be shot in a desktop browser
  *
  * Unmatched API calls are collected on window.__missing for the screenshot script.
  */
@@ -62,7 +69,8 @@ const bot = (slug: string, name: string, avatar: string, colour: string, descrip
 const BOTS = [
   bot('general', 'General', 'CS', 'pink', 'Draft ready for approval'),
   bot('example-cto', 'Example CTO', 'AC', 'blue', 'Opened PR #998'),
-  bot('operation-kit', 'Operation Kit', 'OK', 'green', 'Waiting on checks'),
+  // obj 902575: Operator's bot, with Full access, so the narrow bot header can be shot as he saw it.
+  { ...bot('operation-kit', 'Operation Kit Dev', 'OK', 'green', 'Waiting on checks'), full_access: { workspaces: [{ workspace: 'operationkit', expires_at: null }] } },
   bot('example-outbound', 'Example Outbound', 'AO', 'amber', 'Planning the December send'),
   bot('example-seo', 'Example SEO', 'AS', 'grey', 'Finished the copy audit'),
 ]
@@ -167,6 +175,29 @@ if (params.get('decisions') === 'many') {
   )
 }
 
+// &verify=1 (obj 902848): a decision on a card with an open PR, so the pop-up shows the verification strip.
+const verify = params.get('verify') === '1'
+if (verify) {
+  queue.unshift({
+    decision: decision(50, {
+      objective_id: 902196, agent_slug: 'operation-kit', created_at: iso(8),
+      briefing: {
+        context: 'The routine merge step is built and its pull request is open. One check is still red, and the AI review passed on the same commit.',
+        question: 'Deploy the routine merge step once PR #998 is merged?',
+        options: [
+          { key: 'A', label: 'Deploy after the merge', pros: ['Bots stop asking you to press Update branch'], cons: ['A deploy restarts the server for a few seconds'], next: 'I merge when the checks pass, then deploy.' },
+          { key: 'B', label: 'Merge only, deploy later', pros: ['No restart today'], cons: ['The fix is not live until you deploy'], next: 'I merge when the checks pass and stop there.' },
+        ],
+        recommended: 'A',
+        recommended_why: 'The change is small and the review passed.',
+      },
+    }),
+    card: { id: 902196, title: 'PR chores, end to end', status: 'review', workspace: WS, project: null, bot: 'operation-kit', bot_name: 'Operation Kit Dev' },
+    loop: { id: 12, title: 'PR chores, end to end', state: 'review', workspace: WS, owner_bot: 'operation-kit', owner_bot_name: 'Operation Kit Dev' },
+    urgency: 'blocking',
+  } as unknown as (typeof queue)[number])
+}
+
 /* ── Loops ── */
 const counts = (total: number, p: Record<string, number> = {}) => ({ needs_you: 0, working: 0, queued: 0, review: 0, done: 0, cancelled: 0, total, ...p })
 const loopRow = (id: number, p: Record<string, unknown>) => ({
@@ -250,6 +281,89 @@ const loop12 = {
   ], next_before: null },
   viewer: { can_close: true, can_edit: true },
 }
+if (verify) {
+  // A linked card still waiting in review, next to the finished one.
+  loop12.cards.push({
+    ...loop12.cards[0], id: 902196, title: 'PR chores, end to end', status: 'review', group: 'review',
+    pr_url: 'https://github.com/example/app/pull/1004', pr_number: 1004,
+    prs: [{ pr_number: 1004, pr_url: 'https://github.com/example/app/pull/1004', repo: 'example/app', state: 'open' }],
+    final_summary: 'Added the merge queue guard and opened PR #1004. Typecheck and unit tests pass; the gate check is red on a flaky browser proof. Not merged.',
+  })
+  loop12.card_counts = counts(4, { done: 3, review: 1 })
+}
+
+/* ── Verification strip samples (obj 902848): GET /api/objectives/:id/verification ── */
+const ARTIFACT_SAMPLE = '# What shipped\n\nRoutine merges now run without asking.\n\n- **Where:** PR #998 on `example/app`\n- **Evidence:** 14 unit tests pass; a behind branch was updated and merged in the test repo\n- **Health pass:** nothing needed\n'
+/* ── Shipping pipeline samples (obj 902857, &ship=1): PR merged, Public repo synced, Live on server ── */
+const ship = params.get('ship') === '1'
+const shipStep = (key: string, state: string, extra: Record<string, unknown> = {}) => ({ key, state, at: null, reason: null, ...extra })
+const deliveryFor = (id: number) => {
+  if (!ship) return undefined
+  const base = { checked_at: iso(1) }
+  // Merged and synced, waiting for a deploy.
+  if (id === 902150) return { ...base, pr_number: 990, pr_url: 'https://github.com/example/app/pull/990', steps: [shipStep('merged', 'done', { at: daysAgo(2, 14, 5) }), shipStep('synced', 'done', { at: daysAgo(2, 14, 40) }), shipStep('live', 'not_yet', { reason: 'waiting_for_deploy' })] }
+  // Merged, still in the public sync pull request.
+  if (id === 902197) return { ...base, pr_number: 998, pr_url: PR998, steps: [shipStep('merged', 'done', { at: today(9, 38) }), shipStep('synced', 'in_progress', { reason: 'in_sync_pr' }), shipStep('live', 'not_yet', { reason: 'waiting_for_deploy' })] }
+  // Not merged yet.
+  if (id === 902196) return { ...base, pr_number: 1004, pr_url: 'https://github.com/example/app/pull/1004', steps: [shipStep('merged', 'not_yet', { reason: 'pr_open' }), shipStep('synced', 'not_yet', { reason: 'waiting_for_merge' }), shipStep('live', 'not_yet', { reason: 'waiting_for_merge' })] }
+  return undefined
+}
+const loopDelivery12 = {
+  loop_id: 12,
+  more: 0,
+  cards: [
+    { id: 902197, title: 'Bots do routine PR chores themselves', delivery: deliveryFor(902197) },
+    { id: 902188, title: 'Hold labels stop a bot merge', delivery: { checked_at: iso(1), pr_number: 991, pr_url: 'https://github.com/example/app/pull/991', steps: [shipStep('merged', 'done', { at: daysAgo(3, 16, 20) }), shipStep('synced', 'done', { at: daysAgo(3, 17, 2) }), shipStep('live', 'done', { at: daysAgo(2, 9, 15) })] } },
+    { id: 902180, title: 'Update a behind branch before merging', delivery: { checked_at: iso(1), pr_number: 985, pr_url: 'https://github.com/example/app/pull/985', steps: [shipStep('merged', 'done', { at: daysAgo(4, 11, 0) }), shipStep('synced', 'unknown', { reason: 'public_repo_unreadable' }), shipStep('live', 'done', { at: daysAgo(2, 9, 15) })] } },
+  ],
+}
+
+const verificationFor = (id: number) => {
+  const none = { verdict: null, findings: null, findings_truncated: false, pending: false, iteration: 0, head_sha: null }
+  const noArtifact = { exists: false, preview: null, truncated: false, size: null, modified_at: null }
+  const pr = (number: number, state: string, title: string, checks: Record<string, unknown>) => ({
+    number, url: `https://github.com/example/app/pull/${number}`, repo: 'example/app', title, state,
+    checks: { failed: [], pending: [], merge_state: null, checked_at: iso(1), ...checks },
+  })
+  if (id === 902196) {
+    return {
+      objective_id: id, status: 'review',
+      prs: [pr(1004, 'open', 'Merge queue guard', { state: 'failed', failed: ['gate', 'card-browser-proof'], pending: ['unit (server)'], merge_state: 'BLOCKED' })],
+      review: { verdict: 'pass', findings: '[PASS] A behind branch is updated before the merge.\n[PASS] The merge is pinned to the reviewed commit.\n[PASS] Unit tests cover a failed update.\nNote: the browser proof did not run in this review.', findings_truncated: false, pending: false, iteration: 2, head_sha: '4f1c2aa' },
+      artifact: { exists: true, preview: ARTIFACT_SAMPLE, truncated: false, size: ARTIFACT_SAMPLE.length, modified_at: iso(20) },
+      delivery: deliveryFor(id),
+    }
+  }
+  if (id === 902197) {
+    return {
+      objective_id: id, status: 'done',
+      prs: [pr(998, 'merged', 'Bots do routine PR chores themselves', { state: 'passed' })],
+      review: { verdict: 'pass', findings: '[PASS] Every acceptance criterion was checked against the merged commit.', findings_truncated: false, pending: false, iteration: 1, head_sha: '9ab03d1' },
+      artifact: { exists: true, preview: ARTIFACT_SAMPLE, truncated: false, size: ARTIFACT_SAMPLE.length, modified_at: iso(200) },
+      delivery: deliveryFor(id),
+    }
+  }
+  if (id === 902205) {
+    return {
+      objective_id: id, status: 'review',
+      prs: [pr(1001, 'open', 'Pricing change', { state: 'unreadable', checked_at: null, reason: 'GitHub could not be read just now, so the checks are not known.' })],
+      review: { verdict: 'fail', findings: '[FAIL] The pricing page still shows $49 on the annual toggle.\n[PASS] New customers are charged $59.', findings_truncated: false, pending: false, iteration: 1, head_sha: null },
+      artifact: noArtifact,
+    }
+  }
+  if (id === 902150 && ship) {
+    return {
+      objective_id: id, status: 'done',
+      prs: [pr(990, 'merged', 'Fix mobile composer overflow', { state: 'passed' })],
+      review: { verdict: 'pass', findings: '[PASS] The composer no longer overflows at 320px.', findings_truncated: false, pending: false, iteration: 1, head_sha: null },
+      artifact: noArtifact,
+      delivery: deliveryFor(id),
+    }
+  }
+  if (id === 902170) return { objective_id: id, status: 'review', prs: [], review: none, artifact: { exists: true, preview: '# Homepage copy audit\n\nSeven sections rewritten. The draft is in the shared folder.', truncated: false, size: 80, modified_at: iso(300) } }
+  return { objective_id: id, status: 'working', prs: [], review: none, artifact: noArtifact }
+}
+
 const decided31 = decision(31, {
   loop_id: 12, agent_slug: 'operation-kit', state: 'decided', chosen: 'A', decided_by: 'you', decided_at: today(8, 52), outcome: 'sent',
   briefing: { context: 'PR #998 is green.', question: 'Merge without a deploy?', options: [
@@ -294,6 +408,7 @@ const CARDS = [
 
 /* ── Fetch stub ── */
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } })
+let costFailures = 0
 const missing: string[] = ((window as unknown as { __missing: string[] }).__missing = [])
 const realFetch = window.fetch.bind(window)
 window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -348,6 +463,7 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (owner) list = list.filter(l => l.owner_bot === owner)
     return json({ loops: list, next_before: null })
   }
+  if (p === '/api/loops/12/delivery') return ship ? json(loopDelivery12) : json({ error: 'not found' }, 404)
   if (p === '/api/loops/12') return json(loop12)
   if (p === '/api/loops/13') return json(loop13)
   const anyLoop = p.match(/^\/api\/loops\/(\d+)$/)
@@ -372,12 +488,32 @@ window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (p === '/api/admin/file') return json({ content: `---\nname: ${u.searchParams.get('path')}\n---\nSample instructions for the harness.` })
   if (p === '/api/agent-chat/agents') return json({ agents: BOTS, demo: false, providers: { demo: true }, default_provider: null, tool_catalog: [] })
   if (p === '/api/agent-chat/sidebar') return json(SIDEBAR)
-  if (p === '/api/agent-chat/bot-status') return json({ bots: {}, total_needs_you: 1 })
+  if (p === '/api/agent-chat/bot-status') return json({
+    bots: { 'operation-kit': { slug: 'operation-kit', state: 'waiting', line: 'Needs you on #902199', focus_id: 902199, counts: { running: 3, review: 1, queued: 1, done: 5, needs_you: 1, review_only: 0 } } },
+    needs_you_total: 1, review_only_total: 0,
+  })
   if (p.endsWith('/threads')) return json({ threads: [], max_open: 10 })
   if (p.endsWith('/messages')) return json(p.includes('/example-cto/') ? THREAD : { messages: [], drafts: [], cards: [] })
   if (p === '/api/sessions') return json({ workspace: WS, sessions: [] })
   if (p === '/api/objectives') return json(CARDS)
+  // obj 902678: the card page (/o/<id>) for a sample card: its row, and empty lists for the rest.
+  const cardMatch = /^\/api\/objectives\/(\d+)(\/.*)?$/.exec(p)
+  if (cardMatch && method === 'GET' && cardMatch[2] === '/verification') return json(verificationFor(Number(cardMatch[1])))
+  if (cardMatch && method === 'GET') {
+    const found = CARDS.find(c => c.id === Number(cardMatch[1]))
+    if (found && !cardMatch[2]) return json({ ...found, description: 'When a branch falls behind main, the bot updates it, waits for the checks and merges once they pass. A person is asked only about deploys and destructive steps.', completion_goal: 'A behind PR is updated, checked and merged with no person clicking Update branch.', last_session_summary: 'Added the routine-merge step and its tests. Opened PR 998; checks are running.' })
+  }
   if (p.startsWith('/api/alerts')) return json({ alerts: [], unacked_count: 0 })
+  // obj 902560: today's usage as Operator saw it on 2026-12-07 ($106.14, 284.3M tokens), for the
+  // sidebar pill (admins) and System → Estimated cost. &costs=fail makes the first cost calls fail (a restart; two, because StrictMode mounts twice).
+  if (p === '/api/admin/accounts') return json({ accounts: [], untrackedToday: { cost: 106.1440584, tokens: 284_328_269, sessions: 34 }, queue: [], earliestReset: null })
+  if (p === '/api/costs/range') {
+    if (params.get('costs') === 'down') return json({ error: 'Could not load the cost totals for that window.', code: 'costs_range_failed' }, 500)
+    if (params.get('costs') === 'fail' && costFailures < 2) { costFailures++; return new Response('Bad Gateway', { status: 502 }) }
+    const start = u.searchParams.get('start') ?? '', end = u.searchParams.get('end') ?? ''
+    return json({ start, end, tz: 'America/New_York', today: end, totals: { cost_usd: 106.1441, tokens: 284_328_269, sessions: 34 }, all_time_usd: 41234.5, all_time_tokens: 0, daily: [],
+      by_account: [{ account_id: 'a', cost_usd: 60.12, tokens: 150_000_000, sessions: 20 }, { account_id: 'unknown', cost_usd: 46.02, tokens: 134_328_269, sessions: 14 }], by_model: [], by_objective: [] })
+  }
   missing.push(`${method} ${p}${u.search}`)
   return json({ error: 'not in the harness' }, 404)
 }) as typeof fetch
@@ -386,6 +522,17 @@ class NoSocket { readyState = 3; close() {} send() {} addEventListener() {} remo
 
 void invalidateBranding(KIT)
 history.replaceState(null, '', startPath)
+
+// obj 902575: the native shell's safe-area report, for a device a desktop browser cannot be.
+const insets = params.get('insets')?.split(',').map(Number)
+if (insets && insets.length === 4 && insets.every(Number.isFinite)) {
+  const [top, right, bottom, left] = insets
+  const send = () => window.dispatchEvent(new CustomEvent('ok-native-resize', {
+    detail: { width: window.innerWidth, height: window.innerHeight, top, right, bottom, left },
+  }))
+  send()
+  window.addEventListener('resize', send)
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -95,3 +95,17 @@ test('unknown disk or unreadable resources never crash the check', () => {
 test('source mode does not report capacity', () => {
   assert.equal(source().checks.some(c => c.id === 'capacity'), false)
 })
+
+test('an existing install points to the update command, not a second install (obj 904177)', () => {
+  const ubuntu = () => 'ID=ubuntu\nVERSION_ID="24.04"\n'
+  const yes = source({ mode: 'server', readRelease: ubuntu, installExists: () => true })
+  const hint = yes.checks.find(c => c.id === 'existing-install')
+  assert.equal(hint.status, 'info')
+  assert.match(hint.action, /install\/update\.sh/)
+  assert.equal(yes.blocked, false)
+  const no = source({ mode: 'server', readRelease: ubuntu, installExists: () => false })
+  assert.equal(no.checks.some(c => c.id === 'existing-install'), false)
+  const broken = source({ mode: 'server', readRelease: ubuntu, installExists: () => { throw new Error('EACCES') } })
+  assert.equal(broken.checks.some(c => c.id === 'existing-install'), false)
+  assert.equal(source({ installExists: () => true }).checks.some(c => c.id === 'existing-install'), false)
+})

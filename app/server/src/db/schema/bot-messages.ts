@@ -72,5 +72,32 @@ export function initBotMessagesSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_bot_messages_conversation ON bot_messages(conversation_id, id);
     CREATE INDEX IF NOT EXISTS idx_bot_messages_outbox ON bot_messages(status, next_attempt_at);
+
+    -- obj 902860 (L-27 B7): one row per bot reply that may wake the asking bot
+    -- (services/agent-chat/bot-reply-wake.ts). Additive. No message text is
+    -- stored here: the reply stays in bot_messages. UNIQUE(reply_id) = a reply
+    -- wakes its asker at most once. A 'skipped' row records why no wake ran.
+    CREATE TABLE IF NOT EXISTS bot_reply_wakes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reply_id INTEGER NOT NULL UNIQUE,
+      message_id INTEGER NOT NULL,
+      conversation_id INTEGER NOT NULL,
+      workspace TEXT NOT NULL,
+      user_id INTEGER NOT NULL,
+      asker_slug TEXT NOT NULL,
+      replier_slug TEXT NOT NULL,
+      thread_id INTEGER,
+      hop INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'done', 'failed', 'dropped', 'skipped')),
+      reason TEXT,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt_at TEXT,
+      lease_until TEXT,
+      reply_message_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_bot_reply_wakes_due ON bot_reply_wakes(status, next_attempt_at);
+    CREATE INDEX IF NOT EXISTS idx_bot_reply_wakes_pair ON bot_reply_wakes(user_id, asker_slug, created_at);
   `)
 }

@@ -536,7 +536,9 @@ event.
 
 ### 10.3 Bot writes
 
-- Only the owner bot changes the loop (links, helpers, handoff, complete). Helpers post updates only.
+- Only the owner bot changes the loop (helpers, handoff, complete, moving or unlinking any card). Since obj 902860 a
+  helper also files new cards into the loop and links cards that are its own, and unlinks only a card it linked
+  itself. Being a helper opens no workspace, tool, secret or connector.
 - The acting bot is derived by the server (§5.1); a connector key must name it with `as_bot`, which
   is checked, never trusted.
 - Every write checks: the bot is installed and enabled, `botMayUseWorkspace(slug, loop.workspace)`,

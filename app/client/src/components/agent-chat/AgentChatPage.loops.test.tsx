@@ -135,17 +135,17 @@ describe("bot page Loops tab (obj 902222)", () => {
     await mount('/chat/cto')
     expect(tabs()).toEqual([])
     workChip().click()
-    await until(() => location === '/chat/cto?view=loops' && !!tab('Loops'))
+    await until(() => location === '/chat/cto?view=loops' && !!tab('Goals'))
     expect(location).toBe('/chat/cto?view=loops')
-    expect(tabs().map(t => (t.textContent ?? '').replace(/\d+$/, ''))).toEqual(['Loops', 'Runs', 'Activity'])
-    expect(tab('Loops')!.textContent).toBe('Loops4')
+    expect(tabs().map(t => (t.textContent ?? '').replace(/\d+$/, ''))).toEqual(['Goals', 'Runs', 'Activity'])
+    expect(tab('Goals')!.textContent).toBe('Goals4')
     expect(calls).toContain('/api/loops/summary?owner_bot=cto')
   })
 
   it('is not there while loops are switched off, and ?view=loops opens the Work panel on Runs', async () => {
     loopsOff = true
     await mount('/chat/cto?view=loops')
-    expect(tab('Loops')).toBeUndefined()
+    expect(tab('Goals')).toBeUndefined()
     expect(tab('Runs')!.getAttribute('aria-checked')).toBe('true')
     expect(workChip().textContent).toBe('Work')
     expect(host.querySelector('[data-testid="bot-loops-tab"]')).toBeNull()
@@ -157,8 +157,8 @@ describe("bot page Loops tab (obj 902222)", () => {
     await mount('/chat/cto?view=loops', 'ops')
     const pane = host.querySelector('[data-testid="bot-loops-tab"]') as HTMLElement
     expect(pane).not.toBeNull()
-    expect(pane.textContent).toContain('Loops owned by CTO')
-    expect(pane.textContent).toContain('A loop is one goal an agent owns from start to finish.')
+    expect(pane.textContent).toContain('Goals owned by CTO')
+    expect(pane.textContent).toContain('A goal is one thing, small or large, that a bot keeps moving until a person signs it off.')
     const owned = calls.filter(u => u.startsWith('/api/loops?') && params(u).get('owner_bot') === 'cto')
     expect(owned.map(u => params(u).get('status')).sort()).toEqual(['active', 'closed,dropped'])
     expect(params(owned[0]).get('workspace')).toBe('ops')
@@ -215,19 +215,19 @@ describe("bot page Loops tab (obj 902222)", () => {
     await until(() => location === '/chat/cto' && !host.querySelector('[data-testid="bot-work-panel"]'))
     expect(location).toBe('/chat/cto')
     expect(host.querySelector('[data-testid="bot-work-panel"]')).toBeNull()
-    expect((host.querySelector('#agent-chat-input') as HTMLTextAreaElement).value).toBe('Start a loop: ')
+    expect((host.querySelector('#agent-chat-input') as HTMLTextAreaElement).value).toBe('Start a goal: ')
     expect(calls.some(u => u.includes('/messages') && u.includes('POST'))).toBe(false)
   })
 
   it('picking a tab puts it in the URL (?view=work for Runs, ?view=loops for Loops)', async () => {
     await mount('/chat/cto')
     workChip().click()
-    await until(() => location === '/chat/cto?view=loops' && tab('Loops')?.getAttribute('aria-checked') === 'true')
+    await until(() => location === '/chat/cto?view=loops' && tab('Goals')?.getAttribute('aria-checked') === 'true')
     tab('Runs')!.click()
     await until(() => location === '/chat/cto?view=work' && tab('Runs')?.getAttribute('aria-checked') === 'true')
     expect(location).toBe('/chat/cto?view=work')
-    tab('Loops')!.click()
-    await until(() => location === '/chat/cto?view=loops' && tab('Loops')?.getAttribute('aria-checked') === 'true')
+    tab('Goals')!.click()
+    await until(() => location === '/chat/cto?view=loops' && tab('Goals')?.getAttribute('aria-checked') === 'true')
     expect(location).toBe('/chat/cto?view=loops')
   })
 })
@@ -238,19 +238,19 @@ describe('bot list loop labels and header (obj 902315, Operator\'s comment 2)', 
     const label = (slug: string) => host.querySelector(`li[data-bot="${slug}"] [data-testid="bot-loop-label"]`) as HTMLElement
     expect(label('cto').textContent).toBe('1 needs you')
     expect(label('cto').getAttribute('data-tone')).toBe('needs')
-    expect(label('legal').textContent).toBe('All loops closed')
+    expect(label('legal').textContent).toBe('All goals closed')
     expect(host.querySelector('li[data-bot="cto"] [data-testid="bot-live-line"]')).toBeNull()
     // One request for the whole list, not one per bot.
     expect(calls).toContain('/api/loops/summary')
   })
 
-  it('the chat header has ONE Work chip, "4 loops", and no second needs-you count from loops (obj 902441)', async () => {
+  it('the chat header has ONE Work chip, "4 goals", and ONE needs-you chip from the live decision split (obj 902441, obj 902783)', async () => {
     await mount('/chat/cto')
-    expect(workChip().textContent).toBe('4 loops')
+    expect(workChip().textContent).toBe('4 goals')
     // The old loop subtitle ("4 loops · 1 needs you · 1 ready for review") is gone:
-    // Needs you is one chip, counted from the bot's cards (bot-status), not from loops.
+    // Needs you is one chip matching the live open-decision count for this bot (not a duplicate loop subtitle).
     expect(host.querySelector('[data-testid="bot-header-loops"]')).toBeNull()
-    expect(host.querySelector('[data-testid="bot-needs-you-chip"]')).toBeNull()
+    expect(host.querySelector('[data-testid="bot-needs-you-chip"]')?.textContent).toBe('1 needs you')
   })
 
   it('with loops switched off the rows have no loop label', async () => {

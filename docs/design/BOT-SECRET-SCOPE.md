@@ -14,20 +14,27 @@ agent's card session. A new Example bot starting a card inherits all of it.
 
 ## What the code does
 
-`app/server/src/services/bot-session-scope.ts` names eight **scoped bots** and their
+`app/server/src/services/bot-session-scope.ts` names the **scoped bots** (eight at first; eleven since obj 902947) and their
 packs (`EXAMPLE_BOT_PACKS`). A card session for a scoped bot is filtered to its pack
 **whatever the global mode is**:
 
 | Bot | Keys (names only) | Connectors |
 |---|---|---|
-| `example-cfo` | `STRIPE_READONLY_BACKFILL_KEY`. Denied: `STRIPE_SECRET_KEY`, `STRIPE_RESTRICTED_KEY`, `STRIPE_WEBHOOK_SECRET`, `MERCURY_*`, `RAMP_*` | Google (read + drafts) |
+| `example-cfo` | `STRIPE_READONLY_BACKFILL_KEY`, `MERCURY_READONLY_API_KEY`, `RAMP_READONLY_CLIENT_ID`, `RAMP_READONLY_CLIENT_SECRET` (read-only, not saved yet). Denied: `STRIPE_SECRET_KEY`, `STRIPE_RESTRICTED_KEY`, `STRIPE_WEBHOOK_SECRET`, every other `MERCURY_*` / `RAMP_*` (`denyExceptKeys` exempts only the three read-only names) | Google (read + drafts) |
 | `example-general-counsel` | `DOCUSEAL_API_KEY`, `DOCUSEAL_API_URL` | Google (drafts only) |
-| `example-seo` | `POSTHOG_EXAMPLE_584614_PROJECT_KEY` (not saved yet), `POSTHOG_HOST`. Denied: `POSTHOG_OK_TOKEN`, `POSTHOG_PERSONAL_KEY` | none |
-| `example-paid-ads` | as SEO + `META_SYSTEM_USER_TOKEN` (not saved yet) | none |
-| `example-client-success` | `TWENTY_API_URL`, `TWENTY_BD_API_KEY`, `GRANOLA_API_KEY` | Google (drafts only) |
-| `example-business-development` | `TWENTY_API_URL`, `TWENTY_BD_API_KEY`, `GRANOLA_API_KEY` | Google (drafts only) |
-| `example-cto` | `RAILWAY_*`, `TWENTY_API_URL`, `TWENTY_API_KEY_EXAMPLE` | GitHub (the existing connection; never replaced or widened) |
-| `example-gtm-engineer` | `EMAILBISON_API_KEY`(+`_BASE_URL`), `SENDIVO_API_KEY`, `TELNYX_API_KEY`, `APIFY_API_TOKEN`, `GETLEADS_API_KEY`, `MILLIONVERIFIER_API_KEY`(+`_BASE_URL`), `BOUNCEBAN_API_KEY`(+`_BASE_URL`), `TWENTY_API_URL`, `TWENTY_API_KEY_EXAMPLE`. Denied: `INSTANTLY_*` | none |
+| `example-seo` | `POSTHOG_EXAMPLE_584614_PROJECT_KEY`, `POSTHOG_EXAMPLE_PERSONAL_KEY`, `GSC_SERVICE_ACCOUNT_JSON` (none saved yet), `POSTHOG_HOST`. Denied: `POSTHOG_OK_TOKEN`, `POSTHOG_PERSONAL_KEY` | none (Search Console through the service-account key; the Google connector has no Search Console tool) |
+| `example-paid-ads` | `POSTHOG_EXAMPLE_584614_PROJECT_KEY`, `POSTHOG_HOST`, `META_SYSTEM_USER_TOKEN` (not saved yet). Same Casey deny list | none |
+| `example-client-success` | `TWENTY_API_URL`, `TWENTY_BD_API_KEY`, `GRANOLA_API_KEY` | Google (read + drafts, obj 902947) |
+| `example-business-development` | `TWENTY_API_URL`, `TWENTY_BD_API_KEY`, `GRANOLA_API_KEY` | Google (read + drafts, obj 902947) |
+| `example-cto` | `RAILWAY_*`, `TWENTY_API_URL`, `TWENTY_API_KEY_EXAMPLE`, `SUPABASE_ACCESS_TOKEN`, `SUPABASE_URL_PLATFORM`, `SUPABASE_SERVICE_ROLE_KEY_PLATFORM`, `SLACK_BOT_TOKEN`, `SLACK_REPLIES_WEBHOOK_URL`, `POSTHOG_EXAMPLE_584614_PROJECT_KEY`, `POSTHOG_HOST`, `POSTHOG_EXAMPLE_PERSONAL_KEY`. Denied: `POSTHOG_OK_TOKEN`, `POSTHOG_PERSONAL_KEY` | GitHub (the existing connection; never replaced or widened) |
+| `example-gtm-engineer` | `EMAILBISON_API_KEY`(+`_BASE_URL`), `SENDIVO_API_KEY`, `TELNYX_API_KEY`, `APIFY_API_TOKEN`, `GETLEADS_API_KEY`, `MILLIONVERIFIER_API_KEY`(+`_BASE_URL`), `BOUNCEBAN_API_KEY`(+`_BASE_URL`), `TWENTY_API_URL`, `TWENTY_API_KEY_EXAMPLE`, `TRELLUS_API_KEY`, `LEADMARINA_API_KEY`. Denied: `INSTANTLY_*` | none |
+| `your-org-general` | none (obj 902947; before, unscoped = every key) | Google (read + drafts) once the grant names it |
+| `operation-kit-product` | none | GitHub |
+| `operation-kit-marketing` | `POSTHOG_HOST`, `POSTHOG_OK_MARKETING_PROJECT_KEY`, `META_OK_SYSTEM_USER_TOKEN` (names proposed, not saved). Denied: Casey's `POSTHOG_OK_TOKEN`, `POSTHOG_PERSONAL_KEY` | none |
+
+**Global session deny list (obj 902947).** `SESSION_DENY_KEYS` (`SSO`, `SSO_RW`, the grok.com cookies) reach NO card
+session: scoped or unscoped, the `general` persona, enforce or migration mode, an allowlist row, "All secrets", and the
+secrets broker for every card.
 
 `*_BASE_URL` / `*_API_URL` companions are endpoints, not credentials; they are on
 the pack so the worker knows where the key points.
@@ -51,7 +58,7 @@ Rules:
 - **Secrets broker.** A scoped bot's `CC_SESSION_TOKEN` sees only its pack through
   `/api/secrets-broker`, so a withheld key is not one HTTP call away.
 - **Which bot.** `agent_context` and `cardOwnerBot()`. A bot filing a card under the
-  `general` persona is still scoped. Two scoped bots on one card → intersection.
+  `general` persona is still scoped. Since obj 902860 the session gets the pack of ONE bot: the scoped bot that WORKS the card (`agent_context`), else the scoped bot that owns it. Two packs are never added together, and a card another scoped bot owns gives the working bot exactly what it has on its own card (before, it got only what both packs shared, and lost access both sides needed).
 - **Kill switch.** `settings.bot_session_scope_enabled='0'` (or env
   `CC_BOT_SESSION_SCOPE=0`) turns per-bot scoping off.
 

@@ -96,7 +96,7 @@ router.post('/', (req, res) => {
   if (overLimit(`email:${email}`, MAX_PER_EMAIL)) return
   const db = getDb()
   const user = db
-    .prepare('SELECT id, username, must_change_password, password_setup_expires_at FROM users WHERE lower(trim(email)) = ?')
+    .prepare('SELECT id, username, must_change_password, password_setup_expires_at FROM users WHERE lower(trim(email)) = ? AND kind != \'agent\'')
     .get(email) as { id: number; username: string; must_change_password: number; password_setup_expires_at: string | null } | undefined
   if (!user || Number(user.must_change_password) > 0 || isSetupExpired(user.password_setup_expires_at)) return
   const token = crypto.randomBytes(32).toString('base64url')

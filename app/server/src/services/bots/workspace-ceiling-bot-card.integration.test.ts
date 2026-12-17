@@ -42,6 +42,7 @@ const { createBotJob, getJobOrigin } = await import('./bot-jobs.js')
 const { enforceRunningCeiling } = await import('../poller-loop.js')
 const { resolveConfiguredCeiling, getObservedSessionMs } = await import('../job-accounting.js')
 const { recordSessionSpawn } = await import('../session-spawn-clock.js')
+const { setQueueAutostartWorkspace } = await import('../../lib/queue-autostart.js')
 
 const PERSON = 9713
 const WS = 'your-org'
@@ -56,6 +57,11 @@ beforeAll(() => {
   db.prepare("INSERT OR IGNORE INTO users (id, username, password_hash, role) VALUES (?, 'ws-ceiling-person', 'x', 'member')").run(PERSON)
   db.prepare('INSERT OR IGNORE INTO user_workspaces (user_id, workspace) VALUES (?, ?)').run(PERSON, WS)
   db.prepare('INSERT OR IGNORE INTO user_workspaces (user_id, workspace) VALUES (?, ?)').run(PERSON, OTHER_WS)
+  // This suite is about the CEILING gate only (obj 901371); queue auto-start is
+  // a separate gate on the same "cleared to start" verdict (obj 902955, see
+  // bot-job-start-queue-autostart-gate.test.ts), so it is switched on here for
+  // WS once, up front, rather than re-litigated in every test below.
+  setQueueAutostartWorkspace(db, WS, true)
 })
 
 afterAll(() => {

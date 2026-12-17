@@ -21,6 +21,7 @@
  */
 import type { Database } from 'better-sqlite3'
 import { guardAutoStartCeiling, type AutoStartGuardVerdict } from '../job-accounting.js'
+import { isQueueAutostartEnabledFor } from '../../lib/queue-autostart.js'
 import { claimObjectiveSession, type ClaimOutcome } from '../objective-session-claim.js'
 
 export interface StartDecision {
@@ -49,6 +50,27 @@ export function decideBotJobStart(
       mode: 'manual',
       code: verdict.code ?? 'auto_start_refused',
       reason: verdict.reason ?? 'Auto-start refused.',
+      ceiling: verdict.ceiling,
+      enforcement,
+    }
+  }
+  // obj 902955: a finite ceiling only tells the RUNNER when to stop — it says
+  // nothing about whether anything ever STARTS the card. The thing that
+  // actually starts a `create_objective` card is the separate per-workspace
+  // `queue_autostart` sweep (services/queue-autostart.ts). Without this check,
+  // a workspace with a perfectly good ceiling but queue auto-start simply never
+  // turned on was told "cleared to start" and then sat in queue indefinitely,
+  // with nothing ever telling the bot (or the person reading its report) why
+  // (card #902936, L-13).
+  if (!isQueueAutostartEnabledFor(db, job.workspace)) {
+    return {
+      allowed: false,
+      mode: 'manual',
+      code: 'queue_autostart_disabled',
+      reason:
+        `A finite ceiling is configured (source ${verdict.ceiling.source}), but queue auto-start is OFF for ` +
+        `workspace '${job.workspace ?? '(none)'}' (Workflows > Runs > Queue auto-start). The card will NOT start ` +
+        'by itself until an admin turns queue auto-start on for that workspace there, or a person presses Start on the card.',
       ceiling: verdict.ceiling,
       enforcement,
     }

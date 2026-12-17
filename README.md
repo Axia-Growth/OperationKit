@@ -36,7 +36,7 @@ You should not have to manage any of this by hand. It is built in:
 | **Context** | A knowledge base (**Context** in the top bar) of the client's own files (Excel, CSV, PDF, Word, chat exports, call transcripts) compiled into linked notes, with every answer citing its source. Each card gets the relevant part of it automatically. Plain markdown, so it opens in Obsidian or any editor. |
 | **Breakdown and orchestration** | The Planning stage turns a stated outcome into a plan and acceptance criteria for you to approve. A card can fan out into child cards that run in parallel and roll their results back up. |
 | **Verification** | An independent AI reviewer grades every finished card against its criteria, and code changes ship as pull requests behind the client's CI checks. "Done" means checked, not "the agent said so". |
-| **Memory** | Each card keeps working notes across restarts and a final deliverable for the reviewer. Bots can keep their own notes and a journal, and own loops: projects with one goal that a person signs off. |
+| **Memory** | Each card keeps working notes across restarts and a final deliverable for the reviewer. Bots can keep their own notes and a journal, and own goals (called "loops" in the API). A goal is one thing (small or large) that a bot keeps moving until a person signs it off; the cards on the board are the pieces of work inside it. You start one by asking a bot in chat. [Loops](./docs/wiki/Loops.md#in-plain-words). |
 | **Automations** | Recurring work runs on a schedule from **Workflows**; every run is a card with the same review and history. |
 | **Connections** | Link GitHub and Google Workspace once in Settings, add remote MCP servers, and store API keys in an encrypted secrets store. Agents use them by name and never see the values. |
 | **Decisions** | When a job needs a person, it raises one short briefing (context, one question, options, a recommendation) in **Needs you**, not a wall of text. |
@@ -74,8 +74,14 @@ A fresh Ubuntu 24.04 server, the client's domain on Cloudflare, and a Claude acc
 your laptop follows [INSTALL.md](./INSTALL.md) and does the work; you answer a few questions and do two
 short sign-ins. About 30 to 45 minutes, most of it waiting for the build.
 
-The code: <https://github.com/Axia-Growth/OperationKit> (updates come from the same place, and are
-applied by hand: [Updating](./INSTALL.md#updating)).
+The code: <https://github.com/Axia-Growth/OperationKit>. Updates come from the same place: the app
+tells admins when a newer version is out, and one command on the server applies it
+([Updating](./INSTALL.md#updating)).
+
+**Installed? Teach it your business next.** Open the **Operation Kit Dev** agent, list the tools where
+your knowledge lives (Notion, Google Drive, past AI chats, call transcripts, files), connect or export
+each one, and let it build your knowledge base:
+[Teach Operation Kit your business](./docs/product/teach-your-business.md).
 
 **Recommended stack** (what we run and test): an **OVHcloud Rise** dedicated server, **Backblaze B2**
 for encrypted off-site backups, and **Cloudflare** (Free) for the domain, the tunnel and the sign-in.
@@ -115,6 +121,7 @@ list and keep both locks:
 | Guides and articles on running AI inside a business | [operationkit.com/blog](https://operationkit.com/blog/) |
 | Setting up from nothing: server size, OVH, Cloudflare, B2 backups, seats, GitHub, updates | [docs/RECOMMENDED-STACK.md](./docs/RECOMMENDED-STACK.md) |
 | Installing for a client | [INSTALL.md](./INSTALL.md) |
+| **Start here after the install:** teaching it your business (Notion, Google Drive, AI chats, calls, files) | [docs/product/teach-your-business.md](./docs/product/teach-your-business.md) |
 | Connecting Claude, ChatGPT, Grok or another AI app | [docs/CONNECT-YOUR-AGENT.md](./docs/CONNECT-YOUR-AGENT.md) |
 | A bot gets a Cloudflare sign-in page or error 1010 instead of an answer | [docs/CLOUDFLARE-API-ACCESS.md](./docs/CLOUDFLARE-API-ACCESS.md) |
 | "Where does our data go?" (plain-language, one page) | [docs/SECURITY-OVERVIEW.md](./docs/SECURITY-OVERVIEW.md) |

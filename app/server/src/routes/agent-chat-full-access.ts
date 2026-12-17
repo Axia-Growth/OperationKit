@@ -18,6 +18,7 @@
  * line in the activity feed.
  */
 import { Router, type Response } from 'express'
+import { agentForUserOr404 } from './agent-chat-access.js'
 import {
   FULL_ACCESS_EXCLUSION_LABELS,
   type BotFullAccessResponse,
@@ -26,7 +27,6 @@ import {
 } from '@operationkit/shared'
 import { isBrowserAdmin, type AuthRequest } from '../middleware/auth.js'
 import { getUserWorkspaces } from '../middleware/workspace.js'
-import { findAgent } from '../services/agent-chat/engine.js'
 import type { ChatAgent } from '../services/agent-chat/agent-defs.js'
 import {
   allActiveFullAccess,
@@ -40,10 +40,9 @@ import { logActivity } from '../services/activity-log.js'
 
 const router: Router = Router()
 
+/** obj 903028: settings route; an admin or the agent's manager/owner (switch off = as before). */
 function agentOr404(req: AuthRequest, res: Response): ChatAgent | null {
-  const a = findAgent(String(req.params.slug))
-  if (!a) res.status(404).json({ error: `No agent "${req.params.slug}" on this install` })
-  return a
+  return agentForUserOr404(req, res, 'manager')
 }
 
 /** null = the caller sees every workspace (admin); else the slugs they belong to. */
