@@ -54,7 +54,7 @@ describe('connector registry', () => {
   })
 
   // Sprint 7.4 catalog preload (obj 900508, PR #681 §3 / #900505 verification).
-  it('loads all 20 preload catalog entries with the verified auth_path and a setup_guide on disk', async () => {
+  it('loads all 21 catalog entries with the verified auth_path and a setup_guide on disk', async () => {
     const expected: Record<string, 'dcr_mcp' | 'oauth_guided' | 'api_key' | 'self_hosted_aggregator'> = {
       github: 'api_key',
       'google-workspace': 'oauth_guided',
@@ -78,6 +78,7 @@ describe('connector registry', () => {
       atlassian: 'dcr_mcp',
       sentry: 'dcr_mcp',
       stripe: 'oauth_guided',
+      floo: 'api_key',
     }
     const defs = await listConnectors()
     const byId = Object.fromEntries(defs.map(d => [d.id, d]))

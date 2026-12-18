@@ -120,7 +120,7 @@ describe('connectors routes', () => {
     expect(list.map(c => c.id)).toEqual([
       'github', 'google-workspace', 'slack', 'microsoft-365', 'hubspot', 'discord', 'intercom',
       'cloudflare', 'airtable', 'clickup', 'calendly', 'cal-com', 'docuseal', 'supabase',
-      'notion', 'linear', 'atlassian', 'sentry', 'stripe',
+      'notion', 'linear', 'atlassian', 'sentry', 'stripe', 'floo',
     ])
     const google = list.find(c => c.id === 'google-workspace')!
     expect(google.products.map(p => p.name)).toEqual(['Gmail', 'Calendar', 'Drive'])
@@ -261,7 +261,7 @@ describe('connector registry', () => {
     expect((await listConnectors()).map(d => d.id)).toEqual([
       'github', 'google-workspace', 'slack', 'microsoft-365', 'hubspot', 'discord', 'intercom',
       'cloudflare', 'airtable', 'clickup', 'calendly', 'cal-com', 'docuseal', 'supabase',
-      'notion', 'linear', 'atlassian', 'sentry', 'stripe',
+      'notion', 'linear', 'atlassian', 'sentry', 'stripe', 'floo',
     ])
   })
 })
