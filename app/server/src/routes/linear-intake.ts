@@ -7,6 +7,8 @@
  *   GET    /api/linear-intake/routes         team → workspace routes (admin)
  *   POST   /api/linear-intake/routes         create one (admin, browser cookie)
  *   DELETE /api/linear-intake/routes/:id     switch one off (admin, browser cookie)
+ *   GET    /api/linear-intake/settings       the switch and the hourly cap (admin)
+ *   PUT    /api/linear-intake/settings       { enabled?, max_cards_per_hour? } (admin, browser cookie)
  *
  * The webhook answers 200 as soon as the delivery is verified, then reads the
  * issue from Linear and files or updates the card in the background, so a slow
@@ -30,7 +32,10 @@ import {
   handleLinearIssue,
   isFresh,
   listLinearRoutes,
+  linearIntakeEnabled,
   markDelivery,
+  maxCardsPerHour,
+  setLinearIntakeSettings,
   verifyLinearSignature,
 } from '../services/linear-intake.js'
 
@@ -182,4 +187,34 @@ linearIntakeRouter.delete('/routes/:id', requireAuth, (req: AuthRequest, res: Re
     return
   }
   res.json({ ok: true })
+})
+
+// GET /api/linear-intake/settings
+linearIntakeRouter.get('/settings', requireAuth, (req: AuthRequest, res: Response) => {
+  if (!adminOnly(req, res, false)) return
+  const db = getDb()
+  res.json({ enabled: linearIntakeEnabled(db), max_cards_per_hour: maxCardsPerHour(db) })
+})
+
+// PUT /api/linear-intake/settings { enabled?: boolean, max_cards_per_hour?: number }
+linearIntakeRouter.put('/settings', requireAuth, (req: AuthRequest, res: Response) => {
+  if (!adminOnly(req, res, true)) return
+  const body = (req.body ?? {}) as Record<string, unknown>
+  const patch: { enabled?: boolean; maxCardsPerHour?: number } = {}
+  if (body.enabled !== undefined) {
+    if (typeof body.enabled !== 'boolean') {
+      res.status(400).json({ error: 'enabled must be true or false.' })
+      return
+    }
+    patch.enabled = body.enabled
+  }
+  if (body.max_cards_per_hour !== undefined) {
+    const n = Number(body.max_cards_per_hour)
+    if (!Number.isInteger(n) || n < 1 || n > 500) {
+      res.status(400).json({ error: 'max_cards_per_hour must be a whole number from 1 to 500.' })
+      return
+    }
+    patch.maxCardsPerHour = n
+  }
+  res.json(setLinearIntakeSettings(getDb(), patch))
 })

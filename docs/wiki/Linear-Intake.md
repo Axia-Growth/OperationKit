@@ -17,7 +17,7 @@ Nothing here starts a session, merges or deploys. Starting is queue auto-start's
 1. **Map a team.** `POST /api/linear-intake/routes` as an admin in the browser, with `workspace`, `team_key` (for example `KUM`), and optionally `project` (the board project), `linear_project_id` (only that Linear project), `start_state` (default `Todo`) and `hold_label` (default `hold`).
 2. **Add the webhook in Linear.** Settings → API → Webhooks → New webhook. URL: `https://<your install>/api/webhooks/linear/<workspace>`. Data change events: **Issues**. Copy the signing secret.
 3. **Save two secrets at workspace scope:** `CC_SERVER_LINEAR_WEBHOOK_SECRET` (the signing secret) and `CC_SERVER_LINEAR_API_KEY` (a Linear personal API key; Operation Kit reads each issue and its blockers with it). Both are server-only: no card session or bot can use them.
-4. **Switch it on:** `settings.linear_intake_enabled = '1'`, and turn on queue auto-start for the workspace.
+4. **Switch it on:** `PUT /api/linear-intake/settings` with `{ "enabled": true }` as an admin in the browser (optionally `max_cards_per_hour`), and turn on queue auto-start for the workspace with a job time limit (Workflows → Runs → Queue auto-start).
 
 ## Safety
 
