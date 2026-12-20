@@ -28,7 +28,7 @@ Index of every top-level file and folder under `docs/`.
 | [oss-audit/](oss-audit/) | Private OSS publish audits and CodeQL triage logs |
 | [pr-health/](pr-health/) | PR triage and branch-health records |
 | [product/](product/) | User-facing Operation Kit product documentation ([product/README.md](product/README.md)) |
-| [proposals/](proposals/) | Design proposals (native secrets store) |
+| [proposals/](proposals/) | Design proposals (native secrets store, universal import & sync) |
 | [runbooks/](runbooks/) | Day-to-day operational runbooks (auto-deploy, backups, board hygiene, GitHub webhooks) |
 | [security/](security/) | Security threat-model and untrusted-content handling guides |
 | [settings/](settings/) | Settings page organization and secrets cleanup specs |
