@@ -112,6 +112,9 @@ key on top. It does **not** work with the "add connector" screens in the claude.
 Grok apps (they only offer a sign-in flow), or with the Claude API's MCP connector — those send
 only the key and no extra headers, which is exactly the case the built-in bypass covers.
 
+For the "add custom connector" screens in claude.ai and ChatGPT, use sign-in instead of a key:
+[Add Operation Kit as a connector in Claude or ChatGPT](CONNECT-CLAUDE-AND-CHATGPT.md).
+
 ## Step 1: Make an agent key
 
 1. Open **Settings → You**, scroll to **Agent keys**, press **New agent key**.
@@ -130,8 +133,11 @@ only the key and no extra headers, which is exactly the case the built-in bypass
    | `board:done` | sign a card off as done (leave this off: that is your signature) |
    | `board:delete` | delete a card (leave this off) |
 
-   A new key starts with everything ticked except `board:done` and `board:delete`. For a personal
-   assistant, `vault:read`, `vault:write`, `board:read` and `board:write` are enough.
+   A new key starts with six boxes ticked: `board:read`, `board:write`, `board:start`,
+   `board:cancel`, `vault:read` and `vault:write`. Everything else is off until you tick it:
+   `board:done`, `board:delete`, `board:secrets_request`, `secrets:use`, `agents:admin`,
+   `board:decide` and `agents:chat`. For a personal assistant, `vault:read`, `vault:write`,
+   `board:read` and `board:write` are enough.
 4. **Pick the workspace(s)** it may touch. A key limited to one workspace cannot see any other.
 5. Press **Create key** and **copy the key**. It starts with `cc_live_` and is shown **once**.
 
@@ -317,9 +323,14 @@ The card appears on your board, labelled with the key's name, so you always know
 | A job handed to the board | `create_objective` | `board:write` |
 | How a job is going, and its result | `get_objective`, `get_progress`, `get_output` | `board:read` |
 | A message to a running job | `send_message` | `board:write` |
+| A message to one of your chat agents, and its answer (once multiplayer agents are switched on) | `list_my_agents`, `message_agent`, `read_agent_thread` | `agents:chat` (never ticked by default) |
 
 There is no tool to merge code, deploy, delete files or read secret values. Every tool call is
 checked against the key's ticks and workspaces on the server, whatever the AI app asks for.
+
+A message sent with `message_agent` shows in the chat as "<key name>, acting for <you>". The
+agent is told it is your tool, not you: it can never approve a send, a spend or a deploy, and the
+key reaches only the agents you can use yourself (sending needs member level or higher).
 
 More detail, including the full tool list: [Use your agents from Claude, ChatGPT or
 Grok](./product/10-agents-from-other-ai.md) and the [Agent API reference](./api/README.md#mcp-server).

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { ObjectiveStatus } from '@operationkit/shared'
-import { BOARD_LANES, LANE_META, boardColumnOf, boardLaneOf, needsYouCards, orderBoardLanes, reviewNeedsPerson } from './boardColumns'
+import { BOARD_LANES, LANE_META, boardColumnOf, boardLaneOf, isWaitingOnSystem, needsYouCards, orderBoardLanes, reviewNeedsPerson } from './boardColumns'
 
 describe('boardColumnOf', () => {
   const child = (status: ObjectiveStatus) => ({ status })
@@ -142,5 +142,73 @@ describe('boardLaneOf', () => {
 
   it('a delegator with workers in flight is in Working', () => {
     expect(boardLaneOf(o('queue', { delegate_mode: 1 }), [{ status: 'working' }])).toBe('working')
+  })
+
+  it('L-27 A5: top-level review cards with an open answerable decision sit in orange Needs you even when ai_review_verdict is pass or null', () => {
+    expect(reviewNeedsPerson(o('review', { ai_review_verdict: 'pass', has_open_decision: true }))).toBe(true)
+    expect(boardLaneOf(o('review', { ai_review_verdict: 'pass', has_open_decision: true }))).toBe('needs')
+    expect(reviewNeedsPerson(o('review', { ai_review_verdict: null, has_open_decision: true }))).toBe(true)
+    expect(boardLaneOf(o('review', { ai_review_verdict: null, has_open_decision: true }))).toBe('needs')
+    expect(boardLaneOf(o('review', { ai_review_verdict: 'pass', has_open_decision: false }))).toBe('ready')
+  })
+
+  it('L-27 A5: bot-handled review_retry failures stay out of human orange Needs you unless another real human ask exists', () => {
+    // Bot-owned card with ai_review_verdict='fail' and no human blocker -> bot handles review_retry (Working, not orange Needs you).
+    expect(reviewNeedsPerson(o('review', { ai_review_verdict: 'fail', owner_bot: 'operation-kit-dev' }))).toBe(false)
+    expect(boardLaneOf(o('review', { ai_review_verdict: 'fail', owner_bot: 'operation-kit-dev' }))).toBe('working')
+    expect(boardLaneOf(o('review', { ai_review_verdict: 'fail', bot_owner: 'example-cto' }))).toBe('working')
+    expect(boardLaneOf(o('review', {
+      ai_review_verdict: 'fail',
+      current_owner: { bot: null, handed_off_from_bot: 'operation-kit-dev' },
+    }))).toBe('working')
+
+    // A real human blocker or open decision on that same bot-owned card still puts it in orange Needs you.
+    expect(boardLaneOf(o('review', { ai_review_verdict: 'fail', owner_bot: 'operation-kit-dev', has_open_decision: true }))).toBe('needs')
+    expect(boardLaneOf(o('review', { ai_review_verdict: 'fail', owner_bot: 'operation-kit-dev', needs_secret: [{ name: 'API_KEY' }] }))).toBe('needs')
+
+    // A human-owned card with ai_review_verdict='fail' still stays in orange Needs you.
+    expect(boardLaneOf(o('review', { ai_review_verdict: 'fail', owner_bot: null, agent_context: 'general' }))).toBe('needs')
+  })
+})
+
+// obj 902850 (L-27 B3, part 5): a card that only waits on the system sits in
+// Working (or Planning when it has not started), never in Ready for review.
+describe('waiting states and their lane', () => {
+  const seat = { state: 'waiting_for_seat', reason: 'Every Codex account is busy or at its limit.' } as const
+  const retry = { state: 'retrying', reason: 'The AI service was overloaded.' } as const
+  const disk = { state: 'blocked', reason: 'The server is out of disk space.' } as const
+  const queued = { state: 'queued', reason: 'Not started yet.' } as const
+
+  it.each([
+    ['Waiting for seat', seat], ['Retrying', retry], ['Blocked', disk],
+  ] as const)('%s: a review card with nobody on it is Working, never Ready for review', (_name, runtime_wait) => {
+    expect(boardLaneOf({ status: 'review', runtime_wait })).toBe('working')
+    expect(boardLaneOf({ status: 'review', ai_review_verdict: 'pass', runtime_wait })).toBe('working')
+    expect(boardLaneOf({ status: 'review', runtime_wait })).not.toBe('ready')
+    expect(isWaitingOnSystem({ runtime_wait })).toBe(true)
+  })
+
+  it('the stored status still decides everything else: working stays Working, queue stays Planning, done stays Done', () => {
+    expect(boardLaneOf({ status: 'working', session_id: 'cc-1-1', runtime_wait: seat })).toBe('working')
+    expect(boardLaneOf({ status: 'working', runtime_wait: retry })).toBe('working')
+    expect(boardLaneOf({ status: 'queue', runtime_wait: seat })).toBe('planning')
+    expect(boardLaneOf({ status: 'queue', runtime_wait: queued })).toBe('planning')
+    expect(boardLaneOf({ status: 'ai_review', runtime_wait: disk })).toBe('working')
+    expect(boardLaneOf({ status: 'done', runtime_wait: seat })).toBe('done')
+  })
+
+  it("a person's ask wins: a waiting card with an open decision, a blocker or a failed review still needs you", () => {
+    expect(boardLaneOf({ status: 'review', runtime_wait: seat, has_open_decision: true })).toBe('needs')
+    expect(boardLaneOf({ status: 'review', runtime_wait: seat, has_blockers: 1 })).toBe('needs')
+    expect(boardLaneOf({ status: 'review', runtime_wait: seat, ai_review_verdict: 'blocked' })).toBe('needs')
+    expect(boardLaneOf({ status: 'review', runtime_wait: seat, ai_review_verdict: 'fail' })).toBe('needs')
+  })
+
+  it('Queued is a card that has not started, not a system wait: a plain review card is still Ready for review', () => {
+    expect(isWaitingOnSystem({ runtime_wait: queued })).toBe(false)
+    expect(isWaitingOnSystem({ runtime_wait: null })).toBe(false)
+    expect(isWaitingOnSystem({})).toBe(false)
+    expect(boardLaneOf({ status: 'review', runtime_wait: null })).toBe('ready')
+    expect(boardLaneOf({ status: 'review' })).toBe('ready')
   })
 })

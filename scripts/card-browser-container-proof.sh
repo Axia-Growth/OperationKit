@@ -92,6 +92,16 @@ docker compose version || { echo "BLOCKED: docker compose missing"; exit 2; }
 uname -a
 sysctl kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true
 
+# obj 904563: pull the base image via a mirror first (Docker Hub as fallback,
+# both retried with backoff) so an anonymous GitHub Actions runner does not
+# get 429'd by Docker Hub's token endpoint — this also leaves it tagged
+# locally under its Docker Hub name, so the `docker build` below (and every
+# `docker run "$NODE_IMG"` later in this script) resolves it from cache
+# instead of pulling it again.
+# shellcheck source=scripts/ci-pull-image.sh
+source "$HERE/ci-pull-image.sh"
+ci_pull_image "$NODE_IMG" || exit 1
+
 echo "=== BUILD + START card-browser from install/docker-compose.yml ==="
 dc build card-browser 2>&1 | tail -5 || { echo "BLOCKED: build failed"; exit 2; }
 dc up -d card-browser 2>&1 | tail -5

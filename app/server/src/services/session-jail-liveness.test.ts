@@ -182,42 +182,34 @@ describe('getSessionState for a jailed session', () => {
   })
 })
 
-describe('resolveSessionTranscript — canonical stub vs jail file', () => {
-  const prompt = J({ type: 'prompt', text: 'go' })
-  const canon = (sid: string) => path.join(TRANSCRIPTS, `${sid}.jsonl`)
-  const jailFile = (sid: string) => path.join(JAIL_HOMES, sid, '.cc', `${sid}.jsonl`)
-
-  it('symlink case: a healthy canonical link is returned unchanged', () => {
-    jailTranscript('cc-60-1', [prompt, assistantToolUse, resultOk])
-    expect(tmux.resolveSessionTranscript(canon('cc-60-1'), 'cc-60-1')).toBe(canon('cc-60-1'))
+// obj 902829 — the worktree reaper asks this before it removes a finished card's tree.
+describe('objectiveHasLiveSession', () => {
+  it('true while a worker, planner or reviewer jail of that card runs; another card with a longer number does not count', () => {
+    expect(tmux.objectiveHasLiveSession(59)).toBe(false)
+    running.add('cc-590-1')
+    running.add('cc-plan-590-1')
+    tmux.resetTmuxListCache()
+    expect(tmux.objectiveHasLiveSession(59)).toBe(false)
+    for (const sid of ['cc-59-1765400000000', 'cc-plan-59-1', 'cc-review-59-1']) {
+      running = new Set([sid])
+      tmux.resetTmuxListCache()
+      expect(tmux.objectiveHasLiveSession(59)).toBe(true)
+    }
   })
 
-  it('prompt-only REGULAR canonical file + full jail file → the jail file (this blocked cards as session_no_output)', () => {
-    jailTranscript('cc-60-2', [prompt, assistantToolUse, resultOk], { link: false })
-    fs.writeFileSync(canon('cc-60-2'), prompt + '\n')
-    expect(tmux.resolveSessionTranscript(canon('cc-60-2'), 'cc-60-2')).toBe(jailFile('cc-60-2'))
-    expect(getSessionState('cc-60-2')).toBe('review') // result is found, not dead/0 tools
+  it('a docker error counts as live (the worktree is kept until docker answers)', () => {
+    dockerFails = true
+    expect(tmux.objectiveHasLiveSession(59)).toBe(true)
   })
 
-  it('a regular canonical file at least as large as the jail file stays canonical', () => {
-    jailTranscript('cc-60-3', [prompt], { link: false })
-    fs.writeFileSync(canon('cc-60-3'), prompt + '\n' + prompt + '\n')
-    expect(tmux.resolveSessionTranscript(canon('cc-60-3'), 'cc-60-3')).toBe(canon('cc-60-3'))
+  it('tmux mode with no tmux server: no live session', () => {
+    delete process.env.SESSION_ISOLATION
+    running.add('cc-59-1')
+    expect(tmux.objectiveHasLiveSession(59)).toBe(false)
   })
 
-  it('a regular canonical file with no jail home stays canonical (non-jail / already torn down)', () => {
-    fs.writeFileSync(canon('cc-60-4'), prompt + '\n')
-    expect(tmux.resolveSessionTranscript(canon('cc-60-4'), 'cc-60-4')).toBe(canon('cc-60-4'))
-  })
-
-  it('never prefers a link the jail planted at its own transcript name', () => {
-    jailTranscript('cc-60-5', [prompt], { link: false })
-    const planted = jailFile('cc-60-5')
-    fs.rmSync(planted)
-    const host = path.join(DIR, 'host-file.txt')
-    fs.writeFileSync(host, 'x'.repeat(4096))
-    fs.symlinkSync(host, planted)
-    fs.writeFileSync(canon('cc-60-5'), prompt + '\n')
-    expect(tmux.resolveSessionTranscript(canon('cc-60-5'), 'cc-60-5')).toBe(canon('cc-60-5'))
+  it('an id that is not a card number is treated as live (nothing is removed on a bad id)', () => {
+    expect(tmux.objectiveHasLiveSession(0)).toBe(true)
+    expect(tmux.objectiveHasLiveSession(Number.NaN)).toBe(true)
   })
 })

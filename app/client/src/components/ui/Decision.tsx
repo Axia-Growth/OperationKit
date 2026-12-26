@@ -64,6 +64,7 @@ export function DecisionCard({
   noteRef,
   renderText = (t) => t,
   stickyActions = false,
+  actionsError,
 }: {
   question: ReactNode
   /** The loop it is attached to ("Pricing page refresh"). */
@@ -101,12 +102,14 @@ export function DecisionCard({
   renderText?: (text: string) => ReactNode
   /** Pin the buttons to the bottom of a scrolling pop-up, so a long briefing never hides them. */
   stickyActions?: boolean
+  /** An error from the last answer, shown at the top of the action bar (above the buttons). */
+  actionsError?: ReactNode
 }) {
   const auto = useId()
   const qid = titleId ?? `dq${auto.replace(/:/g, '')}`
   const groupName = `opts${auto.replace(/:/g, '')}`
   const other = otherOptionKey(options, recommended, selected)
-  const origin = [loop && `Loop: ${loop}`, from && `from ${from}`].filter(Boolean).join(' · ')
+  const origin = [loop && `Goal: ${loop}`, from && `from ${from}`].filter(Boolean).join(' · ')
   return (
     <div data-testid="decision-card" className={cn('flex flex-col gap-5 p-5 sm:p-6', className)}>
       <div className="flex flex-col gap-2">
@@ -191,7 +194,7 @@ export function DecisionCard({
           onChange={(e) => onNoteChange(e.target.value)}
           placeholder="Add a note or the info it needs…"
           className={cn(
-            'w-full resize-y rounded-md border border-line-strong bg-field px-3 py-2 text-body-sm text-primary outline-none placeholder:text-tertiary',
+            'w-full resize-y rounded-md border border-line-strong bg-field px-3 py-2 text-lg text-primary outline-none placeholder:text-tertiary sm:text-body-sm',
             'focus-visible:border-accent-focus focus-visible:ring-2 focus-visible:ring-accent-focus/25',
           )}
         />
@@ -200,10 +203,13 @@ export function DecisionCard({
       <div
         data-testid="decision-actions"
         className={cn(
-          'flex flex-col-reverse gap-2 border-t border-line-default pt-4 sm:flex-row sm:items-center sm:justify-end',
+          'flex flex-col gap-3 border-t border-line-default pt-4',
           stickyActions && 'sticky bottom-0 z-10 -mx-5 bg-raised px-5 pb-3 sm:-mx-6 sm:px-6',
         )}
       >
+        {/* obj 904809: a failed answer shows here, on top of the (pinned) buttons, never below them. */}
+        {actionsError}
+        <div data-testid="decision-action-buttons" className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end">
         {onDismiss && (
           <Button variant="ghost" size="sm" onClick={onDismiss} disabled={busy} className="sm:mr-auto">
             Not now
@@ -219,6 +225,7 @@ export function DecisionCard({
             Approve recommended
           </Button>
         )}
+        </div>
       </div>
       {secondaryActions}
     </div>

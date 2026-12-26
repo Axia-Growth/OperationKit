@@ -403,6 +403,14 @@ export interface SendInput {
    * must be in the loop's workspace. Stored on the message as `meta.loop_id`.
    */
   loop?: { id: number; workspace: string; members: string[] } | null
+  /**
+   * obj 902860: the sender is in an ordinary chat turn in `origin` (typed, or
+   * one of its own automatic turns), so the reply may wake it to carry on
+   * (bot-reply-wake.ts). `autoHop` = how many automatic turns in a row the
+   * sending turn already is (0 = the person typed). Stored as `meta.wake_asker`
+   * / `meta.auto_hop`. Never set inside a bot-to-bot wake or a card wake.
+   */
+  wakeAsker?: { autoHop: number } | null
 }
 
 export interface SendResult {
@@ -538,7 +546,14 @@ export function sendBotMessage(input: SendInput): SendResult {
     status: 'pending',
     origin: input.origin,
     nextAttemptAt: sqlTime(new Date()),
-    ...(input.loop ? { meta: { loop_id: input.loop.id } } : {}),
+    ...(input.loop || input.wakeAsker
+      ? {
+          meta: {
+            ...(input.loop ? { loop_id: input.loop.id } : {}),
+            ...(input.wakeAsker && input.origin ? { wake_asker: true, auto_hop: Math.max(0, Math.trunc(input.wakeAsker.autoHop) || 0) } : {}),
+          },
+        }
+      : {}),
   })
   auditBotMessage('bot_message_sent', `${input.from.name} messaged ${recipient.name} (bot conversation #${conversation.id})`, {
     workspace: conversation.workspace,

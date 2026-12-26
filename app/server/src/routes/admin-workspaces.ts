@@ -28,6 +28,7 @@ import {
   listWorkspaceRepos,
   updateWorkspaceRepo,
 } from '../services/workspace-repos.js'
+import { fixLegacyRepoPaths, repoPathExists, validateRepoPath } from '../services/repo-paths.js'
 import { codeHealthStatus, disableCodeHealthForRepo, setCodeHealthJob } from '../services/code-health.js'
 import {
   connectGithub,
@@ -40,6 +41,7 @@ import { listPosthogBotDevItems } from '../services/dev-items.js'
 import { upsertWorkspacesJsonProject } from '../services/workspaces-json.js'
 import { ensureRepoCredentialHelper } from '../services/repo-git-auth.js'
 import { vaultPathConflict } from '../lib/kb-workspace-scope.js'
+import { WORKSPACE_CHARTER_FIELDS, WORKSPACE_CHARTER_FIELD_MAX, parseCharterField } from '../services/workspace-charter.js'
 import type { IntegrationKind } from '@operationkit/shared'
 
 const router = Router()
@@ -286,6 +288,18 @@ router.patch('/:slug', (req: AuthRequest, res) => {
   }
   if (typeof body.sort_order === 'number') patch.sort_order = body.sort_order
   if (typeof body.archived === 'boolean') patch.archived = body.archived
+  // obj 904925: the workspace charter. This router is admin-only (requireAdmin
+  // above), so a non-admin never reaches here. Each field is capped and has
+  // secrets masked before it is stored (services/workspace-charter.ts).
+  for (const field of WORKSPACE_CHARTER_FIELDS) {
+    if (body[field.key] === undefined) continue
+    const parsed = parseCharterField(body[field.key], field.label)
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error, code: parsed.code, field: field.key, max: WORKSPACE_CHARTER_FIELD_MAX })
+      return
+    }
+    patch[field.key] = parsed.value
+  }
   const updated = updateWorkspace(slug, patch)
   res.json(updated)
 })
@@ -351,7 +365,27 @@ router.get('/:slug/repos', (req: AuthRequest, res) => {
     return
   }
   // obj 901770: each repo carries its code-health Job state (off unless switched on).
-  res.json(listWorkspaceRepos(slug).map(r => ({ ...r, code_health: codeHealthStatus(r) })))
+  // obj 902580: path_exists = does the stored checkout folder exist on this
+  // server (null when no path is stored), so the UI never guesses.
+  res.json(listWorkspaceRepos(slug).map(r => ({ ...r, path_exists: repoPathExists(r.repo_path), code_health: codeHealthStatus(r) })))
+})
+
+// POST /api/admin/workspaces/:slug/repos/fix-paths — obj 902580 "Fix paths":
+// rewrite this workspace's leftover /home/operator/... repo paths to the
+// matching LEGACY_APP_HOME folder when that folder exists and the old one does
+// not. Only workspace_repos.repo_path (+ matching workspaces.json entries);
+// never vault_path or any other setting. Idempotent. Body: none.
+router.post('/:slug/repos/fix-paths', (req: AuthRequest, res) => {
+  const slug = String(req.params.slug)
+  if (!getWorkspace(slug)) {
+    res.status(404).json({ error: 'Workspace not found' })
+    return
+  }
+  const result = fixLegacyRepoPaths({ workspace: slug, logTag: `[repo-paths] fix-paths by user ${req.user?.id ?? '?'}:` })
+  res.json({
+    ...result,
+    repos: listWorkspaceRepos(slug).map(r => ({ ...r, path_exists: repoPathExists(r.repo_path), code_health: codeHealthStatus(r) })),
+  })
 })
 
 // POST /api/admin/workspaces/:slug/repos — attach a repo/project
@@ -398,14 +432,27 @@ router.patch('/:slug/repos/:id', (req: AuthRequest, res) => {
   if (typeof body.docs_enabled === 'boolean') patch.docs_enabled = body.docs_enabled
   if (typeof body.docs_path === 'string') patch.docs_path = body.docs_path
   if (body.repo_path === null) patch.repo_path = null
-  else if (typeof body.repo_path === 'string') patch.repo_path = body.repo_path
+  else if (body.repo_path !== undefined) {
+    // obj 902580: "Edit path" saves only a real checkout on this server —
+    // absolute, exists, has .git, not the bare projects root. Checked HERE, not
+    // only in the browser; a failing path is never saved.
+    const check = validateRepoPath(body.repo_path)
+    if (!check.ok) {
+      res.status(400).json({ error: check.error, code: `repo_path_${check.code}`, path: check.path })
+      return
+    }
+    patch.repo_path = check.path
+  }
   const updated = updateWorkspaceRepo(id, slug, patch)
   if (!updated) {
     res.status(404).json({ error: 'Repo not found' })
     return
   }
-  if (typeof patch.repo_path === 'string' && updated.repo_path) syncRegisteredRepo(slug, updated.name, updated.repo_path)
-  res.json(updated)
+  if (typeof patch.repo_path === 'string' && updated.repo_path) {
+    syncRegisteredRepo(slug, updated.name, updated.repo_path)
+    console.log(`[repo-paths] repo #${updated.id} ${slug}/${updated.name}: path set to ${updated.repo_path} by user ${req.user?.id ?? '?'}`)
+  }
+  res.json({ ...updated, path_exists: repoPathExists(updated.repo_path) })
 })
 
 // DELETE /api/admin/workspaces/:slug/repos/:id — detach a repo

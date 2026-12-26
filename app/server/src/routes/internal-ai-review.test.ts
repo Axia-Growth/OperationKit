@@ -145,16 +145,42 @@ describe('POST /api/internal/ai-review/request', () => {
 
   it('refuses each ineligible card by name with a code, and touches none of them', async () => {
     const verdict = card({ ai_review_verdict: 'fail' })
-    const noPr = card({ pr_number: null, pr_url: null })
+    const noPrPass = card({ pr_number: null, pr_url: null, ai_review_verdict: 'pass' })
     const working = card({ status: 'working' })
     const merged = card()
     prStates.set(merged, 'MERGED')
-    const r = await post({ ids: [verdict, noPr, working, merged, 999999] })
+    const r = await post({ ids: [verdict, noPrPass, working, merged, 999999] })
     const codes = Object.fromEntries(r.json.results.map((x: Loose) => [x.id, x.code]))
-    expect(codes).toEqual({ [verdict]: 'has_verdict', [noPr]: 'no_pr', [working]: 'not_in_review', [merged]: 'pr_not_open', 999999: 'not_found' })
+    // obj 902852: a card with no PR is no longer refused `no_pr`; a PASS on one is never re-rolled.
+    expect(codes).toEqual({ [verdict]: 'has_verdict', [noPrPass]: 'has_verdict', [working]: 'not_in_review', [merged]: 'pr_not_open', 999999: 'not_found' })
     expect(spawnReviewer).not.toHaveBeenCalled()
+    expect(row(noPrPass)).toMatchObject({ status: 'review', ai_review_verdict: 'pass' })
     expect(row(working).status).toBe('working')
     expect(row(merged).status).toBe('review')
+  })
+
+  // obj 902852 — a card with no pull request can be reviewed and re-reviewed.
+  it('a card with no PR and no verdict gets a reviewer', async () => {
+    const id = card({ pr_number: null, pr_url: null })
+    const r = await post({ ids: [id] })
+    expect(r.json.results[0]).toMatchObject({ id, ok: true, iteration: 1 })
+    expect(spawnReviewer).toHaveBeenCalledTimes(1)
+    expect(row(id)).toMatchObject({ status: 'ai_review', ai_review_verdict: null })
+  })
+
+  it.each(['fail', 'blocked'])('a card with no PR and a %s verdict is re-reviewed: a real reviewer starts, the old verdict is not turned into a pass', async (verdict) => {
+    const id = card({ pr_number: null, pr_url: null, ai_review_verdict: verdict, ai_review_iteration: 1 })
+    const dry = await post({ ids: [id], dry_run: true })
+    expect(dry.json.results[0]).toMatchObject({ id, ok: true, dry_run: true, recheck: { kind: 'no_pr', verdict } })
+    expect(row(id)).toMatchObject({ status: 'review', ai_review_verdict: verdict })
+    const r = await post({ ids: [id] })
+    expect(r.json.results[0]).toMatchObject({ id, ok: true, iteration: 2, recheck: { kind: 'no_pr', verdict } })
+    expect(spawnReviewer).toHaveBeenCalledTimes(1)
+    // In review by an AI reviewer: no verdict, not done.
+    expect(row(id)).toMatchObject({ status: 'ai_review', ai_review_verdict: null, ai_review_iteration: 2 })
+    const line = getDb().prepare("SELECT detail, metadata FROM activity_log WHERE objective_id = ? AND title = 'ai_review_requested'").get(id) as { detail: string; metadata: string }
+    expect(line.detail).toContain('with no pull request')
+    expect(JSON.parse(line.metadata)).toMatchObject({ recheck: 'no_pr', replaced_verdict: verdict })
   })
 
   it('an unreadable PR state still proceeds (the reviewer reads the PR itself)', async () => {

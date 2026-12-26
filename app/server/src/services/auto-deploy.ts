@@ -19,11 +19,21 @@
 //    deploy fast-forwards to LATEST origin/main, so the first deploy already covers
 //    the burst). The deploy itself is health-gated + auto-rolls-back.
 //  - Spawned DETACHED so it survives the very server restart it triggers.
+//
+// Visibility (obj 904895): `triggerAutoDeploy` itself only logs — it writes no
+// row anywhere, so a run of merges through THIS path left `dev_deploy_status` /
+// the deploy list showing a stale record from whichever other deploy path ran
+// last. `recordingSpawnDeploy` + `settleAutoDeploys` below close that gap by
+// writing into the SAME `dev_ops_deploys` table every other deploy path already
+// uses (no second table). See the section near the bottom of this file.
 
-import { spawn } from 'child_process'
+import { execFileSync, spawn } from 'child_process'
 import fs from 'fs'
+import os from 'os'
+import path from 'path'
 import type { Database } from 'better-sqlite3'
 import { resolveHarnessRepo } from '../lib/install-defaults.js'
+import { scrub, writeDevOpsAudit } from './dev-ops/audit.js'
 
 /** The only repo we can self-deploy (this install's own source): HARNESS_REPO env →
  * settings → '' (obj 900803 — unset means no merge event ever self-deploys). */
@@ -181,4 +191,305 @@ export function triggerAutoDeploy(
     console.error('[auto-deploy] spawn failed:', msg)
     return { triggered: false, reason: 'spawn-error', detail: msg }
   }
+}
+
+// ── Visibility: the webhook auto-deploy writes a dev_ops_deploys record (obj 904895) ──
+//
+// Every other deploy path (Dev / decision / delivery-loop via dev-ops/deploy.ts,
+// chat deploy via chat-deploy.ts) writes a `dev_ops_deploys` row that
+// `dev_deploy_status` and the deploy list read. This path did not: `triggerAutoDeploy`
+// above only logs. `recordingSpawnDeploy` is a `spawnDeploy` override for
+// `triggerAutoDeploy` — it is only called once the script exists and the debounce
+// has passed (never for a skipped-by-gate or debounced merge), so the record is
+// written exactly when a deploy really starts. It writes ONE 'started' row into the
+// SAME table (bot_slug = AUTO_DEPLOY_BOT_SLUG; no new schema) and captures the
+// script's own log + exit code (self-deploy.sh writes neither on its own);
+// `settleAutoDeploys` (run from the existing dev-ops tick) turns that into
+// deployed / unchanged / failed with a plain reason.
+
+export const AUTO_DEPLOY_BOT_SLUG = 'auto-deploy'
+const AUTO_DEPLOY_DIR = process.env.CC_AUTO_DEPLOY_DIR || path.join(os.tmpdir(), 'cc-auto-deploys')
+/** A started row with no exit file after this long is reported failed (reconciler backstop). */
+export const AUTO_DEPLOY_RESULT_TIMEOUT_MS = 20 * 60_000
+
+export interface AutoDeployRecordInput {
+  prNumber: number | null
+  fromSha: string | null
+  toSha: string | null
+  reason: string
+}
+
+/** The row's `detail` text — names the source, so the deploy list reads "auto (PR merged)". */
+export function autoDeployDetail(input: Pick<AutoDeployRecordInput, 'prNumber' | 'reason'>): string {
+  const pr = input.prNumber != null ? `PR #${input.prNumber}` : 'a merge'
+  return `source: auto (PR merged); ${pr} merged to main. ${input.reason}`.trim()
+}
+
+/** HEAD of a checkout. Never throws — null when it cannot be read. */
+function readGitHead(repoDir: string): string | null {
+  try {
+    return execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return null
+  }
+}
+
+/** Insert the one 'started' row for a real auto-deploy attempt. Exported for tests. */
+export function insertAutoDeployRecord(db: Database, input: AutoDeployRecordInput): number {
+  return Number(
+    db
+      .prepare("INSERT INTO dev_ops_deploys (bot_slug, status, step, from_sha, to_sha, detail) VALUES (?, 'started', 'starting', ?, ?, ?)")
+      .run(AUTO_DEPLOY_BOT_SLUG, input.fromSha, input.toSha, scrub(autoDeployDetail(input), 500)).lastInsertRowid,
+  )
+}
+
+export interface RecordingSpawnContext {
+  db: Database
+  prNumber: number | null
+  toSha: string | null
+  reason: string
+  /** Injectable for tests; defaults to reading HEAD of the repo dir being deployed. */
+  gitHead?: (repoDir: string) => string | null
+  /** Injectable for tests; defaults to AUTO_DEPLOY_DIR. */
+  dir?: string
+  /** obj 905025: called once the 'started' row exists, so the caller never also writes a 'skipped' row for this merge. */
+  onRecorded?: (id: number) => void
+}
+
+/**
+ * A `spawnDeploy` override for `triggerAutoDeploy`'s `overrides`. Writes the
+ * 'started' record, then spawns the same script `defaultSpawnDeploy` would —
+ * wrapped so its log and exit code land in files `settleAutoDeploys` can read
+ * (self-deploy.sh captures neither on its own).
+ */
+export function recordingSpawnDeploy(ctx: RecordingSpawnContext): (scriptPath: string, repoDir: string) => void {
+  return (scriptPath: string, repoDir: string) => {
+    const fromSha = (ctx.gitHead ?? readGitHead)(repoDir)
+    const id = insertAutoDeployRecord(ctx.db, { prNumber: ctx.prNumber, fromSha, toSha: ctx.toSha, reason: ctx.reason })
+    ctx.onRecorded?.(id)
+    const dir = ctx.dir ?? AUTO_DEPLOY_DIR
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+    } catch {
+      /* best effort — a failed mkdir surfaces below as an unreadable log on settle */
+    }
+    const logPath = path.join(dir, `${id}.log`)
+    const exitPath = path.join(dir, `${id}.exit`)
+    try {
+      const child = spawn(
+        'bash',
+        ['-c', 'bash "$0" "$1" > "$2" 2>&1; code=$?; echo "$code" > "$3.tmp" && mv "$3.tmp" "$3"', scriptPath, 'both', logPath, exitPath],
+        { detached: true, stdio: 'ignore', cwd: repoDir, env: process.env },
+      )
+      child.unref()
+    } catch (err) {
+      ctx.db
+        .prepare("UPDATE dev_ops_deploys SET status = 'failed', detail = ?, finished_at = datetime('now') WHERE id = ?")
+        .run(scrub(`the self-deploy script could not be started: ${(err as Error).message}`, 500), id)
+      throw err // triggerAutoDeploy's own catch still reports this call as spawn-error
+    }
+  }
+}
+
+// ── Visibility: a merged-PR auto-deploy that does NOT start (obj 905025) ──
+//
+// obj 904895 wrote a record only when the script really starts. Every other
+// ending (switch off, script missing, debounce, lock trouble, a gate that says
+// "not this merge", a check that could not be read) left a log line at most, so
+// nobody could tell from the app why a merge did not go live. Each of those now
+// writes ONE finished row: status 'skipped', to_sha = the merge commit, detail =
+// "source: auto (PR merged); PR #N. Not deployed: <reason in plain words>".
+//
+// This is a record only. It changes no skip rule and starts nothing. A 'skipped'
+// row is finished from the moment it is written (finished_at set), and the
+// readers that ask "is a deploy running / did one just finish" leave it out
+// (services/dev-ops/deploy.ts, services/delivery-loop/deploy.ts), so it can
+// never block or delay a real deploy.
+
+export const AUTO_DEPLOY_SKIPPED_STATUS = 'skipped'
+
+/** Plain-words reasons for the gate branches in routes/github-webhook.ts. */
+export const AUTO_DEPLOY_SKIP_REASONS = {
+  switchOff: 'auto-deploy is switched off on this server (dry run). Merged, not live until a person deploys.',
+  productionIssue: (cardId: number) =>
+    `this PR fixes production-issue card #${cardId}, and a fix filed from a production signal never auto-deploys. Merged, not live until a person deploys.`,
+  codeHealth: 'this is a code-health PR, and a code-health merge is never a deploy. Merged, not live until the owner deploys.',
+  quietMerge: 'this PR was merged quietly by the decision gate (safe PR), which is PR only. Merged, not live until a person deploys.',
+  grantMerge: (gm: { bot: string; grantId: number; objectiveId?: number | null; workspace?: string | null }) =>
+    `the bot "${gm.bot}" merged this PR under merge grant #${gm.grantId}${gm.objectiveId ? ` (card #${gm.objectiveId})` : ''}, and no active deploy grant from the same admin covers that bot in ` +
+    `${gm.workspace ? `workspace "${gm.workspace}"` : 'its workspace'}. Merged, not live until the owner deploys.`,
+  lookupError: (what: string) => `a deploy check could not be read (${what}), and an unreadable check fails closed. Merged, not live until a person deploys.`,
+  codeHealthLookupError: 'the server could not tell whether this is a code-health PR, and an unreadable check fails closed. Merged, not live until a person deploys.',
+  triggerCheckFailed: (message: string) => `the auto-deploy check stopped with an error (${message}). Nothing was deployed. Merged, not live until a person deploys.`,
+} as const
+
+/**
+ * The plain-words reason for a `triggerAutoDeploy` result that did not start the
+ * script, or null when it did start. `spawn-error` here means the start failed
+ * BEFORE the 'started' row was written; when the row exists the caller keeps
+ * that row (it is already set to failed) and writes no skipped row.
+ */
+export function autoDeploySkipReason(result: { triggered: boolean; reason: AutoDeployOutcome | string; detail?: string }): string | null {
+  if (result.triggered) return null
+  const detail = result.detail ? `: ${result.detail}` : ''
+  const tail = ' Merged, not live until a person deploys.'
+  switch (result.reason) {
+    case 'script-missing':
+      return `the deploy script was not found at the expected path${detail}.${tail}`
+    case 'debounced':
+      return `another deploy wrote the shared deploy lock less than ${Math.round(DEBOUNCE_MS / 1000)} seconds ago, so this merge did not start its own (debounce).`
+    case 'lock-unreadable':
+      return `the deploy lock could not be read${detail}.${tail}`
+    case 'lock-write-failed':
+      return `the deploy lock could not be written, so the debounce could not hold${detail}.${tail}`
+    case 'spawn-error':
+      return `the deploy could not be started, and it failed before a deploy record was written${detail}.${tail}`
+    default:
+      return `the deploy did not start (${String(result.reason)})${detail}.${tail}`
+  }
+}
+
+/** The 'skipped' row's `detail`: source, PR number, then the reason. */
+export function autoDeploySkipDetail(input: { prNumber: number | null; reason: string }): string {
+  const pr = input.prNumber != null ? `PR #${input.prNumber}` : 'a merge'
+  return `source: auto (PR merged); ${pr}. Not deployed: ${input.reason}`.trim()
+}
+
+export interface AutoDeploySkipInput {
+  prNumber: number | null
+  /** The merge commit. */
+  toSha: string | null
+  /** Why the deploy did not start, in plain words. */
+  reason: string
+}
+
+/**
+ * Write the one 'skipped' row for a merged PR whose auto-deploy did not start.
+ * Returns the row id, or null when nothing was written. Never throws: a record
+ * that cannot be written is logged, and the webhook carries on exactly as before.
+ *
+ * One row per merge and reason: two hooks (repo and organisation) deliver the
+ * same event, and GitHub may redeliver after a restart has emptied the in-process
+ * duplicate guard, so an identical skipped row (same commit, same detail) is not
+ * written twice.
+ */
+export function recordAutoDeploySkip(db: Database, input: AutoDeploySkipInput): number | null {
+  try {
+    const detail = scrub(autoDeploySkipDetail(input), 500)
+    const same = db
+      .prepare("SELECT id FROM dev_ops_deploys WHERE bot_slug = ? AND status = 'skipped' AND to_sha IS ? AND detail IS ? ORDER BY id DESC LIMIT 1")
+      .get(AUTO_DEPLOY_BOT_SLUG, input.toSha, detail) as { id: number } | undefined
+    if (same) return null
+    return Number(
+      db
+        .prepare("INSERT INTO dev_ops_deploys (bot_slug, status, step, to_sha, detail, finished_at) VALUES (?, 'skipped', 'skipped', ?, ?, datetime('now'))")
+        .run(AUTO_DEPLOY_BOT_SLUG, input.toSha, detail).lastInsertRowid,
+    )
+  } catch (err) {
+    console.error('[auto-deploy] could not write the skipped deploy record:', err instanceof Error ? err.message : String(err))
+    return null
+  }
+}
+
+interface SelfDeployOutcome {
+  status: 'deployed' | 'unchanged' | 'rolled_back' | 'failed'
+  detail: string
+}
+
+/** Decide a finished self-deploy.sh run's outcome from its exit code, log and the
+ *  checkout's current HEAD. Pure — mirrors self-deploy.sh's own exit codes (0 ok,
+ *  2 down + rollback failed, 3 main moved; a rollback leaves "AUTO-ROLLED-BACK" in
+ *  the log). */
+function decideSelfDeployOutcome(input: { exitCode: number; log: string; headNow: string | null; fromSha: string | null; toSha: string | null }): SelfDeployOutcome {
+  const { exitCode, log, headNow, fromSha, toSha } = input
+  const short = (s: string | null) => (s ? s.slice(0, 12) : 'unknown')
+  if (exitCode === 0) {
+    if (toSha && headNow && headNow !== toSha) {
+      return { status: 'failed', detail: `The script finished, but the live checkout is at ${short(headNow)}, not the expected ${short(toSha)}.` }
+    }
+    if (fromSha && toSha && fromSha === toSha) {
+      return { status: 'unchanged', detail: `Nothing new to deploy: commit ${short(toSha)} before and after.` }
+    }
+    return { status: 'deployed', detail: `Live at ${short(toSha ?? headNow)}.` }
+  }
+  if (/AUTO-ROLLED-BACK/.test(log)) {
+    return { status: 'rolled_back', detail: `The server did not come back healthy, so it was rolled back to ${short(fromSha)}. Nothing from this deploy is live.` }
+  }
+  if (exitCode === 3 || /\[main-moved\]/.test(log)) {
+    return { status: 'failed', detail: 'origin/main moved again before the script ran (a newer merge landed in between), so nothing was deployed for this one; the newer merge triggers its own deploy.' }
+  }
+  if (exitCode === 2) {
+    return { status: 'failed', detail: 'The server did not come back after the deploy and the rollback did not recover it. It needs a person now.' }
+  }
+  return { status: 'failed', detail: `The self-deploy script stopped with exit code ${exitCode}.` }
+}
+
+/**
+ * Settle every `started` auto-deploy whose self-deploy.sh has finished (or timed
+ * out): read its captured log + exit code, decide deployed / unchanged / rolled_back
+ * / failed, write the row and an audit line. Run from the existing dev-ops tick
+ * (`services/dev-ops/tick.ts`), so this needs no new background timer. Never throws.
+ */
+export function settleAutoDeploys(
+  db: Database,
+  now: () => number = Date.now,
+  opts: { dir?: string; gitHead?: (repoDir: string) => string | null; repoDir?: string } = {},
+): number[] {
+  const dir = opts.dir ?? AUTO_DEPLOY_DIR
+  const gitHead = opts.gitHead ?? readGitHead
+  const repoDir = opts.repoDir ?? REPO_DIR
+  const rows = db
+    .prepare("SELECT id, from_sha, to_sha, created_at FROM dev_ops_deploys WHERE bot_slug = ? AND status = 'started' ORDER BY id")
+    .all(AUTO_DEPLOY_BOT_SLUG) as Array<{ id: number; from_sha: string | null; to_sha: string | null; created_at: string }>
+  const settled: number[] = []
+  for (const row of rows) {
+    const exitPath = path.join(dir, `${row.id}.exit`)
+    const logPath = path.join(dir, `${row.id}.log`)
+    let exitCode: number | null = null
+    try {
+      const raw = fs.readFileSync(exitPath, 'utf8').trim()
+      if (/^\d+$/.test(raw)) exitCode = Number(raw)
+    } catch {
+      exitCode = null
+    }
+    let decided: SelfDeployOutcome
+    if (exitCode == null) {
+      const createdMs = Date.parse(row.created_at.replace(' ', 'T') + (row.created_at.endsWith('Z') ? '' : 'Z'))
+      if (!Number.isFinite(createdMs) || now() - createdMs < AUTO_DEPLOY_RESULT_TIMEOUT_MS) continue
+      decided = { status: 'failed', detail: `No result from the self-deploy script after ${Math.round(AUTO_DEPLOY_RESULT_TIMEOUT_MS / 60_000)} minutes.` }
+    } else {
+      let log = ''
+      try {
+        log = fs.readFileSync(logPath, 'utf8')
+      } catch {
+        log = ''
+      }
+      let headNow: string | null = null
+      try {
+        headNow = gitHead(repoDir)
+      } catch {
+        headNow = null
+      }
+      decided = decideSelfDeployOutcome({ exitCode, log, headNow, fromSha: row.from_sha, toSha: row.to_sha })
+    }
+    const clean = scrub(decided.detail, 4000)
+    const res = db
+      .prepare("UPDATE dev_ops_deploys SET status = ?, detail = ?, finished_at = datetime('now') WHERE id = ? AND status = 'started'")
+      .run(decided.status, clean, row.id)
+    if (res.changes === 0) continue
+    try {
+      writeDevOpsAudit({
+        bot_slug: AUTO_DEPLOY_BOT_SLUG,
+        action: 'deploy_settled',
+        target: `deploy #${row.id}`,
+        outcome: decided.status === 'deployed' ? 'done' : decided.status === 'unchanged' ? 'no_change' : decided.status === 'rolled_back' ? 'rolled_back' : 'failed',
+        code: decided.status,
+        detail: clean,
+      })
+    } catch {
+      /* audit is best-effort, same as the other settle paths */
+    }
+    settled.push(row.id)
+  }
+  return settled
 }

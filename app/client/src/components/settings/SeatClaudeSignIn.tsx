@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { api, ApiError } from '../../lib/api'
 import { ExternalLink } from 'lucide-react'
 import { Alert, Button, Field, Input, Skeleton, cn } from '../../components/ui'
+import { secondAccountHint } from './SeatAddAccounts'
 
 export type ClaudeSignInOutcome = 'healthy' | 'unparked' | 'parked' | 'rate_limited' | 'inconclusive' | 'skipped'
 
@@ -189,6 +190,7 @@ export function SeatClaudeSignIn<S>({
             </a>
             {link && <span className="text-xs text-fg-3">Link works until {fmtTime(link.expiresAt)}</span>}
           </div>
+          {!seatId && <p className="text-xs text-fg-3">{secondAccountHint('claude.ai')}</p>}
         </li>
         <li>
           <Field

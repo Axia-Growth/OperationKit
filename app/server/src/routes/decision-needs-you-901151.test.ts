@@ -326,11 +326,13 @@ describe('3. Approve on a finished bot card is delivered to the bot, not a dead 
     expect(sendFollowUp).not.toHaveBeenCalled()
     // Gone from the stack.
     expect(queueIds()).not.toContain(raised.decision.id)
-    // In the bot's chat, for the person who decided.
+    // In the bot's chat, for the person who decided: short one-line note, no full echo (obj 902785).
     const chat = getDb().prepare("SELECT user_id, agent_slug, content, meta FROM agent_chat_messages WHERE meta LIKE '%decision_delivered%' ORDER BY id DESC").get() as { user_id: number; agent_slug: string; content: string }
     expect(chat).toMatchObject({ user_id: 1, agent_slug: BOT })
-    expect(chat.content).toContain(`Decision #${raised.decision.id}: Should we send the 40-lead batch today?`)
-    expect(chat.content).toContain('Answer: option A — Send today.')
+    expect(chat.content).toBe(`Decision #${raised.decision.id} answered: Send today (card #${id})`)
+    expect(chat.content).not.toContain('\n')
+    expect(chat.content).not.toContain('Should we send the 40-lead batch today?')
+    expect(chat.content).not.toContain('Do this next:')
 
     // The NEXT RUN OF THE SAME ROUTINE (the bot's next wake) gets it in its prompt, once.
     const next = wake({ routine_id: routineOf(id) })
@@ -349,7 +351,7 @@ describe('3. Approve on a finished bot card is delivered to the bot, not a dead 
     expect(again.json.code).toBe('decision_delivered')
   })
 
-  it('"Reopen and apply" is still there for an answer that needs more work on that card, and consumes the delivery', async () => {
+  it('a delivered answer is not offered a reopen (obj 902869); an explicit reopen request still applies it and consumes the delivery', async () => {
     const id = wake({ job_disposition: 'needs_review' })
     const raised = raiseDecision(getDb(), { objective_id: id, workspace: 'ws', source: 'job_disposition', agent_slug: BOT, briefing })
     if (!raised.ok) throw new Error('raise failed')
@@ -357,7 +359,9 @@ describe('3. Approve on a finished bot card is delivered to the bot, not a dead 
     await settle()
     const first = await call('POST', `/api/decisions/${raised.decision.id}/decide`, { cookie: adminCookie, body: { choice: 'B' } })
     expect(first.json.outcome).toBe('delivered')
-    expect(first.json.can_reopen).toBe(true)
+    // obj 902869: the bot has the answer, so the screens no longer offer "Reopen and apply".
+    expect(first.json.can_reopen).toBe(false)
+    expect(first.json.decision.can_reopen).toBe(false)
     const re = await call('POST', `/api/decisions/${raised.decision.id}/decide`, { cookie: adminCookie, body: { reopen: true } })
     expect(re.status).toBe(200)
     expect(re.json.outcome).toBe('reopened')

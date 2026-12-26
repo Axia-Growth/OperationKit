@@ -28,6 +28,9 @@ import type {
   WorkspaceMembership,
 } from '@operationkit/shared'
 import { asyncHandler } from '../lib/async-handler.js'
+import { multiplayerAgentsEnabled } from '../services/agent-chat/agent-access.js'
+import { dropOrphanedAgentIdentity, identityUserAgentSlug } from '../services/agent-chat/agent-identity.js'
+import { findAgent } from '../services/agent-chat/engine.js'
 
 const router = Router()
 router.use(requireAuth, requireAdmin)
@@ -122,7 +125,8 @@ function parseEmail(raw: unknown, selfId: number | null): { email: string | null
 router.get('/', async (_req: AuthRequest, res) => {
   const db = getDb()
   const users = db
-    .prepare('SELECT id, username, role, email, created_at FROM users ORDER BY username')
+    // obj 903028 phase 6: agent identities are not people (GET /agent-identities lists them).
+    .prepare("SELECT id, username, role, email, created_at FROM users WHERE kind != 'agent' ORDER BY username")
     .all() as UserRow[]
 
   const memberships = db
@@ -203,6 +207,24 @@ function requireCookieAdmin(req: AuthRequest, res: Response): boolean {
 }
 
 // GET /api/admin/users/cloudflare-sync — status only, never the token.
+// GET /api/admin/users/agent-identities — the agents' own identity users (obj 903028
+// phase 6), listed apart from people: no login, no Cloudflare Access entry.
+router.get('/agent-identities', (_req: AuthRequest, res) => {
+  // Switch off: the route does not exist yet (no agent identity can exist either).
+  if (!multiplayerAgentsEnabled()) {
+    res.status(404).json({ error: 'Not found' })
+    return
+  }
+  const rows = getDb().prepare(
+    `SELECT u.id, u.username, u.agent_slug, u.created_at, m.identity_email, g.google_email
+       FROM users u
+       LEFT JOIN agent_chat_bot_meta m ON m.identity_user_id = u.id
+       LEFT JOIN user_google_connections g ON g.user_id = u.id
+      WHERE u.kind = 'agent' ORDER BY u.username`,
+  ).all()
+  res.json({ identities: rows })
+})
+
 router.get('/cloudflare-sync', async (_req: AuthRequest, res) => {
   try {
     res.json(await cfSyncState())
@@ -312,7 +334,7 @@ router.post('/:id/reset-password', adminWriteLimited, asyncHandler(async (req: A
   }
 
   const db = getDb()
-  const exists = db.prepare('SELECT id, username, email FROM users WHERE id = ?').get(userId) as { id: number; username: string; email: string | null } | undefined
+  const exists = db.prepare("SELECT id, username, email FROM users WHERE id = ? AND kind != 'agent'").get(userId) as { id: number; username: string; email: string | null } | undefined
   if (!exists) {
     res.status(404).json({ error: 'User not found' })
     return
@@ -346,6 +368,24 @@ router.delete('/:id', asyncHandler(async (req: AuthRequest, res) => {
     return
   }
   const db = getDb()
+  // obj 903028 phase 6: the identity of a LIVE agent is removed from the agent's Identity tab, never here.
+  // obj 903180 (F1): one whose agent is gone has no such tab, so an admin removes it here
+  // (Google sign-in revoked, stored grant dropped, row deleted).
+  const identity = identityUserAgentSlug(userId)
+  if (identity.isIdentity) {
+    if (identity.slug && findAgent(identity.slug)) {
+      res.status(409).json({ error: 'That is an agent\'s own identity. Remove it from the agent\'s Identity tab.', code: 'agent_identity' })
+      return
+    }
+    // obj 903220 (F2): like every other write on an agent's identity, the cleanup is for an admin in the browser.
+    if (!isBrowserAdmin(req)) {
+      res.status(403).json({ error: 'Only an admin signed in to the app in the browser can do this.', code: 'admin_browser_only' })
+      return
+    }
+    await dropOrphanedAgentIdentity(userId, req.user!.id)
+    res.json({ ok: true })
+    return
+  }
   const before = db.prepare('SELECT email FROM users WHERE id = ?').get(userId) as { email: string | null } | undefined
   const result = db.prepare('DELETE FROM users WHERE id = ?').run(userId)
   if (result.changes === 0) {
@@ -378,7 +418,7 @@ router.patch('/:id', asyncHandler(async (req: AuthRequest, res) => {
     return
   }
   const db = getDb()
-  const existing = db.prepare('SELECT id, email FROM users WHERE id = ?').get(userId) as
+  const existing = db.prepare("SELECT id, email FROM users WHERE id = ? AND kind != 'agent'").get(userId) as
     { id: number; email: string | null } | undefined
   if (!existing) {
     res.status(404).json({ error: 'User not found' })

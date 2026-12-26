@@ -7,12 +7,13 @@ import { LOOP_CHIP } from '../loop-page/loopView'
 import { loopRoute } from '../../lib/routes'
 import type { ChatAgentInfo } from './types'
 import { BOT_LOOP_SECTIONS, SECTION_PREVIEW, loopRowMeta, sectionCount, splitBySection, type BotLoopSection } from './botLoopsView'
+import { LOOP_EXPLAINER } from '../../../../shared/loops'
 
 /* A bot's Loops tab (Calm redesign 5/9, obj 902313; Figma 36:3635; first built in
    obj 902222, docs/design/LOOPS.md §9.2).
 
-     Loops owned by <bot> ........................ [Start a loop]
-     A loop is one goal a bot owns from start to finish. …
+     Goals owned by <bot> ........................ [Start a goal]
+     A goal is one thing, small or large, that a bot keeps moving until a person signs it off. …
      Ready to close  1                                  View all
        <Loop feed item: title · chip / Goal: … / meta>
      Running  2                                         View all
@@ -26,7 +27,7 @@ import { BOT_LOOP_SECTIONS, SECTION_PREVIEW, loopRowMeta, sectionCount, splitByS
    (the org-wide feed at /loops is a separate screen). Read-only: "Start a loop"
    only opens this bot's chat with the words ready, it starts nothing itself. */
 
-const EXPLAINER = 'A loop is one goal an agent owns from start to finish. It stays open until the goal is met.'
+const EXPLAINER = `${LOOP_EXPLAINER.what} ${LOOP_EXPLAINER.board}`
 
 export function BotLoopsTab({
   agent,
@@ -72,10 +73,10 @@ export function BotLoopsTab({
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 py-6 sm:px-8 sm:py-8" data-testid="bot-loops-tab">
       <header className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-title text-primary">Loops owned by {agent.name}</h2>
+          <h2 className="text-title text-primary">Goals owned by {agent.name}</h2>
           {onStartLoop && (
             <Button variant="primary" size="sm" leftIcon={<Plus className="h-4 w-4" aria-hidden="true" />} onClick={onStartLoop} data-testid="bot-loops-start">
-              Start a loop
+              Start a goal
             </Button>
           )}
         </div>
@@ -83,15 +84,15 @@ export function BotLoopsTab({
       </header>
 
       {firstLoad ? (
-        <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading loops">
+        <div className="flex flex-col gap-3" aria-busy="true" aria-label="Loading goals">
           {[0, 1, 2].map(i => <Skeleton key={i} className="h-16 w-full rounded-md" />)}
         </div>
       ) : nothing ? (
         <EmptyState
           compact
           icon={<CalmIcon name="loops" />}
-          title={`${agent.name} owns no loops yet`}
-          description="When you ask this agent for work, it starts a loop and tracks the work there."
+          title={`${agent.name} owns no goals yet`}
+          description="When you ask this agent for work, it starts a goal and tracks the work there."
         />
       ) : (
         BOT_LOOP_SECTIONS.map(s => (
@@ -114,8 +115,8 @@ export function BotLoopsTab({
           id="bot-loops-helping"
           testId="bot-loops-helping"
           title="Helping on"
-          note={`Loops another agent owns where ${agent.name} helps.`}
-          empty="Not helping on any loop."
+          note={`Goals another agent owns where ${agent.name} helps.`}
+          empty="Not helping on any goal."
           count={helping.loops.length}
           loops={helping.loops}
           feed={helping}
@@ -203,7 +204,7 @@ function LoopSection({
       )}
       {all && feed.hasMore && (
         <div className="flex justify-center pt-2">
-          <Button variant="secondary" size="sm" loading={feed.loadingMore} onClick={() => void feed.loadMore()}>Show older loops</Button>
+          <Button variant="secondary" size="sm" loading={feed.loadingMore} onClick={() => void feed.loadMore()}>Show older goals</Button>
         </div>
       )}
     </section>

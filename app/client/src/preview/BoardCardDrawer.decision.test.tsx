@@ -32,12 +32,15 @@ const decision = {
   },
 }
 
+const verification = { objective_id: 902433, status: 'review', prs: [{ number: 77, url: 'https://github.com/acme/app/pull/77', repo: 'acme/app', title: 'The work', state: 'open', checks: { state: 'failed', failed: ['gate'], pending: [], merge_state: 'BLOCKED', checked_at: '2026-12-11T06:00:00Z' } }], review: { verdict: 'fail', findings: '[FAIL] The export button does nothing.', findings_truncated: false, pending: false, iteration: 1, head_sha: null }, artifact: { exists: true, preview: '# Delivered', truncated: false, size: 11, modified_at: null } }
+
 const posts: Array<{ url: string; body: unknown }> = []
 const apiGet = vi.fn((url: string): Promise<unknown> => {
   if (url === '/objectives/902433') return Promise.resolve({ ...card, completion_goal: 'Make a blocked review re-runnable.' })
   if (url.startsWith('/objectives/902433/progress')) return Promise.resolve({ events: [] })
   if (url.startsWith('/decisions?objective_id=902433')) return Promise.resolve({ decisions: [decision] })
   if (url === '/decisions/41') return Promise.resolve({ decision })
+  if (url === '/objectives/902433/verification') return Promise.resolve(verification)
   return Promise.resolve({})
 })
 const apiPost = vi.fn((url: string, body: unknown): Promise<unknown> => {
@@ -89,5 +92,21 @@ describe('BoardCardDrawer — the pending decision is pinned above the goal (obj
     await settle()
     expect(posts).toEqual([{ url: '/decisions/41/decide', body: { choice: 'B' } }])
     expect(document.querySelector('[data-testid="drawer-decision"] [data-testid="inline-decision"]')).toBeNull()
+  })
+})
+
+describe('BoardCardDrawer — the verification strip (obj 902848)', () => {
+  it('shows the card\'s PR, checks, AI review and ARTIFACT.md in the drawer, compact first and expandable', async () => {
+    await open()
+    const strip = document.querySelector<HTMLElement>('[data-testid="verification-strip"]')!
+    expect(strip).toBeTruthy()
+    expect(apiGet.mock.calls.filter(c => String(c[0]).includes('/verification')).map(c => c[0])).toEqual(['/objectives/902433/verification'])
+    expect([...strip.querySelectorAll('[data-chip]')].map(c => c.textContent)).toEqual(['PR 77 open, not merged', '1 check failed', 'AI review failed', 'ARTIFACT.md'])
+    expect(strip.querySelector('[data-testid="verification-details"]')).toBeNull()
+    await click(strip.querySelector('[data-testid="verification-toggle"]'))
+    expect(strip.querySelector('[data-testid="verification-findings"]')!.textContent).toBe('[FAIL] The export button does nothing.')
+    expect(strip.querySelector('[data-testid="verification-artifact-preview"]')!.textContent).toContain('Delivered')
+    // The drawer's own moves are unchanged; the strip adds no action of its own beyond "Check again".
+    expect([...strip.querySelectorAll('button')].map(b => b.textContent?.trim())).toEqual(['Hide details', 'Check again'])
   })
 })

@@ -1,4 +1,10 @@
-import { highAgencyFireRefusal } from './agent-chat/bot-workspaces.js'
+import { highAgencyFireRefusal, highAgencyRoutineSlug } from './agent-chat/bot-workspaces.js'
+import {
+  decideHighAgencyWakeSkip,
+  highAgencyIdleSkipEnabled,
+  recordHighAgencyWakeRun,
+  recordHighAgencyWakeSkip,
+} from './high-agency-idle-skip.js'
 import { codeHealthFireRefusal } from './code-health.js'
 import { resolveWriteWorkspace } from './workspaces.js'
 import { getDb, resolveStrategyId } from '../db/index.js'
@@ -29,6 +35,7 @@ import { flowsEnabled } from './flow-engine.js'
 import { findOpenDuplicate, recordDedupe, isDuplicateGuardEnabled } from '../lib/objective-dedupe.js'
 import { internalApiHeaders } from '../lib/internal-api-headers.js'
 import { linkInheritedLoop } from './loops/cards.js'
+import { closeEndedRoutineRuns } from './routine-run-closeout.js'
 
 const TICK_MS = 60 * 1000
 const PORT = parseInt(process.env.PORT || '3002', 10)
@@ -492,6 +499,24 @@ async function fireAiRoutine(
     return { ok: false, reason: healthRefusal }
   }
 
+  // Idle-wake skip (obj 904788, L-51) — OFF by default. Only an automatic cron fire
+  // of a bot's OWN managed High Agency routine (never run-now, never a script
+  // escalation) may be skipped, and only when nothing the bot can act on changed
+  // since its last wake that actually ran. No card, no session, one logged line.
+  const idleSkipSlug =
+    source === 'cron' && !escalation && highAgencyIdleSkipEnabled(db) ? highAgencyRoutineSlug(routine.name) : null
+  let idleSkipFingerprint: string | null = null
+  if (idleSkipSlug) {
+    const decision = decideHighAgencyWakeSkip(db, idleSkipSlug, routine.id)
+    idleSkipFingerprint = decision.fingerprint
+    if (decision.skip) {
+      db.prepare('UPDATE routines SET last_run_at = ? WHERE id = ?').run(new Date().toISOString(), routine.id)
+      recordHighAgencyWakeSkip(db, idleSkipSlug)
+      console.log(`[routines] '${routine.name}' (#${routine.id}) ${decision.reason}`)
+      return { ok: true, reason: decision.reason }
+    }
+  }
+
   // Over-fire guard — EVERY automatic fire path (fresh card AND stranded-card retry)
   // goes through here, so it sits first. An explicit 'run-now' (admin/internal route,
   // granola) is deliberately unguarded. last_run_at is re-read from the DB rather than
@@ -669,6 +694,10 @@ async function fireAiRoutine(
   const obj = db.prepare('SELECT * FROM objectives WHERE id = ?').get(objectiveId) as Objective
   if (obj) broadcast({ type: 'objective_updated', payload: obj })
   console.log(`[routines] '${routine.name}' fired (${source}) → objective ${objectiveId} queued`)
+
+  // This wake actually ran (a card was filed) — reset the idle-skip baseline so the
+  // NEXT cron fire compares against the state as of right now, not an earlier skip.
+  if (idleSkipSlug) recordHighAgencyWakeRun(db, idleSkipSlug, idleSkipFingerprint)
 
   const spawn = await spawnRoutineObjective(objectiveId)
   if (!spawn.ok) {
@@ -974,6 +1003,10 @@ async function alertOnStalledRoutines(now: Date): Promise<void> {
 async function tick(now: Date = new Date()): Promise<void> {
   const db = getDb()
   recordTickHeartbeat(now)
+  // obj 902559 — backstop: close history rows of fires whose card / flow run ended
+  // (the card-ended hook does it at once; this catches a missed event). Writes only
+  // routine_runs; runs even with the kill switch off, since it fires nothing.
+  closeEndedRoutineRuns(db)
 
   if (!routinesGloballyEnabled()) {
     console.log('[routines] tick — kill switch off (settings.routines_enabled != 1), skipping')

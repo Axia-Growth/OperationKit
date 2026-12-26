@@ -46,6 +46,15 @@ describe('raise-time wording rule', () => {
       { label: 'Wait', next: 'I hold until Monday.' },
     ])).toEqual([])
   })
+
+  it('obj 902838: a deploy option may say the server queues it; a merge may not', () => {
+    expect(chatActionWordingErrors([
+      { label: 'Deploy now', next: 'The server queues the deploy when you pick this.' },
+      { label: 'Wait', next: 'I hold until Monday.' },
+    ])).toEqual([])
+    expect(chatActionWordingErrors([{ label: 'Merge PR 812', next: 'The server queues the deploy when you pick this.' }])).toHaveLength(1)
+    expect(chatActionWordingErrors([{ label: 'Deploy now', next: 'I deploy on my next wake.' }])[0]).toMatch(/The server queues the deploy when you pick this/)
+  })
 })
 
 describe('what the person reads', () => {

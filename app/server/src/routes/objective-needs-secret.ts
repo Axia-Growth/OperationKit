@@ -6,7 +6,8 @@
  *
  *   POST   /api/objectives/:id/request-secret        {name, reason, scope?}   (worker: the request_secret event)
  *   POST   /api/objectives/:id/needs-secret          {secrets:[{name, reason, scope?}]}
- *   DELETE /api/objectives/:id/needs-secret/:name
+ *   DELETE /api/objectives/:id/needs-secret/:name    (withdraw; also DELETE …/request-secret/:name)
+ *   GET    /api/objectives/:id/needs-secret          (what is still pending; names + reasons)
  *   POST   /api/objectives/:id/needs-secret/fill     {name, value, scope?}    (owner popup)
  *   POST   /api/objectives/:id/secrets               {name, value, scope?}    (owner "+ Add secret", no request)
  *   GET    /api/objectives/:id/secret-requests                                 (board:read)
@@ -24,8 +25,9 @@
  */
 import { Router, type NextFunction, type Response } from 'express'
 import type { NeedsSecretItem, Objective, SecretRequestScope } from '@operationkit/shared'
+import { maskedTail, normalizeSecretEntry, secretEntryStoreName } from '@operationkit/shared'
 import { getDb } from '../db/index.js'
-import { isBrowserPerson, requireAuth, type AuthRequest } from '../middleware/auth.js'
+import { isBrowserPerson, requireAuth, requireBrowserAdmin, type AuthRequest } from '../middleware/auth.js'
 import { parseNeedsSecret, requireOwnership } from '../services/objectives-helpers.js'
 import { logActivity } from '../services/activity-log.js'
 import { canAccessScope } from './secrets.js'
@@ -52,14 +54,18 @@ import { resolvePublicBaseUrl } from '../lib/public-url.js'
 import { sessionTokenRequestRefusal } from '../lib/session-token-guard.js'
 import { visibilityClause } from '../lib/agent-control.js'
 import { triageSecretRequest } from '../services/full-auto.js'
-import { resolveSecretNames } from '../services/secrets-store.js'
-import { resolveActingUserId, sessionSecretKeyFilter } from '../services/session-spawn-env.js'
+import { attachCardToGap, cardAllowlistSubject, cardHoldsSecret, secretGap, secretRequestState, secretSavedForCard } from '../services/card-access-preflight.js'
+import { addAllowlistEntry, removeAllowlistEntry } from '../services/secret-env-policy.js'
+import { sweepSatisfiedSecretRequests } from '../services/secret-request-sweep.js'
+import { withdrawSecretRequests } from '../services/secret-request-withdraw.js'
+import { heldAliasFor } from '../services/secret-aliases.js'
 
 export { SECRET_NAME_RE }
 
 const router = Router()
 
 const REASON_MAX = 200
+const INSTRUCTIONS_MAX = 500
 const MAX_ITEMS = 10
 
 interface NeedsSecretRequest extends AuthRequest {
@@ -77,6 +83,15 @@ function flagOn(_req: AuthRequest, res: Response, next: NextFunction): void {
 
 /** Session token for THIS card, else normal auth + ownership. */
 function workerOrOwner(req: NeedsSecretRequest, res: Response, next: NextFunction): void {
+  gate(req, res, next, true)
+}
+
+/** The same gate for a read: a reviewer's read-only token may look, never change. */
+function workerOrOwnerRead(req: NeedsSecretRequest, res: Response, next: NextFunction): void {
+  gate(req, res, next, false)
+}
+
+function gate(req: NeedsSecretRequest, res: Response, next: NextFunction, write: boolean): void {
   const token = sessionTokenFromHeaders(req.headers)
   if (token) {
     const claims = verifySessionToken(token)
@@ -86,7 +101,7 @@ function workerOrOwner(req: NeedsSecretRequest, res: Response, next: NextFunctio
     }
     // Audit F4: every route behind this gate writes (raise / request / clear),
     // so an off-box replay and a reviewer's read-only token are refused.
-    const refusal = sessionTokenRequestRefusal(req, claims, { write: true })
+    const refusal = sessionTokenRequestRefusal(req, claims, { write })
     if (refusal) {
       res.status(refusal.status).json({ error: refusal.error, code: refusal.code })
       return
@@ -130,6 +145,9 @@ export function mergeNeedsSecret(
   for (const raw of incoming) {
     const name = typeof raw?.name === 'string' ? raw.name.trim() : ''
     const reason = typeof raw?.reason === 'string' ? raw.reason.trim().slice(0, REASON_MAX) : ''
+    const instructions = typeof raw?.instructions === 'string' && raw.instructions.trim()
+      ? raw.instructions.trim().slice(0, INSTRUCTIONS_MAX)
+      : undefined
     if (!SECRET_NAME_RE.test(name)) return { error: `Invalid secret name '${name.slice(0, 64)}' — use UPPER_SNAKE_CASE (e.g. APIFY_API_TOKEN)` }
     if (!reason) return { error: `reason is required for ${name} (what it is for)` }
     let scope: SecretRequestScope | undefined
@@ -138,7 +156,14 @@ export function mergeNeedsSecret(
       if (!parsed) return { error: `scope for ${name} must be one of: workspace, global, workspace_user` }
       scope = parsed
     }
-    byName.set(name, { name, reason, requested_at: now, ...(scope ? { scope } : {}) })
+    // obj 902617: optional label / kind / fields — the same rules as the bot chat's request_secret.
+    let form: Pick<NeedsSecretItem, 'kind' | 'label' | 'fields'> = {}
+    if (raw?.kind !== undefined || raw?.label !== undefined || raw?.fields !== undefined) {
+      const entry = normalizeSecretEntry({ name, description: reason, kind: raw?.kind, label: raw?.label, fields: raw?.fields })
+      if ('error' in entry) return { error: `${name}: ${entry.error}` }
+      form = { kind: entry.kind, label: entry.label, ...(entry.kind === 'login' ? { fields: entry.fields } : {}) }
+    }
+    byName.set(name, { name, reason, ...(instructions ? { instructions } : {}), requested_at: now, ...(scope ? { scope } : {}), ...form })
     added.push(name)
   }
   const items = [...byName.values()]
@@ -146,20 +171,15 @@ export function mergeNeedsSecret(
   return { items, added }
 }
 
-/**
- * obj 901865 — does THIS card's session hold NAME already? Same buckets the
- * spawn resolves (card workspace + acting user) and the same D4 key filter, so
- * "held" means the worker really has it (env, or the broker for a value saved
- * after its session started). Names only: nothing is decrypted.
- */
-export function cardHoldsSecret(objective: Objective): (name: string) => boolean {
-  const userId = resolveActingUserId(objective)
-  const names = new Set(resolveSecretNames({ workspace: resolveWriteWorkspace(objective.workspace), userId }))
-  const filter = sessionSecretKeyFilter(objective, userId)
-  return name => names.has(name) && (filter ? filter(name) : true)
+function safeCall<T>(fn: () => T): T | null {
+  try {
+    return fn()
+  } catch {
+    return null
+  }
 }
 
-function raise(req: NeedsSecretRequest, res: Response, incoming: unknown): void {
+function raise(req: NeedsSecretRequest, res: Response, incoming: unknown, opts: { notAlias?: boolean } = {}): void {
   const objective = loadObjective(String(req.params.id))
   if (!objective) {
     res.status(404).json({ error: 'Objective not found' })
@@ -175,7 +195,82 @@ function raise(req: NeedsSecretRequest, res: Response, incoming: unknown): void 
   // card's workspace, a name this card already holds is answered here instead
   // of becoming an owner prompt. Off = everything asks, as before. A hard-stop
   // name (bank / payment, DNS / Cloudflare) always asks.
-  const triage = triageSecretRequest(getDb(), objective, resolveWriteWorkspace(objective.workspace), merged.added, cardHoldsSecret(objective))
+  const holds = cardHoldsSecret(objective)
+  const triage = triageSecretRequest(getDb(), objective, resolveWriteWorkspace(objective.workspace), merged.added, holds)
+  // obj 902836 — a name this card's session already holds is never asked again,
+  // Full Auto or not: the value is in its environment (or the broker) already.
+  const heldAnyway = merged.added.filter(n => !triage.available.includes(n) && safeCall(() => holds(n)))
+  const fullAutoAvailable = triage.available.length > 0
+  if (heldAnyway.length) triage.available.push(...heldAnyway)
+  // obj 902882 — a name that is not saved, while this card holds a near name
+  // (GHL_PIT vs GHL_PIT_TOKEN, GROK_SESSION_COOKIE vs SSO), is not an owner ask
+  // either: the worker is told to use the held name. `not_alias: true` (it really
+  // is a different credential) asks as before.
+  const aliased: Array<{ name: string; use: string }> = []
+  if (!opts.notAlias) {
+    for (const name of merged.added) {
+      if (triage.available.includes(name)) continue
+      const st = safeCall(() => secretRequestState(objective, name, holds))
+      if (st?.state === 'alias' && st.alias) aliased.push({ name, use: st.alias })
+    }
+  }
+  if (aliased.length) {
+    const skip = new Set(aliased.map(a => a.name))
+    const before = new Set(pending(objective).map(i => i.name))
+    merged = { items: merged.items.filter(i => !skip.has(i.name) || before.has(i.name)), added: merged.added.filter(n => !skip.has(n)) }
+    logActivity({
+      project: objective.project || 'operationkit',
+      workspace: objective.workspace,
+      objective_id: objective.id,
+      event_type: 'decision',
+      title: `${aliased.map(a => `${a.name} is saved as ${a.use}`).join('; ')}; the owner was not asked`,
+      metadata: { kind: 'secret_request_alias', aliases: aliased, raised_by: req.sessionObjectiveId ? 'worker' : req.user?.username ?? null },
+    })
+  }
+  const useInstead = aliased.length
+    ? {
+        use_instead: aliased,
+        alias_message:
+          `${aliased.map(a => `${a.name} is saved as ${a.use}`).join('; ')}. Use ${aliased.length === 1 ? 'that name' : 'those names'} ($NAME, or {{secret:NAME}} through the broker); the owner was NOT asked. ` +
+          'If it really is a different credential, send the request again with "not_alias": true.',
+      }
+    : {}
+  if (aliased.length && merged.added.length === 0 && triage.available.length === 0) {
+    res.json({ needs_secret: pending(objective), request_ids: [], ...useInstead, message: useInstead.alias_message })
+    return
+  }
+  // A name SAVED for the workspace that this agent may not hold is not a new
+  // paste for the owner either: it joins the ONE access decision for that gap.
+  const policy: Array<{ name: string; decision_id: number | null; alias?: string }> = []
+  for (const name of merged.added) {
+    if (triage.available.includes(name)) continue
+    const gap = safeCall(() => secretGap(objective, name))
+    if (!gap || gap.item !== 'secret_policy') continue
+    try {
+      const a = attachCardToGap(getDb(), objective, gap)
+      const alias = heldAliasFor(name, holds)
+      policy.push({ name, decision_id: a.decisionId, ...(alias ? { alias } : {}) })
+    } catch (err) {
+      console.warn(`[needs-secret] policy gap for ${name} on card #${objective.id} not recorded:`, (err as Error).message.slice(0, 160))
+    }
+  }
+  if (policy.length) {
+    const skip = new Set(policy.map(p => p.name))
+    const before = new Set(pending(objective).map(i => i.name))
+    merged = { items: merged.items.filter(i => !skip.has(i.name) || before.has(i.name)), added: merged.added.filter(n => !skip.has(n)) }
+  }
+  if (policy.length && merged.added.length === 0 && triage.available.length === 0) {
+    res.json({
+      needs_secret: pending(objective),
+      request_ids: [],
+      saved_not_allowed: policy,
+      ...useInstead,
+      message:
+        `${policy.map(p => p.name).join(', ')} ${policy.length === 1 ? 'is' : 'are'} already saved for this workspace, but this card's agent is not allowed to hold ${policy.length === 1 ? 'it' : 'them'}. ` +
+        `The owner was NOT asked to paste ${policy.length === 1 ? 'it' : 'them'} again; this waits on ONE access decision (${policy.map(p => (p.decision_id != null ? `#${p.decision_id}` : 'pending')).join(', ')}) shared by every card with the same gap. Carry on with work that does not need ${policy.length === 1 ? 'it' : 'them'}.`,
+    })
+    return
+  }
   if (triage.available.length) {
     const skip = new Set(triage.available)
     const before = new Set(pending(objective).map(i => i.name))
@@ -188,8 +283,8 @@ function raise(req: NeedsSecretRequest, res: Response, incoming: unknown): void 
       workspace: objective.workspace,
       objective_id: objective.id,
       event_type: 'decision',
-      title: `Full Auto: ${triage.available.join(', ')} already available; the owner was not asked`,
-      metadata: { kind: 'full_auto_secret_available', names: triage.available, raised_by: req.sessionObjectiveId ? 'worker' : req.user?.username ?? null },
+      title: `${fullAutoAvailable ? 'Full Auto: ' : ''}${triage.available.join(', ')} already available; the owner was not asked`,
+      metadata: { kind: fullAutoAvailable ? 'full_auto_secret_available' : 'secret_already_held', names: triage.available, raised_by: req.sessionObjectiveId ? 'worker' : req.user?.username ?? null },
     })
   }
   if (triage.available.length && merged.added.length === 0) {
@@ -197,9 +292,10 @@ function raise(req: NeedsSecretRequest, res: Response, incoming: unknown): void 
       needs_secret: pending(objective),
       request_ids: [],
       already_available: triage.available,
-      full_auto: true,
+      ...(fullAutoAvailable ? { full_auto: true } : {}),
+      ...useInstead,
       message:
-        `Full Auto is on for this card's bot: ${triage.available.join(', ')} ${triage.available.length === 1 ? 'is' : 'are'} already in this card's vault scope, so the owner was not asked. ` +
+        `${fullAutoAvailable ? "Full Auto is on for this card's bot: " : ''}${triage.available.join(', ')} ${triage.available.length === 1 ? 'is' : 'are'} already in this card's vault scope, so the owner was not asked. ` +
         'Use it by name ($NAME). If it is not in your environment yet, it was saved after your session started: use {{secret:NAME}} through the secrets broker now; it is in your environment on your next resume.',
     })
     return
@@ -217,33 +313,61 @@ function raise(req: NeedsSecretRequest, res: Response, incoming: unknown): void 
   res.json({
     needs_secret: updated.needs_secret,
     request_ids: merged.added.map(n => requestIdFor(objective.id, n)),
-    ...(triage.available.length ? { already_available: triage.available, full_auto: true } : {}),
+    ...(triage.available.length ? { already_available: triage.available, ...(fullAutoAvailable ? { full_auto: true } : {}) } : {}),
+    ...(policy.length ? { saved_not_allowed: policy } : {}),
+    ...useInstead,
   })
 }
 
 // POST /api/objectives/:id/needs-secret  {secrets:[{name, reason, scope?}]}
 router.post('/:id/needs-secret', flagOn, workerOrOwner, (req: NeedsSecretRequest, res) => {
-  raise(req, res, req.body?.secrets)
+  raise(req, res, req.body?.secrets, { notAlias: req.body?.not_alias === true })
 })
 
 // POST /api/objectives/:id/request-secret  {name, reason, scope?} — the worker's
 // structured request_secret event (obj 719065): one secret, one call.
 router.post('/:id/request-secret', flagOn, workerOrOwner, (req: NeedsSecretRequest, res) => {
   const b = req.body ?? {}
-  raise(req, res, [{ name: b.name, reason: b.reason, scope: b.scope }])
+  raise(req, res, [{ name: b.name, reason: b.reason ?? b.description, instructions: b.instructions, scope: b.scope, kind: b.kind, label: b.label, fields: b.fields }], { notAlias: b.not_alias === true })
 })
 
-// DELETE /api/objectives/:id/needs-secret/:name
-router.delete('/:id/needs-secret/:name', flagOn, workerOrOwner, (req: NeedsSecretRequest, res) => {
+// DELETE /api/objectives/:id/needs-secret/:name — withdraw a pending request that is
+// no longer needed (obj 902874). The card's own worker (session token), the card
+// owner or an admin. Exact name only; no secret is read or changed. A worker is
+// told to POST `request-secret`, so the same verb on that path withdraws too:
+// before, `DELETE …/request-secret/NAME` fell through to the login-only board
+// router and came back 401 "Authentication required" (card #902681).
+function withdraw(req: NeedsSecretRequest, res: Response): void {
   const objective = loadObjective(String(req.params.id))
   if (!objective) {
     res.status(404).json({ error: 'Objective not found' })
     return
   }
-  const next = pending(objective).filter(i => i.name !== req.params.name)
-  const updated = saveNeedsSecret(objective.id, next)
-  res.json({ needs_secret: updated.needs_secret })
-})
+  const name = String(req.params.name ?? '').trim()
+  if (!SECRET_NAME_RE.test(name)) {
+    res.status(400).json({ error: 'name must be a secret NAME like ACME_API_KEY' })
+    return
+  }
+  const actor = req.sessionObjectiveId ? 'worker' : req.user?.username ?? 'unknown'
+  const out = withdrawSecretRequests(objective, [name], actor)
+  res.json({ needs_secret: out.needs_secret, withdrawn: out.withdrawn })
+}
+router.delete('/:id/needs-secret/:name', flagOn, workerOrOwner, withdraw)
+router.delete('/:id/request-secret/:name', flagOn, workerOrOwner, withdraw)
+
+// GET /api/objectives/:id/needs-secret (also …/request-secret) — what is still
+// pending on the card, so a worker can check before it withdraws. Names and
+// reasons only; there is no value to return.
+function listPending(req: NeedsSecretRequest, res: Response): void {
+  const objective = loadObjective(String(req.params.id))
+  if (!objective) {
+    res.status(404).json({ error: 'Objective not found' })
+    return
+  }
+  res.json({ needs_secret: pending(objective) })
+}
+router.get('/:id/needs-secret', flagOn, workerOrOwnerRead, listPending)
+router.get('/:id/request-secret', flagOn, workerOrOwnerRead, listPending)
 
 /**
  * Who may type a value in: a human signed in to the web UI (httpOnly cookie) —
@@ -268,6 +392,22 @@ function ownerWrite(req: AuthRequest, res: Response, mode: 'fill' | 'add'): void
   const name = typeof req.body?.name === 'string' ? req.body.name.trim() : ''
   const value = typeof req.body?.value === 'string' ? req.body.value : ''
   const items = pending(objective)
+  // obj 902617: a login form answers with {values: {FIELD: value}}; each field is its own secret.
+  const asked = items.find(i => i.name === name)
+  let entries: Array<{ name: string; value: string }> | undefined
+  if (asked?.kind === 'login' && asked.fields?.length) {
+    const values = req.body?.values && typeof req.body.values === 'object' ? (req.body.values as Record<string, unknown>) : {}
+    entries = []
+    for (const f of asked.fields) {
+      const v = typeof values[f.key] === 'string' ? (values[f.key] as string).trim() : ''
+      if (!v) {
+        if (f.optional) continue
+        res.status(400).json({ error: `${f.label} is required` })
+        return
+      }
+      entries.push({ name: secretEntryStoreName(name, 'login', f.key), value: v })
+    }
+  }
   const requestedScope = items.find(i => i.name === name)?.scope
   const scope = req.body?.scope === undefined ? (requestedScope ?? 'workspace') : parseRequestScope(req.body.scope)
   if (!scope) {
@@ -292,12 +432,14 @@ function ownerWrite(req: AuthRequest, res: Response, mode: 'fill' | 'add'): void
     actorLabel: req.user!.username,
     via: null,
     notifyUnrequested: mode === 'add' && req.body?.notify !== false,
+    ...(entries ? { entries } : {}),
   })
   if (!out.ok) {
     res.status(out.status).json({ error: out.error })
     return
   }
-  res.json(out)
+  // obj 902617: the "Saved" bubble shows a masked tail of a token, never more.
+  res.json({ ...out, tail: entries ? null : maskedTail(value) })
 }
 
 // POST /api/objectives/:id/needs-secret/fill  { name, value, scope? } — the popup.
@@ -309,6 +451,65 @@ router.post('/:id/needs-secret/fill', flagOn, requireAuth, (req: AuthRequest, re
 // from any card chat, with or without a pending request.
 router.post('/:id/secrets', flagOn, requireAuth, (req: AuthRequest, res) => {
   ownerWrite(req, res, 'add')
+})
+
+// POST /api/objectives/:id/needs-secret/:name/allow — obj 902882. A pending name that
+// is already SAVED for the card's workspace or owner, but the card's agent may not hold
+// it, is not a "paste the value" ask: one admin click adds exactly ONE agent env allow
+// row for this card's agent and name, then the sweep clears the request (on this card
+// and on every other card the row now covers). The name may be pending on the card or
+// on a decision's secret form; the admin-in-the-browser wall is the gate. An admin signed in in the browser only
+// (agent key, Bearer token, card session = 403). No value is read, shown or logged.
+router.post('/:id/needs-secret/:name/allow', flagOn, requireAuth, requireBrowserAdmin, (req: AuthRequest, res) => {
+  const objective = loadObjective(String(req.params.id))
+  if (!objective || (objective as Objective & { deleted_at?: string | null }).deleted_at) {
+    res.status(404).json({ error: 'Objective not found' })
+    return
+  }
+  const name = String(req.params.name ?? '')
+  if (!SECRET_NAME_RE.test(name)) {
+    res.status(400).json({ error: 'name must be an UPPER_SNAKE_CASE secret name' })
+    return
+  }
+  const holdsNow = () => safeCall(() => cardHoldsSecret(objective)(name)) === true
+  if (!holdsNow()) {
+    if (!secretSavedForCard(objective, name)) {
+      res.status(409).json({ error: `${name} is not saved for this card's workspace or owner, so there is nothing to allow. Save it once in the card's form.`, code: 'not_saved' })
+      return
+    }
+    const subject = cardAllowlistSubject(objective)
+    if (!subject) {
+      res.status(409).json({ error: "This card's agent cannot be given a single allow entry. Use Settings → Secrets → Shared → Agent env access.", code: 'no_subject' })
+      return
+    }
+    let added = false
+    try {
+      added = addAllowlistEntry('agent', subject, name, req.user!.id, 'needs_you_allow')
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message.slice(0, 200) })
+      return
+    }
+    if (!holdsNow()) {
+      // The bot's own pack denies this name: an allow row cannot widen it, so leave nothing behind.
+      if (added) safeCall(() => removeAllowlistEntry('agent', subject, name, req.user!.id, 'needs_you_allow_undo'))
+      res.status(409).json({ error: `${name} is blocked for this card's agent by its own secret list, so allowing it here would not help.`, code: 'pack_denies' })
+      return
+    }
+    logActivity({
+      project: objective.project || 'operationkit',
+      workspace: objective.workspace,
+      objective_id: objective.id,
+      event_type: 'decision',
+      title: `${req.user!.username} allowed agent ${subject} to use the saved ${name}`,
+      metadata: { kind: 'secret_request_allowed', secret_name: name, subject, added, by: req.user!.username },
+    })
+    const swept = sweepSatisfiedSecretRequests(getDb())
+    res.json({ ok: true, name, subject, added, cleared: swept.cleared, needs_secret: pending(loadObjective(String(objective.id))!) })
+    return
+  }
+  // Already held (allowed a moment ago, or by another path): just let the sweep clear it.
+  const swept = sweepSatisfiedSecretRequests(getDb())
+  res.json({ ok: true, name, subject: null, added: false, cleared: swept.cleared, needs_secret: pending(loadObjective(String(objective.id))!) })
 })
 
 function controlUser(req: AuthRequest) {

@@ -350,6 +350,20 @@ The installer:
 At the end it prints a time for each step and the total. Keep them for the
 report.
 
+**If the install stops**, it ends with a box like this:
+
+```
+  ┏━ The install stopped (exit code 1).
+  ┃  Where:   4. Building the app image and the session sandbox image
+  ┃  Why:     the STOP or error line just above this box says what went wrong.
+  ┃  Safe?    Yes. Nothing is lost, and running the same command again is safe: …
+```
+
+Read the line just above the box, look it up in
+[When something goes wrong](#when-something-goes-wrong), fix it and run the same
+command again. Every step checks what is already there, so a second run carries on
+where the first one stopped. Exit code `28` means the disk is too full.
+
 ### Step 7: Connect Claude for the AI workers (👤 You, 2 minutes)
 
 *Skip this step if the client uses an API key that you handed over in step 5.*
@@ -426,6 +440,14 @@ Every line must say **PASS**. It checks that:
   it match the ones pinned in the code. The installer and `install/update.sh`
   build it for you; if this fails, re-run `install/update.sh`. Without it cards
   still run, in the plain sandbox and with no browser.
+- **the browser works**: the `ok-card-browser` container that AI reviews and
+  chat bots use restarts on its own after a reboot, is healthy, has its memory
+  cap and the saved logins, and a real smoke test passes: the app opens a
+  page in it and reads the title (`PASS card browser smoke test: opened … and
+  read its title "…"`). **Settings → Browser** shows the same thing (running,
+  last check, Check now). Nothing to set up; `install/update.sh` brings it up on
+  an older install and never touches the saved logins (they live in the app's
+  data folder, `card-browser/`).
 
 The test card is a **throw-away**: its title carries a per-run marker (so the
 board's duplicate-title guard never refuses it on a second run) and verify
@@ -455,7 +477,8 @@ they want to use it, they read it in their own terminal
 (`ssh -t root@<IP address> cat /opt/operationkit/secrets/first-admin-setup-password`)
 and sign in with the admin username and it. **It stops working after 72 hours**,
 whether or not anybody used it. To issue a new one:
-`bash install/admin-password.sh --config client.conf`. On an install *without*
+`bash install/admin-password.sh --config client.conf`. It only issues the
+password: no workspace or agent is created, archived or re-seeded. On an install *without*
 one login, the same password must be replaced with a real one (12+ characters)
 before anything else in the app works.
 
@@ -917,23 +940,58 @@ kept.
 
 ## Updating
 
-**Updates are manual: nothing pulls new Operation Kit code by itself.** The automatic updates the
-installer switches on are Ubuntu's security patches for the operating system only. To hear about new
-versions, watch <https://github.com/Axia-Growth/OperationKit> on GitHub and read
-[CHANGELOG.md](CHANGELOG.md). To see what is waiting:
-`ssh SERVER 'cd /opt/operationkit-src && sudo git -c safe.directory="*" fetch -q origin main && git -c safe.directory="*" log --oneline HEAD..origin/main'`.
+**Nothing updates by itself.** A person runs one command on the server when they
+choose to. (The automatic updates the installer switches on are Ubuntu's security
+patches for the operating system only.)
+
+### Is there a newer version?
+
+- **In the app:** admins see **Update available** in the sidebar, and a card at the
+  bottom of **System** with the exact command for this server and a link to what
+  changed. The app asks GitHub about once every 6 hours, reading only public
+  information (the repository and branch this server was cloned from), and never
+  changes anything. Turn it off with `UPDATE_CHECK="off"` in `client.conf`, then
+  re-run the installer.
+- **On the server** (lists what is new and changes nothing):
+
+  ```bash
+  ssh SERVER 'sudo bash /opt/operationkit-src/install/update.sh --check'
+  ```
+
+- **On GitHub:** watch <https://github.com/Axia-Growth/OperationKit> and read
+  [CHANGELOG.md](CHANGELOG.md).
+
+### Update in one command
+
+Do it **when no cards are running**: the app restarts once and running sessions are
+cut off. It takes about 10 minutes and backs everything up first.
 
 ```bash
-ssh SERVER 'sudo bash /opt/operationkit-src/install/update.sh --config /opt/operationkit-src/client.conf'
-# a specific version:  … update.sh --config … --ref v1.4.0     (a tag, branch or commit)
+ssh SERVER 'sudo bash /opt/operationkit-src/install/update.sh'
 ```
+
+That is the whole update. It finds `client.conf` in the code folder by itself
+(pass `--config <file>` if you keep it somewhere else). To install a specific
+version instead of the newest: `… update.sh --ref v1.4.0` (a tag, branch or commit).
+
+If it stops, the last lines say where and what to do next, the old version is kept,
+and the rollback steps are printed. Fix what the message says and run the same
+command again.
 
 `install/update.sh`:
 
+0. **Checks the free disk space** before it changes anything: room for the
+   pre-update backup (about the size of the last one) plus `DEPLOY_MIN_FREE_GB`
+   (default 10) for the new images, which are built beside the old ones. With less
+   it stops (exit code 28) and says how much is free, how much is needed and which
+   folders are the biggest.
 1. **Backs up first** into `/opt/operationkit/backups/pre-update-<time>/`: the
    database (SQLite online backup, then `PRAGMA integrity_check`), the seat
    logins (`cc-accounts`), `secrets/stack.env` and the rest of `secrets/`, and
-   `client.conf`.
+   `client.conf`. Then it removes all but the newest `BACKUP_KEEP_PRE_UPDATE`
+   (default 2, never fewer than 1) finished pre-update folders. The one it just
+   took and the newest finished one are never removed, and a folder left by a
+   run that died half way is never counted as one of the kept.
 2. **Keeps the running images** as `operationkit-app:pre-update-<time>` and
    `ok-jail:pre-update-<time>` (the newest 3 are kept, about 8 GB per version: plan about
    32 GB of disk for images plus about 8 GB of Docker build cache).
@@ -948,8 +1006,8 @@ ssh SERVER 'sudo bash /opt/operationkit-src/install/update.sh --config /opt/oper
    `pre-update-<time>` images as `:local`, optionally restore the pre-update
    backup, start the app. They are printed again if the install fails.
 
-Do it **when no cards are running**: the app restarts and running sessions are cut off. The first time, on an
-install older than this script, get it with
+The first time, on an install older than this script (or older than `--check` and
+the automatic `client.conf`), get the newest script with
 `sudo git -c safe.directory='*' -C /opt/operationkit-src pull` and then run it.
 
 ## Backups and restore
@@ -966,7 +1024,7 @@ It writes one folder, `/opt/operationkit/backups/nightly-<time>/` (root only):
 | `secrets.tar.gz` | `secrets/`: `secrets-kek` (and its copy in `stack.env`) is the key that decrypts the secrets stored in the database, so a restore needs both. Keep one more copy of `secrets-kek` somewhere you control, for example a password manager: without it no backup of the database can be read |
 | `client.conf`, `install.env`, `MANIFEST` | settings, and the commit + checksums of this backup |
 
-The newest `BACKUP_KEEP_LOCAL` (default 7) stay on the server. Log:
+The newest `BACKUP_KEEP_LOCAL` (default 4) stay on the server. Log:
 `/opt/operationkit/logs/backup.log`.
 
 **Is it running?** `sudo bash /opt/operationkit-src/install/backup.sh status --config /opt/operationkit-src/client.conf`
@@ -1087,7 +1145,11 @@ sudo bash install/backup.sh restore /opt/operationkit/backups/nightly-<time> --c
 
 It checks the folder against its `MANIFEST`, stops the app, moves the current
 database, data, home and secrets aside to `backups/pre-restore-<time>/`, puts the
-backup's back, and starts the app. A `pre-update-…` folder restores the
+backup's back, and starts the app. Before it stops the app it checks that the
+disk has room for one more copy of the current data, and stops if it does not.
+The `pre-restore-<time>/` folders are full copies: the newest
+`BACKUP_KEEP_PRE_RESTORE` (default 2) are kept, plus any younger than 7 days, and
+the next backup run removes older ones. A `pre-update-…` folder restores the
 database, seat logins and secrets but leaves home as it is, and so does a
 `nightly-…` folder made with `BACKUP_HOME="offsite"` (its home is in the bucket:
 `fetch` it, then restore the fetched folder).
@@ -1150,7 +1212,11 @@ off-site copy, empty `BACKUP_TARGET` and re-run `backup.sh install-cron`.
 1. **Add agents.** Sign in as the admin, open **Agents → Templates** and press **Add agent** on
    the starter templates the client wants (Personal assistant, Knowledge librarian, Operator).
    Each agent is one file; see [docs/agents/agent-file-format.md](docs/agents/agent-file-format.md).
-2. **Load the client's files.** **Knowledge base → Import files.** Excel, CSV, PDF and Word files
+2. **Teach it the client's business.** Follow
+   [Teach Operation Kit your business](docs/product/teach-your-business.md): the client opens the
+   **Operation Kit Dev** agent, lists where their knowledge lives (Notion, Google Drive, past AI
+   chats, call transcripts, files), connects or exports each one, and the agent builds the knowledge
+   base. Single files also go straight in with **Memory → Import files**. Excel, CSV, PDF and Word files
    become linked notes you can ask questions of. There is one knowledge base per install (no
    source to pick): on a standard install it is `data/knowledge-base/` in the install folder, one
    folder per workspace, and it is included in backups of `data/`. Search, agents and the MCP
@@ -1222,6 +1288,10 @@ They are harmless, and they make the next install faster.
 | `the zone '…' is not on this Cloudflare account` | Wrong `ZONE`, or the token's *Zone Resources* do not include it. |
 | `… already has a A record pointing somewhere else` | The address is in use. Pick another `DOMAIN`, or re-run `install/cloudflare.sh up --config client.conf --replace-dns` once the client confirms. |
 | `the app did not become healthy` | `docker logs --tail 100 command-center` |
+| update: `the code folder … has local edits to tracked files` | Someone changed files in `/opt/operationkit-src` by hand. Nothing was changed by the update. `git -C /opt/operationkit-src status` lists them; keep a copy of anything you need, undo them (`git -C /opt/operationkit-src checkout -- <file>`), run the update again. |
+| update: `could not get 'main' from origin` | The server cannot reach GitHub, or the `--ref` you gave does not exist. Check `curl -sI https://github.com` on the server, then run it again. |
+| update: `no config file` | `client.conf` is not in `/opt/operationkit-src/`. Pass `--config <path to client.conf>`. |
+| The app says **Update available** | Run the one command it shows (see [Updating](#updating)) when no cards are running. |
 | verify: `test card … no answer` | Claude is not connected (step 7), or the account is out of usage. |
 | verify: `no Claude seat can run a sandboxed session` | The only Claude seat cannot be used inside the sandbox (a CLI login made on the server), or none exists. Step 7, or **Settings → Seats → Add Claude seat**. |
 | claude-login: `Claude did not accept that code …` | Each code works once and expires within minutes. Open the **same link** again (good for 10 minutes), sign in, and paste the **new** code. Paste junk from the terminal (CR, bracketed-paste `ESC[200~`, spaces, quotes) is removed automatically. The reason in `[…]` is Claude's own. |

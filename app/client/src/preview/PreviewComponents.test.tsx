@@ -22,7 +22,7 @@ describe('components preview (obj 902310)', () => {
     expect(scope('light').style.getPropertyValue('--accent-solid')).toBe('')
     for (const k of ['light', 'dark', 'clay', 'clay-dark']) {
       const text = scope(k).textContent!
-      for (const title of ['Logo', 'Icons', 'Avatar', 'Status chip', 'Button', 'Input', 'Tab', 'Composer', 'Chat message', 'Decision item and decision card', 'Board card', 'Loop feed item', 'Timeline rows', 'Table row', 'Card drawer', 'Confirm modal', 'Empty state', 'Toast']) {
+      for (const title of ['Logo', 'Icons', 'Avatar', 'Status chip', 'Button', 'Input', 'Tab', 'Composer', 'Chat message', 'Decision item and decision card', 'Board card', 'Goal feed item', 'Timeline rows', 'Table row', 'Card drawer', 'Confirm modal', 'Empty state', 'Toast']) {
         expect(text, `${k}: ${title}`).toContain(title)
       }
       expect(scope(k).querySelectorAll('[data-testid="loop-goal"]').length).toBe(4)

@@ -6,6 +6,7 @@
  * Imports startSession / ensureUser / etc. from the facade. Circular ESM is
  * runtime-safe: these functions run after module init (same pattern as session-death).
  */
+import { buildPreviousRunBlock } from './session-end-reason.js'
 import fs from 'fs'
 import { redactForStorage } from './secret-redaction.js'
 import path from 'path'
@@ -79,6 +80,8 @@ import {
 } from './session-manager.js'
 import { resolveWriteWorkspace } from './workspaces.js'
 import { appendTranscriptSync, readTranscriptSync } from './jail-path-guard.js'
+import { enforceGithubAccessForSpawn } from './card-access-preflight.js'
+import { refreshGithubPush } from './card-github-guard.js'
 
 function transcriptCwd(jsonlPath: string): string | null {
   try {
@@ -195,6 +198,32 @@ export function recordFollowUpInJsonl(sessionId: string, message: string, jsonlP
 const WORKER_SESSION_ID = /^cc-\d+-\d+$/
 
 /**
+ * obj 902752 — a follow-up that could not find a seat (every account of this
+ * engine busy/exhausted — e.g. an exclusive `cli_login` seat like Antigravity
+ * or Codex already in use) used to RETURN `sessionId` exactly like a real
+ * spawn. `enqueueSession(objective.id)` queues it in the account-router, but
+ * every caller then wrote `status = 'working'` as if a process had started.
+ * If the card was already `working` (the common follow-up case), the queue
+ * drain's later `PATCH … {status:'working'}` is a no-op (`working → working`
+ * is `workingStartAction`'s `noop`), so the queued follow-up is never actually
+ * redelivered once a seat frees up — and `findUnansweredFollowUps` sees no
+ * reply, retries a few times, then gives up with "the agent did not start".
+ *
+ * Throwing this (instead of returning) lets a caller tell "queued, nothing
+ * spawned" apart from "spawned" and react — never flip the card to `working`.
+ * `sessionId` is the follow-up's resolved session id (same value the silent
+ * path used to return), so a caller can still log/display it.
+ */
+export class FollowUpQueuedError extends Error {
+  readonly sessionId: string
+  constructor(sessionId: string, message: string) {
+    super(message)
+    this.name = 'FollowUpQueuedError'
+    this.sessionId = sessionId
+  }
+}
+
+/**
  * obj 718944 — the text a session actually receives for a follow-up. With
  * settings.verified_sender_stamps on: server stamp on line 1, body neutralised;
  * a caller that passed no sender reads as SYSTEM, never as the owner. Off: the
@@ -221,6 +250,34 @@ export function sendFollowUp(
   } catch (err) {
     // obj 901151: a fresh-prompt respawn that failed gives its claimed answers back.
     releasePendingAnswers(getDb(), objective.id)
+    throw err
+  }
+}
+
+/**
+ * obj 902752 — `sendFollowUp` wrapped with the same respawn hold
+ * `objectives-output.ts`'s deferred spawn already takes (`holdPollerForRespawn`):
+ * acquired BEFORE the call, released with `respawnHoldGraceMs()` on success,
+ * released immediately on failure (including a `FollowUpQueuedError`, where
+ * nothing is spawning and the poller must not be held). Every follow-up
+ * respawn caller other than objectives-output.ts's own (already held) should
+ * go through this instead of calling `sendFollowUp` bare — otherwise a
+ * liveness snapshot taken before the spawn lands can read the session as dead
+ * and race `handleSessionDeath` (`cleanupJailHome`) against the respawn.
+ */
+export function sendFollowUpHeld(
+  sessionId: string,
+  message: string,
+  objective: Objective,
+  opts?: { skipJsonl?: boolean; sender?: MessageSender; sessionTextOverride?: string },
+): string {
+  const release = holdPollerForRespawn(sessionId)
+  try {
+    const result = sendFollowUp(sessionId, message, objective, opts)
+    release(respawnHoldGraceMs())
+    return result
+  } catch (err) {
+    release()
     throw err
   }
 }
@@ -275,6 +332,16 @@ function sendFollowUpInner(
   // cost ceiling (explicit, or the per-effort default) before any side effect.
   // The dead session's transcript is final, so it is measured directly.
   assertSpawnWithinCeiling(getDb(), objective, 'respawn', () => computeLiveObjectiveSpend(objective.id, [sessionId]))
+
+  // obj 904732 — a PR card with no GitHub push access or no git identity is
+  // blocked here too, not only in startSession: every follow-up, card wake,
+  // retry, resume and decision restart respawns through this function. Throws
+  // CardAccessBlockedError before any side effect (nothing written, nothing spawned).
+  // Planner sessions write no commits and are left alone.
+  if (!isPlannerSession) {
+    enforceGithubAccessForSpawn(objective)
+    void refreshGithubPush(getDb(), objective)
+  }
 
   // obj 715699 — one live session per card. The respawn path used to take no lease,
   // so a follow-up addressed to an older worker session id while a NEWER session of
@@ -402,7 +469,9 @@ function sendFollowUpInner(
       }
       console.log(`[session-manager] No healthy ${engine} seat for follow-up ${sessionId} (original ${accountId || 'none'}), enqueueing`)
       enqueueSession(objective.id)
-      return sessionId
+      // obj 902752: queued, nothing spawned — never return as if it had. See
+      // FollowUpQueuedError for why a silent return stranded the card.
+      throw new FollowUpQueuedError(sessionId, `No healthy ${SEAT_KIND_NAME[engine]} seat for follow-up ${sessionId} — queued for auto-retry once one frees up.`)
     }
     if (choice.rerouted) {
       console.log(`[session-manager] Seat ${accountId} is ${choice.parkedReason ? `parked (${choice.parkedReason})` : 'unavailable'} for follow-up ${sessionId}, re-picked ${choice.account.id}`)
@@ -421,6 +490,13 @@ function sendFollowUpInner(
   // and extractObjectiveTurns skips the original spawn-prompt event so the
   // reconstructed basePrompt is not doubled inside <prior_conversation>.
   let prompt = sessionText
+  if (resumeSessionId) {
+    // obj 902605 — a resumed run whose last turn stopped early (out of memory,
+    // a limit, a crash) is told why before the new message.
+    let previousRun = ''
+    try { previousRun = buildPreviousRunBlock(getDb(), objective) } catch { previousRun = '' }
+    if (previousRun) prompt = `${previousRun}\n${sessionText}`
+  }
   if (!resumeSessionId) {
     const basePrompt = isPlannerSession ? buildPlannerPrompt(objective) : buildPrompt(objective)
     if (historyCapped && capDecision) {
@@ -554,6 +630,9 @@ export async function reopenObjective(objective: Objective): Promise<string> {
   }
 
   const sessionId = prior.session_id
+
+  // obj 904732 — before the lease and outcome writes below (sendFollowUp checks again).
+  enforceGithubAccessForSpawn(objective)
 
   // obj 900909 — reopening respawns the last thread; check the cost ceiling first.
   assertSpawnWithinCeiling(db, objective, 'respawn', () => computeLiveObjectiveSpend(objective.id, [sessionId]))

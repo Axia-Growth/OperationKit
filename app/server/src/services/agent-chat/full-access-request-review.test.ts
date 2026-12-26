@@ -173,9 +173,21 @@ describe('card_request_review (obj 901457)', () => {
     expect(await requestAiReview(getDb(), id, { spawnReviewer: spawn }, { dryRun: true })).toMatchObject({ ok: true, iteration: 3 })
   })
 
-  it('refuses a card that already has a verdict, has no PR, or is not in review', async () => {
+  it('refuses a card that already has a verdict or is not in review', async () => {
     await refused(card({ verdict: 'fail' }), /already has a review verdict \(fail\)/)
-    await refused(card({ pr: null }), /has no pull request linked/)
+    // obj 902852: a PASS on a card with no pull request is never reviewed again.
+    await refused(card({ pr: null, verdict: 'pass' }), /already has a review verdict \(pass\)/)
     await refused(card({ status: 'working' }), /it is working, not in review/)
+  })
+
+  // obj 902852: a card with no pull request is no longer a dead end.
+  it('a card with no pull request gets a reviewer: no verdict yet, or a failed one (the old verdict is not turned into a pass)', async () => {
+    const fresh = card({ pr: null })
+    await runChatTool(ctx(), 'card_request_review', { id: fresh })
+    expect(row(fresh)).toMatchObject({ status: 'ai_review', ai_review_verdict: null })
+
+    const failed = card({ pr: null, verdict: 'fail', iteration: 1 })
+    await runChatTool(ctx(), 'card_request_review', { id: failed })
+    expect(row(failed)).toMatchObject({ status: 'ai_review', ai_review_verdict: null })
   })
 })

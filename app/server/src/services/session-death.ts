@@ -7,7 +7,7 @@ import path from 'path'
 import type { Objective } from '@operationkit/shared'
 import { TRANSCRIPT_DIR } from '../config.js'
 import type { ActiveSession } from './session-registry.js'
-import { cleanupJailHome, recoverJailTranscript } from './jail-home.js'
+import { cleanupJailHome } from './jail-home.js'
 import { getDb } from '../db/index.js'
 import { DurableRetryCounter } from './session-retry-counters.js'
 import {
@@ -77,6 +77,11 @@ export interface SessionDeathResult {
    * (a max_turns result carries subtype `error_max_turns`, not a 429/529). (obj 1487)
    */
   turnsExhausted: boolean
+  /**
+   * obj 902852: an Antigravity run stopped at its per-run time limit
+   * (`--print-timeout`). Only a reason for the card; nothing restarts on it.
+   */
+  runTimedOut?: boolean
   /**
    * True when the death was an auth failure (401, or 403 "organization has
    * disabled Claude subscription access"). The account is already parked by
@@ -148,6 +153,10 @@ export function isMaxTurnsResultEvent(event: unknown): boolean {
   const e = event as Record<string, unknown>
   if (e.subtype === 'error_max_turns') return true
   if (e.terminal_reason === 'max_turns') return true
+  // obj 902852: the Grok CLI gets the same `--max-turns` flag (session-spawn-command.ts)
+  // and ends its stream with `{"type":"end","stopReason":…}`. Its stop reasons are
+  // the Agent Client Protocol's, where the turn cap is `max_turn_requests`.
+  if (e.type === 'end' && typeof e.stopReason === 'string' && /^max[_-]?turn/i.test(e.stopReason)) return true
   if (e.type === 'result' || e.type === 'error') {
     const text =
       (typeof e.result === 'string' && e.result) ||
@@ -170,6 +179,37 @@ export function detectTurnsExhausted(lines: string[]): boolean {
   for (const line of lines) {
     try {
       if (isMaxTurnsResultEvent(JSON.parse(line))) return true
+    } catch {}
+  }
+  return false
+}
+
+/**
+ * obj 902852. Pure predicate: did an Antigravity (`agy`) run stop at its
+ * per-run time limit (`--print-timeout`)? agy has no turn cap, so that timeout is
+ * its only per-run hard stop. Its terminal line is
+ * `{"event":"result","result":{status,error,…}}`; a timeout is a non-SUCCESS
+ * status whose status or error text says so. Read tolerantly (the exact wording
+ * is agy's) and used ONLY to give the card a truthful reason, never to restart
+ * anything.
+ */
+export function isRunTimeLimitEvent(event: unknown): boolean {
+  if (!event || typeof event !== 'object') return false
+  const e = event as Record<string, unknown>
+  if (e.event !== 'result' || e.type !== undefined) return false
+  const r = (e.result && typeof e.result === 'object' ? e.result : {}) as Record<string, unknown>
+  const status = typeof r.status === 'string' ? r.status : ''
+  if (status === 'SUCCESS') return false
+  const error = typeof r.error === 'string' ? r.error : ''
+  return /time.?out|timed.?out|time limit|deadline/i.test(`${status} ${error}`)
+}
+
+/** Pure: scan a spawn segment's tail for {@link isRunTimeLimitEvent}. Never throws. */
+export function detectRunTimeLimit(lines: string[]): boolean {
+  if (!Array.isArray(lines)) return false
+  for (const line of lines) {
+    try {
+      if (isRunTimeLimitEvent(JSON.parse(line))) return true
     } catch {}
   }
   return false
@@ -254,21 +294,18 @@ export function handleSessionDeath(sessionId: string): SessionDeathResult {
   markDeathHandled(sessionId)
 
   const { accountId, jsonlPath, logPath, objective } = session
-  // The session is over, so nothing writes its jail transcripts any more. If the
-  // canonical file is a prompt-only stub while the jail home holds the real run
-  // (the symlink was never made, or was replaced by a copy), pull the output in
-  // BEFORE the scans below read it: they would otherwise count 0 tools and the
-  // card would be blocked as session_no_output. No-op for non-jail sessions.
-  for (const p of [jsonlPath, logPath]) {
-    try { recoverJailTranscript(p) } catch (err) { console.warn(`[session-manager] could not recover jail transcript ${p}:`, (err as Error).message) }
-  }
   let limitHit = false
   let spendCapHit = false
   let overloaded = false
   let turnsExhausted = false
+  let runTimedOut = false
   let authFailed = false
   let authReason: AuthParkReason | null = null
   let toolCalls = 0
+  // False until the transcript is read below; an unreadable transcript counts
+  // as "no output" for the jail cleanup, so its files are kept, not deleted.
+  let transcriptRead = false
+  let hasResult = false
 
   // Capture the Claude CLI session id for native --resume follow-ups, and
   // scan the finished turn for refusal / fallback-model telemetry.
@@ -395,7 +432,11 @@ export function handleSessionDeath(sessionId: string): SessionDeathResult {
     const segOffset = spawnSegmentOffset.get(sessionId)
     const tail = (segOffset != null ? allLines.slice(segOffset) : allLines).slice(-5)
     turnsExhausted = detectTurnsExhausted(tail)
-    toolCalls = countToolCalls(segOffset != null ? allLines.slice(segOffset) : allLines)
+    runTimedOut = !turnsExhausted && detectRunTimeLimit(tail)
+    const segment = segOffset != null ? allLines.slice(segOffset) : allLines
+    toolCalls = countToolCalls(segment)
+    hasResult = segment.some(l => l.includes('"type":"result"'))
+    transcriptRead = true
     if (turnsExhausted) {
       console.log(`[session-manager] max_turns terminal exit detected on session death for ${sessionId} — eligible for bounded auto-continue`)
     }
@@ -435,7 +476,7 @@ export function handleSessionDeath(sessionId: string): SessionDeathResult {
   // step would take the card's own evidence with it. Best-effort throughout —
   // a cleanup problem must never stop a session from ending.
   try {
-    cleanupJailHome(sessionId, { transcriptPaths: [jsonlPath, logPath] })
+    cleanupJailHome(sessionId, { transcriptPaths: [jsonlPath, logPath], noOutput: !transcriptRead || (toolCalls === 0 && !hasResult) })
   } catch (err) {
     console.warn(`[session-manager] jail-home cleanup failed for ${sessionId}:`, (err as Error).message)
   }
@@ -455,7 +496,7 @@ export function handleSessionDeath(sessionId: string): SessionDeathResult {
   // session is progressing, so a later max_turns starts its continue budget
   // fresh. Only consecutive max_turns deaths accumulate toward the bound.
   if (!turnsExhausted) turnsContinueCounts.delete(sessionId)
-  return { limitHit, spendCapHit, overloaded, turnsExhausted, authFailed, authReason, toolCalls, accountId: accountId ?? null }
+  return { limitHit, spendCapHit, overloaded, turnsExhausted, runTimedOut, authFailed, authReason, toolCalls, accountId: accountId ?? null }
 }
 
 // Restart-durable (obj 900911): a deploy no longer hands a looping session a

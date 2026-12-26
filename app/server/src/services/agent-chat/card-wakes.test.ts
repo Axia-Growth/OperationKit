@@ -142,11 +142,13 @@ beforeEach(() => {
      DELETE FROM agent_chat_messages;
      DELETE FROM agent_chat_threads;
      DELETE FROM bot_card_wake_self_actions;
-     DELETE FROM settings WHERE key IN ('${wh.CURSOR_SETTING}', '${routing.CARD_WAKES_ENABLED_SETTING}', '${routing.CARD_WAKE_DEBOUNCE_SETTING}', '${routing.CARD_WAKE_TOOLS_SETTING}');`,
+     DELETE FROM settings WHERE key IN ('${wh.CURSOR_SETTING}', '${routing.CARD_WAKES_ENABLED_SETTING}', '${routing.CARD_WAKE_DEBOUNCE_SETTING}', '${routing.CARD_WAKE_TOOLS_SETTING}', '${routing.CARD_WAKE_POST_TO_CHAT_SETTING}');`,
   )
   // obj 901394 added a debounce and widened the tool scope (card-wakes-closeout.test.ts).
   // This file keeps proving the obj 901328 scope: no wait, own-card tools only.
-  getDb().prepare("INSERT INTO settings (key, value) VALUES (?, '0'), (?, 'own_cards')").run(routing.CARD_WAKE_DEBOUNCE_SETTING, routing.CARD_WAKE_TOOLS_SETTING)
+  // obj 902818 defaulted post-to-chat OFF; this file is about routing/tool scope, not
+  // that default, so it pins the row on to keep testing the main-chat answer path.
+  getDb().prepare("INSERT INTO settings (key, value) VALUES (?, '0'), (?, 'own_cards'), (?, '1')").run(routing.CARD_WAKE_DEBOUNCE_SETTING, routing.CARD_WAKE_TOOLS_SETTING, routing.CARD_WAKE_POST_TO_CHAT_SETTING)
   hostCalls.length = 0
   enqueue() // anchor the cursor at head
 })
@@ -343,19 +345,32 @@ describe('4. Grok-external fallback — the webhook path is unchanged', () => {
     expect(JSON.parse(deliveriesFor(ext)[0].payload).owner_bot).toBe('Buy-Side Client Success')
   })
 
-  it('same folding as the own-card gate: with no install slug map, "Example CTO" is the Grok CTO (no chat slug) and stays on the webhook', async () => {
+  it('same folding as the own-card gate: with no install slug map, "Example CTO" is the installed example-cto agent (obj 902860), and with the automatic match off it stays on the webhook', async () => {
     const { botMayActOnOwnCard } = await import('../../lib/high-agency-wake-scope.js')
     const saved = one("SELECT value FROM settings WHERE key = 'bot_agent_slugs'").value
     getDb().prepare("DELETE FROM settings WHERE key = 'bot_agent_slugs'").run()
     try {
+      // Automatic match off: exactly the old behaviour. The role has no chat agent, so the webhook gets it.
+      getDb().prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('bot_registry_auto_roles', '0')").run()
+      const off = card({ ownerBot: 'Example CTO' })
+      expect(botMayActOnOwnCard({ slug: 'example-cto', workspace: 'operationkit' }, off, getDb())).toEqual({ ok: false, reason: 'not_owned' })
+      setStatus(off, 'review')
+      enqueue()
+      expect(wakesFor(off)).toHaveLength(0)
+      expect(deliveriesFor(off).map(d => d.key_id)).toEqual([cosKey])
+
+      // On (the default): the one installed agent whose slug ends in -cto IS the CTO, so routing and the own-card gate agree.
+      getDb().prepare("DELETE FROM settings WHERE key = 'bot_registry_auto_roles'").run()
       const id = card({ ownerBot: 'Example CTO' })
-      // The 860 gate would not let example-cto act on it either: routing and scope agree.
-      expect(botMayActOnOwnCard({ slug: 'example-cto', workspace: 'operationkit' }, id, getDb())).toEqual({ ok: false, reason: 'not_owned' })
+      expect(botMayActOnOwnCard({ slug: 'example-cto', workspace: 'operationkit' }, id, getDb())).toEqual({ ok: true })
+      // ...but never for an approval: a merge check does not count an automatically matched role.
+      expect(botMayActOnOwnCard({ slug: 'example-cto', workspace: 'operationkit' }, id, getDb(), { approval: true })).toEqual({ ok: false, reason: 'not_owned' })
       setStatus(id, 'review')
       enqueue()
-      expect(wakesFor(id)).toHaveLength(0)
-      expect(deliveriesFor(id).map(d => d.key_id)).toEqual([cosKey])
+      expect(wakesFor(id)).toHaveLength(1)
+      expect(deliveriesFor(id)).toHaveLength(0)
     } finally {
+      getDb().prepare("DELETE FROM settings WHERE key = 'bot_registry_auto_roles'").run()
       getDb().prepare("INSERT INTO settings (key, value) VALUES ('bot_agent_slugs', ?)").run(saved)
     }
   })

@@ -135,4 +135,4 @@ poller must auto-close job cards). Approve on such a finished card a BOT owns (`
 `delivered` (`services/decision-delivery.ts`): recorded, posted to the bot's chat, and handed to the bot's next card
 session's prompt once (`takePendingAnswersBlock`): same workspace only, and an answer on a routine card (a High Agency
 wake) only to the next run of that routine. The prompt CLAIMS it; it is consumed only after the spawn really started
-(`confirmPendingAnswers`), and a failed spawn releases it. "Reopen and apply" stays optional and consumes the delivery.
+(`confirmPendingAnswers`), and a failed spawn releases it. No screen offers a reopen for a delivered answer (obj 902869): it leaves Needs you at once, and an open ask on a closed card is labelled "Card closed. Still waiting on your answer; it goes to <bot>." The decide route still accepts an explicit `reopen:true` for one, which consumes the delivery.

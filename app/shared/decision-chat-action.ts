@@ -66,6 +66,16 @@ export function nextSaysTypeInChat(next: string | null | undefined): boolean {
 }
 
 /**
+ * obj 902838: a deploy option may instead say the SERVER queues the deploy when
+ * the person picks it — true since a "Deploy now" answer from an admin in the
+ * browser queues the host-watcher deploy (services/decision-deploy.ts). If the
+ * server cannot, the outcome line says so plainly.
+ */
+export function nextSaysServerQueuesDeploy(next: string | null | undefined): boolean {
+  return /\bserver\b[^.;]{0,40}\b(?:queues?|starts?|runs?)\b[^.;]{0,30}\bdeploy/i.test(String(next ?? ''))
+}
+
+/**
  * The raise-time wording rule: every option that promises a deploy or merge
  * must say the person types the word in this chat. Returns one plain error per
  * offending option (empty = fine).
@@ -75,11 +85,13 @@ export function chatActionWordingErrors(options: Array<Pick<DecisionOption, 'lab
   ;(options ?? []).forEach((o, i) => {
     const acts = optionChatActions(o)
     if (!acts.length || nextSaysTypeInChat(o.next)) return
+    if (acts.length === 1 && acts[0] === 'deploy' && nextSaysServerQueuesDeploy(o.next)) return
     const key = o.key || String.fromCharCode(65 + i)
     const words = acts.join(' and ')
     errs.push(
       `option ${key} ("${String(o.label ?? '').slice(0, 60)}") promises a ${words}, but answering a decision cannot run one: ${words} runs only when the person types it in this chat. ` +
-        `Reword its next like: "You type ${acts[0]} in this chat and I run it."`,
+        `Reword its next like: "You type ${acts[0]} in this chat and I run it."` +
+        (acts.length === 1 && acts[0] === 'deploy' ? ' Or, for a deploy-now option: "The server queues the deploy when you pick this." Never promise a deploy on a later wake.' : ''),
     )
   })
   return errs
@@ -88,10 +100,11 @@ export function chatActionWordingErrors(options: Array<Pick<DecisionOption, 'lab
 /** The line the bot's chat gets when the person picks such an option. */
 export function chatActionLine(p: { action: ChatOnlyAction; optionKey: string; optionLabel: string; objectiveId: number | null; loopId?: number | null; decisionId: number }): string {
   const verb = p.action === 'deploy' ? 'Deploy' : 'Merge'
+  const label = String(p.optionLabel ?? '').replace(/\s+/g, ' ').trim()
   // obj 902219: a loop-only decision has no card.
   const on = p.objectiveId != null ? `card #${p.objectiveId}` : `loop L-${p.loopId ?? '?'}`
   return [
-    `You chose ${verb} (${p.optionKey}: ${p.optionLabel}) on decision #${p.decisionId}, ${on}. Type ${p.action} here to run it.`,
+    `You chose ${verb} (${p.optionKey}: ${label}) on decision #${p.decisionId}, ${on}. Type ${p.action} here to run it.`,
     `Nothing has run yet: a ${p.action} only runs from a message you type in this chat, not from the decision button.`,
   ].join(' ')
 }

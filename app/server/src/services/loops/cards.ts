@@ -12,10 +12,18 @@
  *  - New children join automatically: every card insert path calls
  *    {@link linkInheritedLoop} right after the INSERT. `link-inherited.guard.test.ts`
  *    lists those call sites and fails when an insert that sets `parent_id` skips it.
+ *  - Helpers (obj 902860, L-27 B7): an active helper bot of the loop may link
+ *    cards too, but only its OWN cards (`cardOwnerBot`) or a card it is filing
+ *    right now, never with `move`. It may unlink only a card it linked itself,
+ *    one card at a time. Everything else on the card list stays the owner's.
+ *    Being a helper grants nothing but this: the caller still has to pass the
+ *    workspace checks in `access.ts` before it gets here.
  */
 import type Database from 'better-sqlite3'
-import { LoopError, actorStamp, requireActive, requireLoop, requireOwnerOrPerson, getLoop, isActiveState, type LoopActor } from './core.js'
+import { LoopError, actorStamp, activeHelpers, requireActive, requireLoop, getLoop, isActiveState, type LoopActor } from './core.js'
+import type { LoopRow } from '../../../../shared/loops.js'
 import { appendLoopEvent } from './events.js'
+import { cardOwnerBot, ownerHasSlug } from '../bots/card-owner.js'
 
 type Db = Database.Database
 
@@ -28,6 +36,49 @@ export interface LinkCardsOptions {
   actor: LoopActor
   includeChildren?: boolean
   move?: boolean
+  /**
+   * The named cards were filed by this actor in this same transaction
+   * (create_objective / repo_session_start with `loop_id`). A helper bot may
+   * link such a card whatever persona works it. Set only by the filing paths.
+   */
+  filedByActor?: boolean
+  /** Test seam: does the helper bot own this card? Default: the one ownership rule. */
+  helperOwnsCard?: (cardId: number, slug: string) => boolean
+}
+
+/** How a bot stands on a loop: its owner, an active helper, or neither. */
+export type LoopBotRole = 'owner' | 'helper' | null
+
+export function loopBotRole(db: Db, loop: Pick<LoopRow, 'id' | 'owner_bot'>, slug: string): LoopBotRole {
+  if (slug === loop.owner_bot) return 'owner'
+  return activeHelpers(db, loop.id).includes(slug) ? 'helper' : null
+}
+
+/**
+ * Who may change a loop's card list: a person, the system, the owner bot, or an
+ * active helper bot (with the helper limits the callers apply). Returns the
+ * bot's role, or null for a person / the system.
+ */
+function requireCardListActor(db: Db, loop: LoopRow, actor: LoopActor, what: string): LoopBotRole {
+  if (actor.type !== 'bot') return null
+  const role = loopBotRole(db, loop, actor.slug)
+  if (!role) {
+    throw new LoopError('not_owner', `Only the owner bot (${loop.owner_bot}) or a helper of L-${loop.id} may ${what} on it`)
+  }
+  return role
+}
+
+function defaultHelperOwnsCard(db: Db): (cardId: number, slug: string) => boolean {
+  return (cardId, slug) => {
+    try {
+      const card = db.prepare('SELECT id, owner_bot, agent_context FROM objectives WHERE id = ?').get(cardId) as
+        | { id: number; owner_bot: string | null; agent_context: string | null }
+        | undefined
+      return !!card && ownerHasSlug(cardOwnerBot(card, db), slug)
+    } catch {
+      return false // an unreadable owner is never the helper's card
+    }
+  }
 }
 
 export interface LinkCardsResult {
@@ -99,7 +150,12 @@ export function linkCards(db: Db, loopId: number, cardIdsRaw: unknown, opts: Lin
   return db.transaction((): LinkCardsResult => {
     const loop = requireLoop(db, loopId)
     requireActive(loop)
-    requireOwnerOrPerson(loop, actor, 'link cards')
+    const role = requireCardListActor(db, loop, actor, 'link cards')
+    const helper = role === 'helper' && actor.type === 'bot' ? actor.slug : null
+    if (helper && opts.move) {
+      throw new LoopError('not_owner', `Only the owner bot (${loop.owner_bot}) may move a card into L-${loop.id} from another loop`)
+    }
+    const helperOwns = opts.helperOwnsCard ?? defaultHelperOwnsCard(db)
 
     const res: LinkCardsResult = { loop_id: loop.id, linked: [], already: [], inherited: [], skipped_children: [] }
     const cardInWs = db.prepare('SELECT id FROM objectives WHERE id = ? AND workspace = ?')
@@ -111,6 +167,9 @@ export function linkCards(db: Db, loopId: number, cardIdsRaw: unknown, opts: Lin
       if (!cardInWs.get(id, loop.workspace)) throw new LoopError('not_found', `Card #${id} not found`, { card_id: id })
       const current = loopIdOfCard(db, id)
       if (current === loop.id) { res.already.push(id); continue }
+      if (helper && !opts.filedByActor && !helperOwns(id, helper)) {
+        throw new LoopError('not_owner', `Card #${id} is not ${helper}'s own card. A helper links only cards it files or owns; the owner bot (${loop.owner_bot}) links the rest`, { card_id: id })
+      }
       if (current != null) {
         if (!opts.move) {
           throw new LoopError('card_in_other_loop', `Card #${id} is already in loop L-${current}`, { card_id: id, loop_id: current })
@@ -122,6 +181,7 @@ export function linkCards(db: Db, loopId: number, cardIdsRaw: unknown, opts: Lin
           throw new LoopError('not_allowed', `Card #${id} is in L-${current}, which ${actor.slug} does not own; a bot may only move a card between two loops it owns`, { card_id: id, loop_id: current })
         }
         db.prepare("UPDATE loop_cards SET loop_id = ?, linked_by = ?, inherited_from = NULL, linked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE objective_id = ?").run(loop.id, stamp, id)
+        syncOpenDecisionLoop(db, id, loop.id)
         appendLoopEvent(db, { loopId: current, actor, kind: 'card_unlinked', objectiveId: id, meta: { moved_to: loop.id } })
         movedFrom.set(id, current)
         res.linked.push(id)
@@ -180,8 +240,18 @@ export function unlinkCard(db: Db, loopId: number, cardId: number, opts: { actor
   return db.transaction((): UnlinkCardResult => {
     const loop = requireLoop(db, loopId)
     requireActive(loop)
-    requireOwnerOrPerson(loop, actor, 'unlink cards')
+    const role = requireCardListActor(db, loop, actor, 'unlink cards')
     if (loopIdOfCard(db, cardId) !== loop.id) throw new LoopError('not_found', `Card #${cardId} is not in L-${loop.id}`, { card_id: cardId })
+    if (role === 'helper') {
+      // A helper takes out only what it put in, one card at a time.
+      const link = db.prepare('SELECT linked_by FROM loop_cards WHERE objective_id = ?').get(cardId) as { linked_by: string | null } | undefined
+      if (link?.linked_by !== actorStamp(actor)) {
+        throw new LoopError('not_owner', `Card #${cardId} was not linked by you. Only the owner bot (${loop.owner_bot}) may unlink a card another bot or a person linked`, { card_id: cardId })
+      }
+      if (opts.includeChildren) {
+        throw new LoopError('not_owner', `Only the owner bot (${loop.owner_bot}) may unlink a card together with its children`, { card_id: cardId })
+      }
+    }
     const out: number[] = [cardId]
     if (opts.includeChildren) {
       for (const child of descendants(db, cardId, loop.workspace)) {
@@ -189,13 +259,23 @@ export function unlinkCard(db: Db, loopId: number, cardId: number, opts: { actor
       }
     }
     const del = db.prepare('DELETE FROM loop_cards WHERE objective_id = ? AND loop_id = ?')
-    for (const id of out) del.run(id, loop.id)
+    for (const id of out) {
+      del.run(id, loop.id)
+      syncOpenDecisionLoop(db, id, null)
+    }
     appendLoopEvent(db, { loopId: loop.id, actor, kind: 'card_unlinked', objectiveId: cardId, meta: out.length > 1 ? { children: out.slice(1) } : null })
     return { loop_id: loop.id, unlinked: out }
   })()
 }
 
 let warnedInherit = false
+
+/** obj 902783: keep open card decisions' `loop_id` in sync when a card moves or leaves a loop. */
+function syncOpenDecisionLoop(db: Db, objectiveId: number, loopId: number | null): void {
+  try {
+    db.prepare("UPDATE decisions SET loop_id = ?, updated_at = datetime('now') WHERE objective_id = ? AND state = 'open'").run(loopId, objectiveId)
+  } catch { /* decisions table or loop_id column absent in minimal test fixtures */ }
+}
 
 /**
  * A new card whose parent is in a loop joins the same loop (design §6,

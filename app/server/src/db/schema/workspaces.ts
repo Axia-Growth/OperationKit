@@ -43,6 +43,12 @@ export function initWorkspacesSchema(db: Database.Database): void {
   if (!wsCols.has('deleted_by')) {
     db.exec('ALTER TABLE workspaces ADD COLUMN deleted_by INTEGER')
   }
+  // obj 904925: the workspace charter — three short admin-written notes that
+  // go into this workspace's bot chat and card worker prompts
+  // (services/workspace-charter.ts). NULL = not set = nothing in any prompt.
+  for (const col of ['charter_owns', 'charter_never_touches', 'charter_source_of_truth']) {
+    if (!wsCols.has(col)) db.exec(`ALTER TABLE workspaces ADD COLUMN ${col} TEXT`)
+  }
 
   // obj 900803 (white-label): a fresh install starts with NO workspaces — the
   // first-run setup / Settings → Workspaces creates the operator's own. This used

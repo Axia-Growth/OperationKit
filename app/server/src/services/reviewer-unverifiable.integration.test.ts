@@ -6,7 +6,9 @@
  *
  * obj 902430 — the first such result starts ONE automatic re-review; the
  * re-review's own unverifiable result is handed to the card's owner bot
- * (never a person). The reviewer spawn is mocked: it writes the re-review's
+ * (never a person). obj 902852: a card with NO owner bot is the person's
+ * instead (nobody else would ever be woken for it), and either kind may be
+ * reviewed again on the same commit. The reviewer spawn is mocked: it writes the re-review's
  * transcript (by default the same tool calls again, so it is unverifiable too).
  */
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest'
@@ -148,14 +150,17 @@ function expectBlocked(id: number, kind: string) {
   // Parked for another review, never closed — even though a routine task's
   // blocked verdict would normally close it.
   expect(card.status).toBe('review')
-  expect(card.blocked_reason).toBe('reviewer-unverifiable')
+  // obj 902852: these fixtures have no owner bot, so the card is the person's:
+  // an ordinary blocked verdict (no bot handoff reason) with the reason on it.
+  expect(card.blocked_reason).toBeNull()
   expect(card.ai_review_findings).toContain('Verdict recorded as BLOCKED')
   expect(card.ai_review_findings).toContain(kind)
   // The reviewer's own evidence is kept below the note.
   expect(card.ai_review_findings).toContain('totals row')
   expect(reviewVerdictOf(id)).toBe('blocked')
-  // obj 902430: handed back for an independent review, after exactly one retry.
-  expect(card.ai_review_findings).toContain('independent review')
+  // obj 902430: handed on only after exactly one retry.
+  expect(card.ai_review_findings).toContain('This card needs you')
+  expect(card.ai_review_findings).toContain('ask for another AI review')
   expect(spawnReviewer).toHaveBeenCalledTimes(1)
 }
 
@@ -370,21 +375,77 @@ describe('obj 902430: an unverifiable review is retried once, then handed to the
     expect(mapObjective(fullCard(id)).current_owner!.needs_human).toBe(true)
   })
 
-  it('unowned card: still needs_human false and never handed to admin', async () => {
+  // obj 902852: before, this card was `needs_human: false` and Unassigned, so
+  // nobody was ever woken for it and it sat in review unseen (the dead end).
+  it('card with no owner bot: it is the person\'s, in Needs you, with the reason and the next step', async () => {
     const a = admin()
     const id = seed(TESTS_MISSING(), { assignee: a })
     await pollThroughRetry(id)
 
     const card = fullCard(id)
     expect(card.status).toBe('review')
-    expect(card.blocked_reason).toBe('reviewer-unverifiable')
+    expect(card.ai_review_verdict).toBe('blocked') // still not a pass, still not closed
+    expect(card.blocked_reason).toBeNull()
     expect(card.assigned_user_id).toBe(a)
     const owner = mapObjective(card).current_owner!
-    expect(owner.kind).toBe('unassigned')
-    expect(owner.needs_human).toBe(false)
-    expect(owner.humans).toEqual([])
-    expect(owner.tokens).not.toContain('admin')
-    expect(card.ai_review_findings).toContain('the bots in this workspace (no owner bot)')
+    expect(owner.kind).toBe('human')
+    expect(owner.needs_human).toBe(true)
+    expect(owner.humans).toEqual(['admin'])
+    expect(card.ai_review_findings).toContain('This card needs you')
+    expect(card.ai_review_findings).toContain('no owner agent')
+    const stageInput = { status: card.status, session_id: card.session_id, ai_review_verdict: card.ai_review_verdict, blocked_reason: card.blocked_reason, has_pr: false }
+    expect(reviewStageOf(stageInput)).toBe('review_escalated')
+    expect(needsYouReasons({ ...stageInput, spent_usd: 0, ceiling_usd: null })).not.toEqual([])
+    const handoff = getDb().prepare(
+      "SELECT title, metadata FROM activity_log WHERE objective_id = ? AND json_extract(metadata, '$.kind') = 'unverifiable_review_handoff'",
+    ).get(id) as { title: string; metadata: string }
+    expect(handoff.title).toBe('AI review could not check this card: it needs you')
+    expect(JSON.parse(handoff.metadata)).toMatchObject({ owner_bot: null, needs_human: true })
+  })
+
+  it.each([['owner bot', 'Operation Kit Dev'], ['no owner bot', undefined]])(
+    'way forward (%s): another AI review may be asked for on the same commit, a real reviewer runs, nothing passes by itself',
+    async (_label, ownerBot) => {
+      const { requestAiReview, recheckKindFor, RECHECK_REQUEST_CAP } = await import('./ai-review-backfill.js')
+      const HEAD_SHA = 'c'.repeat(40)
+      const id = seed(TESTS_MISSING(), { ownerBot })
+      await pollThroughRetry(id)
+      // The card has a pull request whose head is the commit the review read (a
+      // scheduled-task run is refused for other reasons, so this one is not one).
+      getDb().prepare('UPDATE objectives SET routine_id = NULL, pr_number = ?, pr_url = ?, ai_review_head_sha = ? WHERE id = ?')
+        .run(1200 + (ownerBot ? 1 : 2), `https://github.com/acme-co/widget-app/pull/${1200 + (ownerBot ? 1 : 2)}`, HEAD_SHA, id)
+      const parked = fullCard(id)
+      expect(parked).toMatchObject({ status: 'review', ai_review_verdict: 'blocked' })
+      expect(recheckKindFor(getDb(), parked as never)).toBe('reviewer_unverifiable')
+
+      const deps = { spawnReviewer: async () => `cc-${id}-recheck`, prHead: async () => HEAD_SHA, prState: async () => 'OPEN', headExec: async () => '' }
+      // The card sits at the bounce cap (2 rounds) because of the two unverifiable rounds; a capped caller is still let through.
+      const r = await requestAiReview(getDb(), id, deps, { requestedBy: 'bot:operation-kit-dev', maxIteration: 2 })
+      expect(r).toMatchObject({ ok: true, recheck: { kind: 'reviewer_unverifiable', verdict: 'blocked' }, iteration: 3 })
+      const after = fullCard(id)
+      // A reviewer is running: no verdict, not done, not passed.
+      expect(after).toMatchObject({ status: 'ai_review', ai_review_verdict: null, ai_review_session_id: `cc-${id}-recheck` })
+
+      // The repeat reviews of one commit are capped for a bot or key.
+      getDb().prepare("UPDATE objectives SET status = 'review', ai_review_verdict = 'blocked', blocked_reason = 'reviewer-unverifiable', ai_review_head_sha = ? WHERE id = ?").run(HEAD_SHA, id)
+      const second = await requestAiReview(getDb(), id, { ...deps, spawnReviewer: async () => `cc-${id}-recheck2` }, { requestedBy: 'bot:operation-kit-dev', maxIteration: 2 })
+      expect(second.ok).toBe(true)
+      getDb().prepare("UPDATE objectives SET status = 'review', ai_review_verdict = 'blocked', blocked_reason = 'reviewer-unverifiable', ai_review_head_sha = ? WHERE id = ?").run(HEAD_SHA, id)
+      const third = await requestAiReview(getDb(), id, deps, { requestedBy: 'bot:operation-kit-dev', maxIteration: 2 })
+      expect(third).toMatchObject({ ok: false, code: 'recheck_cap' })
+      expect(RECHECK_REQUEST_CAP).toBe(2)
+      // A person (no cap passed) is not held to it.
+      expect((await requestAiReview(getDb(), id, deps, { dryRun: true })).ok).toBe(true)
+    },
+  )
+
+  it('an ordinary blocked verdict on the same commit is still refused (same_head): only the unverifiable one is a recheck', async () => {
+    const { requestAiReview } = await import('./ai-review-backfill.js')
+    const HEAD_SHA = 'd'.repeat(40)
+    const id = seed([], { pr: { number: 1210, headSha: HEAD_SHA } })
+    getDb().prepare("UPDATE objectives SET routine_id = NULL, status = 'review', ai_review_verdict = 'blocked', blocked_reason = NULL, ai_review_head_sha = ? WHERE id = ?").run(HEAD_SHA, id)
+    const r = await requestAiReview(getDb(), id, { spawnReviewer: async () => 'never', prHead: async () => HEAD_SHA, prState: async () => 'OPEN' })
+    expect(r).toMatchObject({ ok: false, code: 'same_head' })
   })
 
   it('the re-review cannot start → handed to the owner bot at once (no second attempt)', async () => {

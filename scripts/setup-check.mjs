@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Dependency-free: run before npm ci. This command never installs or changes anything.
 import { spawnSync } from 'node:child_process'
-import { readFileSync, statfsSync } from 'node:fs'
+import { existsSync, readFileSync, statfsSync } from 'node:fs'
 import { availableParallelism, cpus, totalmem } from 'node:os'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -54,6 +54,7 @@ export function collectChecks({ mode = 'source', platform = process.platform,
     encoding: 'utf8', timeout: 10_000, windowsHide: true,
   }),
   resources = readResources,
+  installExists = () => existsSync('/opt/operationkit/secrets'),
 } = {}) {
   if (!['source', 'server'].includes(mode)) throw new Error('Unknown setup mode')
   const checks = []
@@ -75,6 +76,12 @@ export function collectChecks({ mode = 'source', platform = process.platform,
       supported ? '' : 'Run the installer on a fresh Ubuntu 24.04 host. For a trial without a domain, follow INSTALL.md: Test install without a domain.')
     add('node', 'info', 'Host Node version is not a server-installer prerequisite; the app image provides Node.')
     addCapacity(add, resources)
+    let installed = false
+    try { installed = platform === 'linux' && installExists() } catch { /* treated as not installed */ }
+    if (installed) {
+      add('existing-install', 'info', 'Operation Kit is already installed on this server (/opt/operationkit).',
+        'To move it to a newer version, do not install again: run sudo bash /opt/operationkit-src/install/update.sh (see what is new first with --check). INSTALL.md: Updating.')
+    }
   }
 
   let result
@@ -131,8 +138,8 @@ export function main(args = process.argv.slice(2)) {
       if (check.action) console.log(`  Next: ${check.action}`)
     }
     console.log(report.blocked
-      ? '\nResolve the blockers above before installing dependencies or starting the installer.'
-      : '\nPreliminary checks complete. Follow INSTALL.md; installation and credentials still need verification.')
+      ? '\nSomething above must be fixed first (the BLOCK lines say what). Fix it, then run this check again.'
+      : '\nNothing here blocks the install. Carry on with INSTALL.md; its last step (install/verify.sh) checks the finished install.')
   }
   return report.blocked ? 1 : 0
 }

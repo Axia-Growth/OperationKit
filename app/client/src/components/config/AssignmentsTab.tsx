@@ -8,7 +8,7 @@
  * from the DB-backed agent registry via useAgents(); free-text for skills). Backend at
  * /api/resource-assignments (obj-2388) — this UI only surfaces it.
  */
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { Plus, Trash2, KeyRound } from 'lucide-react'
 import {
   Card, CardHeader, Button, Alert, EmptyState, Skeleton, useConfirm, cn,
@@ -34,8 +34,16 @@ const RESOURCE_SCOPE_LABELS: Record<ResourceScopeType, string> = {
   user: 'User',
 }
 
+/** A person the picker offers (GET /admin/users). */
+export interface AssignableUser { id: number; username: string; email?: string | null; role?: string }
+
+/** How a person reads in the picker and in the list: their name, with the email when there is one. */
+export function userLabel(u: AssignableUser): string {
+  return u.email && u.email !== u.username ? `${u.username} (${u.email})` : u.username
+}
+
 /** Readable one-line label for an assignment's scope. */
-function scopeLabel(a: ResourceAssignment): string {
+function scopeLabel(a: ResourceAssignment, users: AssignableUser[] = []): string {
   switch (a.scopeType) {
     case 'global':
       return 'Everywhere'
@@ -44,7 +52,10 @@ function scopeLabel(a: ResourceAssignment): string {
     case 'project':
       return `Project: ${a.workspace ?? '—'} / ${a.project ?? '—'}`
     case 'user':
-      return `User #${a.userId ?? '—'}`
+    {
+      const u = users.find(x => x.id === a.userId)
+      return u ? `Person: ${u.username}` : `User #${a.userId ?? '—'}`
+    }
     default:
       return humanize(a.scopeType as string)
   }
@@ -74,6 +85,11 @@ export function AssignmentsTab() {
     }
   }, [agentsLoading, agentSlugs, agentId])
 
+  // obj 902853: the people on this install, for the Person picker.
+  const [users, setUsers] = useState<AssignableUser[]>([])
+  const [usersLoading, setUsersLoading] = useState(false)
+  const [usersError, setUsersError] = useState('')
+
   const [assignments, setAssignments] = useState<ResourceAssignment[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -82,6 +98,20 @@ export function AssignmentsTab() {
   const needsWorkspace = scopeType === 'workspace' || scopeType === 'project'
   const needsProject = scopeType === 'project'
   const needsUser = scopeType === 'user'
+
+  // Asked for once, the first time a person is needed (the picker, or a row scoped to a person).
+  const usersAsked = useRef(false)
+  const wantsUsers = needsUser || assignments.some(a => a.scopeType === 'user')
+  useEffect(() => {
+    if (!wantsUsers || usersAsked.current) return
+    usersAsked.current = true
+    setUsersLoading(true)
+    api
+      .get<AssignableUser[]>('/admin/users')
+      .then(list => setUsers(Array.isArray(list) ? list : []))
+      .catch(() => setUsersError('The list of people could not be loaded. Try again.'))
+      .finally(() => setUsersLoading(false))
+  }, [wantsUsers])
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -112,7 +142,7 @@ export function AssignmentsTab() {
     }
     if (needsWorkspace && !workspace) { setError('Select a workspace.'); return }
     if (needsProject && !project.trim()) { setError('Enter a project / repo.'); return }
-    if (needsUser && !userId.trim()) { setError('Enter a user ID.'); return }
+    if (needsUser && !userId.trim()) { setError('Pick a person.'); return }
 
     setCreating(true)
     try {
@@ -136,7 +166,7 @@ export function AssignmentsTab() {
   async function handleDelete(a: ResourceAssignment) {
     if (!(await confirm({
       title: 'Remove assignment?',
-      message: `${a.resourceType} '${a.resourceId}' will no longer be scoped to ${scopeLabel(a)}.`,
+      message: `${a.resourceType} '${a.resourceId}' will no longer be scoped to ${scopeLabel(a, users)}.`,
       confirmLabel: 'Remove',
       danger: true,
     }))) return
@@ -264,15 +294,20 @@ export function AssignmentsTab() {
 
           {needsUser && (
             <div>
-              <label htmlFor="assign-user" className="mb-1 block text-xs uppercase tracking-eyebrow text-fg-3">User ID</label>
-              <input
-                type="number"
+              {/* obj 902853: a person picker. This was a raw numeric User ID box. */}
+              <label htmlFor="assign-user" className="mb-1 block text-xs uppercase tracking-eyebrow text-fg-3">Person</label>
+              <Select
                 id="assign-user"
+                aria-label="Person"
                 value={userId}
-                onChange={e => setUserId(e.target.value)}
-                placeholder="e.g. 5"
-                className={cn(inputCls, 'w-28')}
-              />
+                onChange={v => setUserId(v)}
+              >
+                <option value="">{usersLoading ? 'Loading people…' : 'Pick a person'}</option>
+                {users.map(u => (
+                  <option key={u.id} value={String(u.id)}>{userLabel(u)}</option>
+                ))}
+              </Select>
+              {usersError && <p className="mt-1 text-xs text-fg-3">{usersError}</p>}
             </div>
           )}
 
@@ -319,7 +354,7 @@ export function AssignmentsTab() {
               {assignments.map(a => (
                 <tr key={a.id} className="border-b border-line last:border-b-0 hover:bg-surface-3">
                   <td className="px-4 py-2 font-mono text-fg-1">{a.resourceId}</td>
-                  <td className="px-4 py-2 text-xs text-fg-2">{scopeLabel(a)}</td>
+                  <td className="px-4 py-2 text-xs text-fg-2">{scopeLabel(a, users)}</td>
                   <td className="px-4 py-2 text-xs text-fg-3"><span title={formatDateTime(a.createdAt).title}>{formatDateTime(a.createdAt).label}</span></td>
                   <td className="px-4 py-2 text-right">
                     <Button variant="danger" size="sm" onClick={() => handleDelete(a)} leftIcon={<Trash2 className="h-3.5 w-3.5" />}>
