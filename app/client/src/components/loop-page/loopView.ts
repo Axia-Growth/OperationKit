@@ -8,9 +8,10 @@
  * on the server; nothing here re-decides a loop's status.
  */
 import { parseCardNumberQuery } from '../../../../shared/card-number'
-import type { LoopCardCounts, LoopCardGroup, LoopDisplayStatus, LoopOutcome, LoopState } from '../../../../shared/loops'
+import type { LoopCardCounts, LoopCardGroup, LoopCloseCards, LoopDisplayStatus, LoopOutcome, LoopState } from '../../../../shared/loops'
 import { BOTS_HANDLING_LABELS, type BotsHandlingKind } from '../../../../shared/person-ask'
 import type { ChipTone } from '../ui/StatusChip'
+import type { RuntimeWait } from '../../../../shared/runtime-wait'
 
 export interface LoopPrState {
   pr_number: number
@@ -30,6 +31,8 @@ export interface LoopCardView {
   bots_handling?: BotsHandlingKind | null
   /** obj 902452: the card's open answerable decisions; a Needs-you row shows them with their buttons. */
   decision_ids?: number[]
+  /** obj 902850: waiting on the system (seat busy, retry, disk), or null. */
+  runtime_wait?: RuntimeWait | null
   parent_id: number | null
   pr_url: string | null
   pr_number: number | null
@@ -79,6 +82,12 @@ export interface LoopDetail {
   health: 'ok' | 'stuck'
   stuck_reason: string | null
   stuck_since: string | null
+  /** obj 902669: where the loop is on the unstick path; `person` = no bot could take it. */
+  unstick_stage?: 'owner' | 'fallback' | 'handled' | 'person' | null
+  /** Why it needs a person, in plain words (stage `person`). */
+  needs_person_reason?: string | null
+  /** The loop is stuck (or needs a person after the bots failed): Unstick can be pressed. */
+  can_unstick?: boolean
   owner_bot: string
   helpers: string[]
   requested_by: { id: number; username: string | null } | null
@@ -104,6 +113,10 @@ export interface LoopDetail {
   goal_changes?: LoopGoalChange[]
   timeline: { events: LoopEventView[]; next_before: number | null }
   viewer?: { can_close: boolean; can_edit: boolean }
+  /** obj 902832: 'fyi' = the owner bot completed it as an FYI (no card shipped a change). */
+  completion_kind?: string | null
+  /** obj 902832: the review cards a close would mark done / leave open. Null unless the viewer may close a loop in review. */
+  close_cards?: LoopCloseCards | null
 }
 
 /**
@@ -243,7 +256,7 @@ export function eventHeadline(e: LoopEventView): string {
   const meta = (e.meta ?? {}) as Record<string, unknown>
   const children = Array.isArray(meta.children) ? meta.children.length : 0
   switch (e.kind) {
-    case 'created': return 'Started the loop'
+    case 'created': return 'Started the goal'
     case 'update': return 'Posted an update'
     case 'helper_reply': return 'Helper replied'
     case 'card_linked':
@@ -261,13 +274,19 @@ export function eventHeadline(e: LoopEventView): string {
     case 'helper_removed': return `Removed helper ${typeof meta.bot === 'string' ? meta.bot : ''}`.trim()
     case 'handoff': return `Handed off${typeof meta.to === 'string' ? ` to ${meta.to}` : ''}`
     case 'goal_changed': return 'Changed the goal'
-    case 'marked_complete': return 'Marked the loop complete'
-    case 'sent_back': return 'Sent the loop back'
-    case 'closed': return 'Closed the loop'
-    case 'dropped': return 'Dropped the loop'
-    case 'reopened': return 'Reopened the loop'
+    case 'marked_complete': return 'Marked the goal complete'
+    case 'sent_back': return 'Sent the goal back'
+    case 'closed': return 'Closed the goal'
+    case 'dropped': return 'Dropped the goal'
+    case 'reopened': return 'Reopened the goal'
     case 'stuck': return 'Marked stuck'
     case 'unstuck': return 'No longer stuck'
+    case 'unstick_wake': {
+      const bot = typeof meta.bot === 'string' ? meta.bot : 'the owner bot'
+      return meta.trigger === 'button' ? `Pressed Unstick: ${bot} woken to unstick` : `${bot} woken to unstick`
+    }
+    case 'unstick_failed': return 'Unstick did not work'
+    case 'needs_person': return 'Needs a person'
     default: return e.kind.replace(/_/g, ' ')
   }
 }
@@ -338,7 +357,7 @@ export function reviewWarnings(detail: Pick<LoopDetail, 'cards' | 'completion_ou
     out.push({ key: 'cancelled_card', text: `${cancelled.length} linked card${cancelled.length === 1 ? ' was' : 's were'} cancelled: ${cancelled.map(c => `#${c.id}`).join(', ')}.` })
   }
   if ((detail.goal_changes ?? []).length) {
-    out.push({ key: 'goal_changed', text: 'The goal was changed after the loop started. Check the original goal on the left.' })
+    out.push({ key: 'goal_changed', text: 'The goal was changed after it started. Check the original goal on the left.' })
   }
   const bare = (detail.completion_outcomes ?? []).filter(outcomeLacksEvidence)
   if (bare.length) {
@@ -454,7 +473,7 @@ export function loopSummaryLine(
   const n = d.card_counts.total
   const cards = n === 0 ? 'no cards yet' : `${n} card${n === 1 ? '' : 's'}`
   let lead: string
-  if (d.state === 'review') lead = `${ownerName} marked this loop complete${d.completed_at ? ` ${whenPhrase(d.completed_at, now)}` : ''}`
+  if (d.state === 'review') lead = `${ownerName} marked this goal complete${d.completed_at ? ` ${whenPhrase(d.completed_at, now)}` : ''}`
   else if (d.state === 'closed' || d.state === 'dropped') lead = `${d.state === 'closed' ? 'Closed' : 'Dropped'}${d.closed_at ? ` ${whenPhrase(d.closed_at, now)}` : ''}`
   else lead = `Owned by ${ownerName}`
   return [lead, cards, startedPhrase(d.created_at, now)].filter(Boolean).join(' · ')

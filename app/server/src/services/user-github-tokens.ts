@@ -175,6 +175,30 @@ export function getDecryptedForUser(userId: number, actor: ConnectorActor): stri
 
 // ── GitHub validation ─────────────────────────────────────────────────────--
 
+/**
+ * One authenticated GET to the GitHub API with this module's fetch (and test seam).
+ * Used by the agent identity checks (obj 903028 phase 8); the token is never logged.
+ */
+export function githubApiGet(token: string, path: string): Promise<Response> {
+  return githubApi(path, { token })
+}
+
+/**
+ * Any call to the GitHub API with this module's fetch (and test seam). `token`
+ * omitted = unauthenticated (the App manifest conversion needs none).
+ */
+export function githubApi(path: string, opts: { token?: string; method?: string; body?: unknown } = {}): Promise<Response> {
+  const headers: Record<string, string> = opts.token
+    ? ghHeaders(opts.token)
+    : { Accept: 'application/vnd.github+json', 'User-Agent': 'CommandCenter-UserGithubToken', 'X-GitHub-Api-Version': '2022-11-28' }
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
+  return _fetch(`https://api.github.com${path}`, {
+    method: opts.method ?? 'GET',
+    headers,
+    ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+  })
+}
+
 function ghHeaders(token: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,

@@ -25,7 +25,7 @@ import {
   devRef,
   type DevRef,
 } from '../services/dev-items.js'
-import { isAutoDeployEnabled, shouldAutoDeploy, triggerAutoDeploy, selfRepo } from '../services/auto-deploy.js'
+import { isAutoDeployEnabled, shouldAutoDeploy, triggerAutoDeploy, recordingSpawnDeploy, selfRepo, recordAutoDeploySkip, autoDeploySkipReason, AUTO_DEPLOY_SKIP_REASONS } from '../services/auto-deploy.js'
 import { getDb } from '../db/index.js'
 import { decideMergeAutoDeploy, skippedDeployLine } from '../services/merge-deploy-gate.js'
 import { isCodeHealthPr } from '../services/code-health.js'
@@ -139,6 +139,23 @@ interface GithubPRPayload {
   repository?: { full_name?: string }
 }
 
+/** One log line for a duplicate delivery of a merged-PR event. Never throws. */
+function logDuplicateMergedPr(body: Buffer, deliveryId: string | undefined): void {
+  try {
+    const p = JSON.parse(body.toString('utf8')) as GithubPRPayload
+    if (!(p.action === 'closed' && p.pull_request?.merged === true)) return
+    // Constant format string: request text is only ever an argument (CodeQL js/tainted-format-string).
+    console.log(
+      '[github-webhook] duplicate delivery %s of merged PR %s#%s: the other copy of this event (repo and organisation hooks both send it) was already handled; nothing done for this copy.',
+      deliveryId ?? '(no id)',
+      p.repository?.full_name || '(unknown repo)',
+      Number(p.number || 0),
+    )
+  } catch {
+    /* not JSON: nothing to say about a duplicate */
+  }
+}
+
 router.post('/', (req: Request, res: Response) => {
   try {
     const body = rawBody(req)
@@ -154,6 +171,11 @@ router.post('/', (req: Request, res: Response) => {
     // costs nothing. Never a 4xx: a duplicate is a successful no-op.
     const deliveryId = req.header('x-github-delivery') || undefined
     if (isDuplicateDelivery(deliveryId)) {
+      // obj 905025: two hooks (repo and organisation) deliver the same pull_request
+      // event with the same delivery id, so one copy always lands here. Say so for a
+      // merged PR, so the log shows which copy did the work. No deploy record here:
+      // the copy that was handled writes it.
+      if (event === 'pull_request') logDuplicateMergedPr(body, deliveryId)
       return res.status(200).json({ ok: true, duplicate: true, delivery: deliveryId })
     }
 
@@ -526,9 +548,20 @@ router.post('/', (req: Request, res: Response) => {
     // fires a health-gated self-deploy so changes ship in small self-verifying
     // batches instead of piling up behind a manual deploy. DARK behind
     // settings.auto_deploy_enabled — while off, log a dry-run and do nothing.
+    // obj 905025: every ending below that does not start the deploy script writes
+    // ONE 'skipped' dev_ops_deploys row with the reason, so the app shows why a
+    // merge did not go live. Records only: no skip rule changes here.
+    let autoDeployEligible = false
+    let autoDeployRecorded = false
+    const noteSkipped = (reason: string) => {
+      if (autoDeployRecorded) return
+      autoDeployRecorded = true
+      recordAutoDeploySkip(getDb(), { prNumber: normalized.prNumber, toSha: pr.merge_commit_sha || null, reason })
+    }
     try {
       const baseRef = pr.base?.ref || null
       if (shouldAutoDeploy({ repo: normalized.repo, baseRef })) {
+        autoDeployEligible = true
         if (isAutoDeployEnabled(getDb())) {
           // obj 901389: a merge a bot made under a MERGE grant never deploys itself.
           // It deploys only when an active DEPLOY grant from the same admin covers
@@ -549,40 +582,72 @@ router.post('/', (req: Request, res: Response) => {
               `[auto-deploy] NOT deployed — ${normalized.repo}#${normalized.prNumber}: ${gate.detail}. ` +
                 'An unreadable deploy check fails closed. Merged, not live until a person deploys.',
             )
+            noteSkipped(AUTO_DEPLOY_SKIP_REASONS.lookupError(gate.detail))
           } else if (codeHealth === 'error') {
             console.error(
               `[auto-deploy] NOT deployed — ${normalized.repo}#${normalized.prNumber}: could not tell whether it is a code-health PR. ` +
                 'An unreadable deploy check fails closed. Merged, not live until a person deploys.',
             )
+            noteSkipped(AUTO_DEPLOY_SKIP_REASONS.codeHealthLookupError)
           } else if (!gate.deploy && gate.reason === 'production_issue_fix') {
             // obj 901771: a fix filed from a production signal never auto-deploys.
             console.log(
               `[auto-deploy] SKIPPED — ${normalized.repo}#${normalized.prNumber} fixes production-issue card #${gate.objectiveId}; ` +
                 'a fix filed from a production signal never auto-deploys. Merged, not live until a person deploys.',
             )
+            noteSkipped(AUTO_DEPLOY_SKIP_REASONS.productionIssue(gate.objectiveId))
           } else if (codeHealth) {
             // obj 901770: a code-health run's merge is never a deploy. The owner deploys.
             console.log(
               `[auto-deploy] SKIPPED — ${normalized.repo}#${normalized.prNumber} is a code-health PR; merged, not live until the owner deploys.`,
             )
+            noteSkipped(AUTO_DEPLOY_SKIP_REASONS.codeHealth)
+          } else if (!gate.deploy && gate.reason === 'quiet_policy_merge') {
+            // obj 904838: a quiet safe-PR merge from the decision gate is PR only.
+            console.log(
+              `[auto-deploy] SKIPPED — ${normalized.repo}#${normalized.prNumber} was merged quietly by the decision gate (safe PR); PR only, not live until a person deploys.`,
+            )
+            noteSkipped(AUTO_DEPLOY_SKIP_REASONS.quietMerge)
           } else if (!gate.deploy) {
             console.log(skippedDeployLine(normalized.repo, normalized.prNumber, gate.grantMerge))
+            noteSkipped(AUTO_DEPLOY_SKIP_REASONS.grantMerge(gate.grantMerge))
           } else {
-            triggerAutoDeploy(
-              gate.reason === 'deploy_grant'
-                ? `PR #${normalized.prNumber} merged to ${baseRef} under merge grant #${gate.grantMerge.grantId}; deploy grant #${gate.deployGrantId}`
-                : `PR #${normalized.prNumber} merged to ${baseRef}`,
-            )
+            // obj 904895: a merge a person made (the only path that reaches here) now
+            // writes a `dev_ops_deploys` row like every other deploy path, so
+            // `dev_deploy_status` and the deploy list show it instead of staying on
+            // whatever record a different path last wrote.
+            const autoDeployReason = gate.reason === 'deploy_grant'
+              ? `PR #${normalized.prNumber} merged to ${baseRef} under merge grant #${gate.grantMerge.grantId}; deploy grant #${gate.deployGrantId}`
+              : `PR #${normalized.prNumber} merged to ${baseRef}`
+            const outcome = triggerAutoDeploy(autoDeployReason, Date.now(), {
+              spawnDeploy: recordingSpawnDeploy({
+                db: getDb(),
+                prNumber: normalized.prNumber,
+                toSha: pr.merge_commit_sha || null,
+                reason: autoDeployReason,
+                // The 'started' row exists (and is set to failed if the start then
+                // fails): that row is this merge's record, so no skipped row.
+                onRecorded: () => { autoDeployRecorded = true },
+              }),
+            })
+            // obj 905025: script missing, debounced, lock unreadable / not writable,
+            // or a start that failed before the record was written.
+            const notStarted = autoDeploySkipReason(outcome)
+            if (notStarted) noteSkipped(notStarted)
           }
         } else {
           console.log(
             `[auto-deploy] DRY-RUN — WOULD auto-deploy (PR #${normalized.prNumber} → ${baseRef}); enable via settings.auto_deploy_enabled=1`,
           )
+          noteSkipped(AUTO_DEPLOY_SKIP_REASONS.switchOff)
         }
       }
     } catch (e) {
       // Fails closed: nothing above deployed before throwing, and nothing deploys now.
       console.error('[auto-deploy] NOT deployed — trigger check failed:', (e as Error).message)
+      // Only for a merge to this install's own main (known before the throw), and
+      // only when no record was written for it yet.
+      if (autoDeployEligible) noteSkipped(AUTO_DEPLOY_SKIP_REASONS.triggerCheckFailed((e as Error).message))
     }
 
     return res.status(200).json({ ok: true, entryId, status })

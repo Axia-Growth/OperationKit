@@ -37,6 +37,7 @@ export const AGENT_SCOPES = [
   'secrets:use',
   'agents:admin',
   'board:decide',
+  'agents:chat',
 ] as const
 export type AgentScope = (typeof AGENT_SCOPES)[number]
 
@@ -76,6 +77,9 @@ export const AGENT_SCOPE_DESCRIPTIONS: Record<AgentScope, string> = {
   // obj 902336: a decision is the person's signature. Never in the default set,
   // never granted by a migration: a person ticks it per key in Settings.
   'board:decide': 'Lets this key answer decisions as you (Needs you). Each answer must quote what you said, and is recorded as this key',
+  // obj 903028 (multiplayer phase 7): never in the default set. Messages a chat
+  // agent you may use, as you; shown to the agent as your tool, never your own words.
+  'agents:chat': 'Lets this key message chat agents you can use and read the threads it started. The agent sees it as your tool, never as you, and it can never approve anything',
 }
 
 /**
@@ -84,6 +88,7 @@ export const AGENT_SCOPE_DESCRIPTIONS: Record<AgentScope, string> = {
  */
 export const AGENT_SCOPE_WARNINGS: Partial<Record<AgentScope, string>> = {
   'board:decide': 'Lets this key answer decisions as you. Only tick it for an assistant you trust to quote your instruction every time.',
+  'agents:chat': 'Lets this key talk to your chat agents for you. Teammates on a Team agent see it as your tool. Only tick it for an assistant you trust.',
 }
 
 /**

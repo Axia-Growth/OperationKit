@@ -82,6 +82,8 @@ export function grantMergeToolSpecs(ctx: ToolContext): ToolSpec[] {
   // obj 901394: a card wake with the chat tool scope is a normal turn of this bot for
   // this person, so the same grant offers the same tool. A bot-to-bot wake never merges.
   if (ctx.botWake || (ctx.cardWake && ctx.cardWake.toolScope !== 'chat')) return []
+  // obj 903270: a turn that delivers an outside agent's message never merges.
+  if (ctx.outsideAgentTurn) return []
   const botName = chatBotGrantName(ctx.agent)
   if (!botName) return []
   if (!hasAnyActiveGrant(getDb(), { botName, action: 'merge', grantorUserId: ctx.userId, now: ctx.now?.() })) return []
@@ -96,6 +98,7 @@ export async function runGrantMergeTool(ctx: ToolContext, fnName: string, args: 
   if (fnName !== GRANT_MERGE_FN) throw new ToolUseError(`Unknown tool "${fnName}".`)
   // A wake turn never merges (runChatTool already routes wakes elsewhere; this is belt and braces).
   if (ctx.botWake || (ctx.cardWake && ctx.cardWake.toolScope !== 'chat')) throw new ToolUseError('Merging is not available in a wake turn.')
+  if (ctx.outsideAgentTurn) throw new ToolUseError('Merging is not available in a turn that delivers a message from an outside agent.')
   const id = Number(args.id)
   if (!Number.isInteger(id) || id <= 0) throw new ToolUseError('id must be a card number.')
   const note = typeof args.note === 'string' ? args.note.trim().slice(0, 500) : ''
@@ -112,7 +115,7 @@ export async function runGrantMergeTool(ctx: ToolContext, fnName: string, args: 
 
   // 2. Only this bot's OWN card, in a workspace the bot may use.
   const own = workspace && botMayUseWorkspace(ctx.agent.slug, workspace)
-    ? botMayActOnOwnCard({ slug: ctx.agent.slug, workspace }, id, db)
+    ? botMayActOnOwnCard({ slug: ctx.agent.slug, workspace }, id, db, { approval: true })
     : { ok: false as const, reason: 'other_workspace' as const }
   if (!own.ok) {
     try {

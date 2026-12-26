@@ -53,10 +53,18 @@ trap cleanup EXIT
 echo "=== PRECHECK: docker reachable? ==="
 docker version --format 'server {{.Server.Version}}, client {{.Client.Version}}' || { echo "docker unreachable — FAIL"; exit 1; }
 
+# obj 904563: pull every base image via a mirror first (Docker Hub as
+# fallback, both retried with backoff) so an anonymous GitHub Actions runner
+# does not get 429'd by Docker Hub's token endpoint. A failed download stops
+# the script here with one clear line instead of every later row failing
+# against a container that was never created.
+# shellcheck source=scripts/ci-pull-image.sh
+source "$(dirname "$0")/ci-pull-image.sh"
+
 # A stand-in jail image under the name the policy allows. Debian, so it has a
 # shell, coreutils `timeout` and `env` like the real ok-jail image.
-docker pull -q debian:bookworm-slim >/dev/null && docker tag debian:bookworm-slim ok-jail:local
-docker pull -q "$NODE_IMAGE" >/dev/null
+ci_pull_image debian:bookworm-slim && docker tag debian:bookworm-slim ok-jail:local || exit 1
+ci_pull_image "$NODE_IMAGE" || exit 1
 docker network create "$JAIL_NET" >/dev/null
 
 mkdir -p "$STATE/tmp/cc-worktree-1" "$STATE/home/sandboxes/1" "$STATE/tmp/cc-worktree-3" "$STATE/home/sandboxes/3" "$LOGDIR"

@@ -44,6 +44,7 @@ import {
   BOT_NEEDS_YOU_KIND,
   STALE_REASONS,
   compareQueueItems,
+  decisionGroupKey,
   urgencyForCard,
   type DecidedHistoryItem,
   type DecisionQueueItem,
@@ -51,7 +52,10 @@ import {
   type StaleReason,
 } from '@operationkit/shared'
 import { getDecision, openDecisionForCard, personAnswerableSql, raiseDecision } from './decisions.js'
+import { rehomeDecision } from './decision-attachments.js'
 import { noteDecisionsChanged } from './decision-live.js'
+import { assignMissingOwners, escalateOverdueDecisions, ownerQueueFilter, type OwnerScope } from './decision-routing.js'
+import { maybeRefreshTrustGates } from './decision-trust-gates.js'
 
 /** The card columns relevance and the queue need. */
 export interface DecisionCardRow {
@@ -68,12 +72,22 @@ export interface DecisionCardRow {
   agent_context: string | null
   created_by?: number | null
   assigned_user_id?: number | null
+  deleted_at?: string | null
 }
 
 const CARD_COLS = 'id, title, status, workspace, project, terminal_by_human, job_disposition, job_review_note, routine_id, owner_bot, agent_context, created_by, assigned_user_id'
 
+function hasColumn(db: Database.Database, table: string, col: string): boolean {
+  try {
+    return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).some(c => c.name === col)
+  } catch {
+    return false
+  }
+}
+
 function loadCard(db: Database.Database, id: number): DecisionCardRow | undefined {
-  return db.prepare(`SELECT ${CARD_COLS} FROM objectives WHERE id = ?`).get(id) as DecisionCardRow | undefined
+  const del = hasColumn(db, 'objectives', 'deleted_at') ? ', deleted_at' : ''
+  return db.prepare(`SELECT ${CARD_COLS}${del} FROM objectives WHERE id = ?`).get(id) as DecisionCardRow | undefined
 }
 
 /**
@@ -108,7 +122,7 @@ export function endedByAsking(card: Pick<DecisionCardRow, 'status' | 'terminal_b
  * still does. `newerRun` = a later run of the same job (see `newerRunOf`).
  */
 export function staleReasonFor(card: DecisionCardRow | undefined | null, newerRun: number | null = null): StaleReason | null {
-  if (!card) return STALE_REASONS.missing
+  if (!card || card.deleted_at) return STALE_REASONS.missing
   if (card.status === 'cancelled') return STALE_REASONS.cancelled
   if (card.status !== 'done') return null
   if (Number(card.terminal_by_human)) return STALE_REASONS.closedByPerson
@@ -188,17 +202,30 @@ export function sweepStaleDecisions(db: Database.Database, opts: { objectiveId?:
   const oneLoop = opts.loopId != null
   const clearedIds: number[] = []
   if (!oneLoop) {
+    const delCond = hasColumn(db, 'objectives', 'deleted_at') ? ' OR o.deleted_at IS NOT NULL' : ''
     const rows = db
       .prepare(
         `SELECT d.id, d.objective_id FROM decisions d LEFT JOIN objectives o ON o.id = d.objective_id
-          WHERE d.state = 'open' AND d.objective_id IS NOT NULL AND (o.id IS NULL OR o.status IN ('done', 'cancelled'))${one ? ' AND d.objective_id = ?' : ''}`,
+          WHERE d.state = 'open' AND d.objective_id IS NOT NULL AND (o.id IS NULL OR o.status IN ('done', 'cancelled')${delCond})${one ? ' AND d.objective_id = ?' : ''}`,
       )
       .all(...(one ? [opts.objectiveId] : [])) as { id: number; objective_id: number }[]
     const memo = new Map<number, StaleReason | null>()
+    const isLive = (id: number): boolean => {
+      if (!memo.has(id)) memo.set(id, staleReasonForCard(db, id))
+      return memo.get(id) == null
+    }
     for (const r of rows) {
       if (!memo.has(r.objective_id)) memo.set(r.objective_id, staleReasonForCard(db, r.objective_id))
       const reason = memo.get(r.objective_id)
-      if (reason && withdrawStale(db, r.id, `Card #${r.objective_id}`, reason)) clearedIds.push(r.id)
+      if (!reason) continue
+      // obj 902837: another card still waits on this same question: the decision moves there.
+      let moved: number | null = null
+      try { moved = rehomeDecision(db, r.id, isLive) } catch { moved = null }
+      if (moved != null) {
+        noteDecisionsChanged(db, [r.id])
+        continue
+      }
+      if (withdrawStale(db, r.id, `Card #${r.objective_id}`, reason)) clearedIds.push(r.id)
     }
   }
   if (!one) {
@@ -289,21 +316,40 @@ let lastSweep = 0
 export function maybeSweepStaleDecisions(db: Database.Database, nowMs = Date.now()): SweepResult | null {
   if (nowMs - lastSweep < SWEEP_INTERVAL_MS) return null
   lastSweep = nowMs
-  return sweepStaleDecisions(db)
+  const out = sweepStaleDecisions(db)
+  // obj 904837: decision routing (no-op while settings.decision_routing_enabled is off):
+  // give unowned open asks their owner, then escalate the overdue ones, once each.
+  try {
+    assignMissingOwners(db)
+    escalateOverdueDecisions(db, nowMs)
+  } catch (err) {
+    console.warn('[decision-queue] decision routing pass failed:', err instanceof Error ? err.message : String(err))
+  }
+  // obj 904839: trust-gate proposals (no-op while decision_trust_gates_enabled is off; at most every 5 min).
+  try {
+    maybeRefreshTrustGates(db, nowMs)
+  } catch (err) {
+    console.warn('[decision-queue] trust-gate pass failed:', err instanceof Error ? err.message : String(err))
+  }
+  return out
 }
 
 /**
  * Decorate a decision for display: an answered `card_done` decision offers
  * "Reopen and apply" only while the ask is still relevant.
+ *
+ * obj 902869: an answer that was DELIVERED to the owner bot never offers a
+ * reopen. The bot has it (its chat now, its next session's prompt), so the
+ * decision is finished for the person; offering "Reopen and apply" there made
+ * an answered decision look like it was still waiting.
  */
 export function withReopenFlag<T extends { state: string; outcome: string | null; objective_id: number | null; can_reopen?: boolean }>(db: Database.Database, d: T): T {
   if (d.state !== 'decided' || (d.outcome !== 'card_done' && d.outcome !== 'delivered')) return d
+  if (d.outcome === 'delivered') return { ...d, can_reopen: false }
   // obj 902219: a loop-only decision has no card to reopen.
   if (d.objective_id == null) return { ...d, can_reopen: false }
   let stale: StaleReason | null = null
   try { stale = staleReasonForCard(db, d.objective_id) } catch { /* keep offering */ }
-  // obj 901151: an answer the bot already picked up in a later session is applied; no second copy.
-  if (!stale && d.outcome === 'delivered' && deliveryConsumed(db, (d as { id?: number }).id)) return { ...d, can_reopen: false }
   return { ...d, can_reopen: !stale }
 }
 
@@ -360,6 +406,11 @@ export function pendingWakeDecisions(db: Database.Database, agentSlug: string, w
 export interface QueueViewer {
   id: number
   role: string
+  /**
+   * obj 904837, decision routing on: an admin's "Mine" (own + unowned, the
+   * default) or "All". Ignored for a member and while routing is off.
+   */
+  ownerScope?: OwnerScope
 }
 
 function hasTable(db: Database.Database, name: string): boolean {
@@ -375,17 +426,30 @@ function hasTable(db: Database.Database, name: string): boolean {
  * Expects `d` = decisions, `o` = LEFT JOIN objectives, `l` = LEFT JOIN loops.
  */
 function visibility(db: Database.Database, viewer: QueueViewer): { sql: string; args: unknown[] } {
+  const base = baseVisibility(db, viewer)
+  // obj 904837: decision routing (routing off = `base` unchanged).
+  const v = ownerQueueFilter(db, viewer, base, viewer.ownerScope ?? 'mine')
+  return v.sql ? { sql: ` AND ${v.sql}`, args: v.args } : { sql: '', args: [] }
+}
+
+/** Today's rule, as a condition without a leading AND ('' = everything). */
+function baseVisibility(db: Database.Database, viewer: QueueViewer): { sql: string; args: unknown[] } {
   if (viewer.role === 'admin') return { sql: '', args: [] }
   const wsAdmin = hasTable(db, 'user_workspaces')
     ? " OR EXISTS (SELECT 1 FROM user_workspaces uw WHERE uw.user_id = ? AND uw.workspace = l.workspace AND uw.role = 'admin')"
     : ''
   return {
     sql:
-      ' AND (CASE WHEN d.objective_id IS NULL'
+      '(CASE WHEN d.objective_id IS NULL'
       + ` THEN (l.requested_by_user_id = ?${wsAdmin})`
       + ' ELSE (o.created_by = ? OR o.assigned_user_id = ? OR EXISTS (SELECT 1 FROM objective_assignees a WHERE a.objective_id = o.id AND a.user_id = ?)) END)',
     args: [viewer.id, ...(wsAdmin ? [viewer.id] : []), viewer.id, viewer.id, viewer.id],
   }
+}
+
+/** obj 904837: run the lazy owner pass before a queue read. Never throws. */
+function prepareOwners(db: Database.Database): void {
+  try { assignMissingOwners(db) } catch { /* a read never fails on routing */ }
 }
 
 /**
@@ -468,13 +532,15 @@ function staleCardRow(db: Database.Database, r: QueueRow): boolean {
  */
 export function listDecisionQueue(db: Database.Database, viewer: QueueViewer, q: QueueQuery = {}): DecisionQueueItem[] {
   getDecision(db, -1)
+  prepareOwners(db)
   const vis = visibility(db, viewer)
   const ws = q.workspace ? WS_SQL : ''
+  const notDel = hasColumn(db, 'objectives', 'deleted_at') ? ' AND (d.objective_id IS NULL OR o.deleted_at IS NULL)' : ''
   const rows = db
     .prepare(
       `SELECT d.id AS decision_id, d.objective_id AS d_objective_id, ${CARD_SELECT}, ${LOOP_SELECT}
          FROM decisions d ${LOOP_JOINS}
-        WHERE d.state = 'open'${STACK_SQL}${vis.sql}${ws}
+        WHERE d.state = 'open'${STACK_SQL}${notDel}${vis.sql}${ws}
         ORDER BY d.id`,
     )
     .all(...vis.args, ...(q.workspace ? [q.workspace] : [])) as QueueRow[]
@@ -494,7 +560,29 @@ export function listDecisionQueue(db: Database.Database, viewer: QueueViewer, q:
     })
   }
   items.sort(compareQueueItems)
-  return items.slice(0, Math.max(1, Math.min(500, q.limit ?? 200)))
+  return groupQueueItems(items).slice(0, Math.max(1, Math.min(500, q.limit ?? 200)))
+}
+
+/**
+ * obj 902656 — batching: decisions from one loop (or card) sit together as ONE
+ * item with sub-questions. Stable: a group takes the place of its first (most
+ * urgent) member; members keep their order. A group of one carries no `group`.
+ */
+export function groupQueueItems(items: DecisionQueueItem[]): DecisionQueueItem[] {
+  const byKey = new Map<string, DecisionQueueItem[]>()
+  const order: string[] = []
+  for (const it of items) {
+    const key = decisionGroupKey({ objective_id: it.decision.objective_id, loop_id: it.decision.loop_id ?? it.loop?.id ?? null })
+    const k = key === 'none' ? `single:${it.decision.id}` : key
+    if (!byKey.has(k)) { byKey.set(k, []); order.push(k) }
+    byKey.get(k)!.push(it)
+  }
+  const out: DecisionQueueItem[] = []
+  for (const k of order) {
+    const g = byKey.get(k)!
+    g.forEach((it, i) => out.push(g.length > 1 ? { ...it, group: { key: k, index: i + 1, size: g.length } } : it))
+  }
+  return out
 }
 
 /**
@@ -506,7 +594,8 @@ export function listDecisionQueue(db: Database.Database, viewer: QueueViewer, q:
  */
 export function listDecidedHistory(db: Database.Database, viewer: QueueViewer, q: QueueQuery = {}): DecidedHistoryItem[] {
   getDecision(db, -1)
-  const vis = visibility(db, viewer)
+  // obj 904837: history is never narrowed to "Mine" for an admin.
+  const vis = visibility(db, { ...viewer, ownerScope: 'all' })
   const ws = q.workspace ? WS_SQL : ''
   const limit = Math.max(1, Math.min(100, Math.floor(q.limit ?? 30)))
   const rows = db
@@ -555,20 +644,26 @@ export interface DecisionQueueEntry {
 
 export function decisionQueueEntries(db: Database.Database, viewer: QueueViewer, q: Pick<QueueQuery, 'workspace'> = {}): DecisionQueueEntry[] {
   getDecision(db, -1)
+  prepareOwners(db)
   const vis = visibility(db, viewer)
   const ws = q.workspace ? WS_SQL : ''
+  const notDel = hasColumn(db, 'objectives', 'deleted_at') ? ' AND (d.objective_id IS NULL OR o.deleted_at IS NULL)' : ''
   const rows = db
     .prepare(
       `SELECT d.id AS d_id, d.objective_id AS d_objective_id, d.agent_slug AS d_agent_slug, o.id, o.status, o.terminal_by_human, o.job_disposition, o.routine_id,
-              o.owner_bot, o.agent_context, l.owner_bot AS loop_owner_bot
+              o.owner_bot, o.agent_context, COALESCE(l.owner_bot, l_card.owner_bot) AS loop_owner_bot
          FROM decisions d ${LOOP_JOINS}
-        WHERE d.state = 'open'${STACK_SQL}${vis.sql}${ws}`,
+         LEFT JOIN loop_cards lc ON lc.objective_id = d.objective_id
+         LEFT JOIN loops l_card ON l_card.id = lc.loop_id
+        WHERE d.state = 'open'${STACK_SQL}${notDel}${vis.sql}${ws}`,
     )
     .all(...vis.args, ...(q.workspace ? [q.workspace] : [])) as Array<QueueRow & { d_id: number; d_agent_slug: string | null }>
   const out: DecisionQueueEntry[] = []
   for (const r of rows) {
     if (staleCardRow(db, r)) continue
-    const bot = r.d_objective_id != null ? botFor(r as DecisionCardRow, r.d_agent_slug ?? null) : r.loop_owner_bot || null
+    const bot = r.d_objective_id != null
+      ? (botFor(r as DecisionCardRow, r.d_agent_slug ?? null) || r.loop_owner_bot || null)
+      : r.loop_owner_bot || null
     out.push({ id: Number(r.d_id), bot })
   }
   return out

@@ -14,7 +14,8 @@ name: gate
 #   * Every upstream job must SUCCEED. `skipped` and `cancelled` are FAILURES,
 #     not passes. A job that did not run produced no evidence about this diff.
 #   * Therefore NO path filters, and NO `if:` on the upstream jobs except ONE
-#     exact guard: `if: needs.changes.outputs.docs_only != 'true'`.
+#     exact guard:
+#       `if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'`
 #   * DOCS/VAULT-ONLY EXCEPTION (obj 901348, CI cost). The `changes` job runs on
 #     every PR and classifies the diff with scripts/ci-docs-only.py (fixture-
 #     tested in the same job). Only when EVERY changed path is documentation or
@@ -24,6 +25,18 @@ name: gate
 #     app code, scripts, install paths, fixtures and docs a test reads always run
 #     the full suite. If `changes` fails, the guarded jobs are skipped and the
 #     gate goes RED (fail closed); it never reads "no answer" as "docs-only".
+#   * SUPERSEDED-COMMIT EXCEPTION (obj 904857, CI cost, design from card
+#     902651). `changes` also asks the GitHub API for the PR's CURRENT head sha
+#     (scripts/ci-pr-freshness.py) and sets stale=true only when the API answered
+#     and the head is a different commit than this run's. Then the guarded jobs
+#     skip their work. The gate job asks AGAIN at the end and accepts those skips
+#     only when both answers say superseded; the gate result then attaches to the
+#     superseded commit alone (branch protection reads the CURRENT head's `gate`,
+#     which comes from the newer push's own full run; if the old commit is ever
+#     pushed again, that push starts a new run that re-checks and runs in full).
+#     FAIL OPEN: no PR number, an API error, a rate limit or a malformed answer
+#     is stale=false, so the full suite runs. The PR's latest head is never
+#     stale, so it always runs everything and the gate is exactly as strict.
 #   * The gate job derives its job list from `toJSON(needs)` at runtime and
 #     separately asserts that every job declared in this file is present in its
 #     `needs:`. A job added here but forgotten in `needs:` fails the gate loudly
@@ -40,6 +53,8 @@ on:
 
 permissions:
   contents: read
+  # Read-only: the commit-freshness guard reads the PR's current head sha.
+  pull-requests: read
 
 concurrency:
   group: gate-${{ github.event.pull_request.number || github.ref }}
@@ -54,6 +69,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
+      stale: ${{ steps.freshness.outputs.stale }}
     steps:
       # A pull_request checkout is the merge commit refs/pull/N/merge: parent 1 is
       # the base tip, so HEAD^1..HEAD is exactly what this PR changes on main.
@@ -74,11 +90,25 @@ jobs:
           set -euo pipefail
           git rev-parse --verify --quiet HEAD^2 >/dev/null || { echo 'FATAL: expected a pull_request merge commit' >&2; exit 1; }
           python3 scripts/ci-docs-only.py HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"
+      # obj 904857: the commit-freshness guard and its fixture test. The script
+      # always exits 0 and prints stale=false on any doubt (fail open).
+      - name: Fixture test for the commit-freshness guard
+        run: python3 scripts/ci-pr-freshness-test.py
+      - name: Is this run's commit still the PR head?
+        id: freshness
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci-pr-freshness.py "$REPO" "$PR" "$HEAD_SHA" | tee -a "$GITHUB_OUTPUT"
 
   typecheck:
     name: typecheck
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -104,17 +134,29 @@ jobs:
         run: npx tsc -b --noEmit
         working-directory: app/client
 
+  # obj-904704: the server suite alone (886 files) was clocking 9-12 minutes
+  # against a 12-minute job timeout and got CANCELLED mid-run on a slow runner
+  # (PR 1238, run 49923480394, job 153868251655: started 22:41:59, cancelled
+  # 22:54:05 — 12m06s, the instant Vitest printed its summary). The client
+  # suite was never close (max ~6.7min in the same window) so only the server
+  # leg is split. Sharded the same way a sibling job further down this file
+  # already shards its own server legs (`vitest --shard=N/M`): every test
+  # file runs in exactly one shard, so the union of the shards is the whole
+  # suite — no test is skipped or weakened, and `gate.needs: [... unit ...]`
+  # still waits on every matrix leg before it can pass. timeout-minutes also
+  # moves to 15 (matching the other heavy jobs in this file) as a safety
+  # margin on top of the sharding, not instead of it.
   unit:
-    name: unit (${{ matrix.workspace }})
+    name: unit (${{ matrix.leg }})
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 15
     strategy:
-      # Run both suites even if one fails, so a failure in one is not masked.
+      # Run every leg even if one fails, so a failure in one is not masked.
       fail-fast: false
       matrix:
-        workspace: [server, client]
+        leg: [server 1/2, server 2/2, client]
     defaults:
       run:
         working-directory: app
@@ -126,13 +168,31 @@ jobs:
           cache: npm
           cache-dependency-path: app/package-lock.json
       - run: npm ci --include=dev
-      - name: Run Vitest (${{ matrix.workspace }})
-        run: npm run test --workspace=${{ matrix.workspace }}
+      # One step whose work is selected by a fail-closed `case` (no step-level
+      # `if:`): an unknown leg name exits non-zero instead of silently running
+      # nothing.
+      - name: Run Vitest (${{ matrix.leg }})
+        env:
+          LEG: ${{ matrix.leg }}
+        run: |
+          set -euo pipefail
+          case "$LEG" in
+            "server "[0-9]*/[0-9]*)
+              npm run test --workspace=server -- --shard="${LEG#server }"
+              ;;
+            client)
+              npm run test --workspace=client
+              ;;
+            *)
+              echo "FATAL: unknown unit leg '$LEG'" >&2
+              exit 1
+              ;;
+          esac
 
   build:
     name: build
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -160,7 +220,7 @@ jobs:
   lint:
     name: lint (eslint + iPhone shell tests)
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -187,7 +247,7 @@ jobs:
   test-integrity:
     name: test-integrity
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -217,7 +277,7 @@ jobs:
   shellcheck:
     name: shellcheck (scripts/migrate)
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -232,7 +292,7 @@ jobs:
   gitleaks-config:
     name: gitleaks-config (OSS publish allowlist)
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -260,7 +320,7 @@ jobs:
   setup-check:
     name: setup-check (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     strategy:
@@ -283,6 +343,19 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+
+      # obj 904857: a superseded-commit skip counts only if the PR head has STILL
+      # moved on now, at the end of the run. Fail open: any doubt is false, and
+      # then a skipped job is a failure as always.
+      - name: Re-check that this run's commit is still superseded
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci-pr-freshness.py "$REPO" "$PR" "$HEAD_SHA" | sed 's/^stale=/STALE_NOW=/' | tee -a "$GITHUB_ENV"
 
       # Guards the failure mode that makes an aggregate gate worthless: a job
       # that exists in this workflow but was never added to `gate.needs`, and so
@@ -310,9 +383,10 @@ jobs:
           if extra:
               sys.exit(f'FATAL: needs names a job that does not exist: {extra}')
           print('OK: gate.needs covers every job in the workflow')
-          # obj 901348: the ONLY job-level `if:` allowed upstream of the gate is
-          # the exact docs-only guard, always paired with `needs: changes`.
-          guard = "    if: needs.changes.outputs.docs_only != 'true'"
+          # obj 901348 / 904857: the ONLY job-level `if:` allowed upstream of the
+          # gate is the exact docs-only + superseded guard, always paired with
+          # `needs: changes`.
+          guard = "    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'"
           blocks = dict(re.findall(r'^  ([A-Za-z0-9_-]+):$\n(.*?)(?=^  [A-Za-z0-9_-]+:$|\Z)', jobs_block, re.M | re.S))
           for job, body in blocks.items():
               ifs = re.findall(r'^    if: .*$', body, re.M)
@@ -344,11 +418,18 @@ jobs:
           src = open('.github/workflows/gate.yml').read()
           jobs_block = src.split('\njobs:\n', 1)[1]
           blocks = dict(re.findall(r'^  ([A-Za-z0-9_-]+):$\n(.*?)(?=^  [A-Za-z0-9_-]+:$|\Z)', jobs_block, re.M | re.S))
-          guard = "    if: needs.changes.outputs.docs_only != 'true'"
+          guard = "    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'"
           guarded = {j for j, body in blocks.items() if guard in body.splitlines()}
           ch = results.get('changes', {})
           docs_only = ch.get('result') == 'success' and (ch.get('outputs') or {}).get('docs_only') == 'true'
-          print(f'docs/vault-only diff: {docs_only}; guarded jobs: {sorted(guarded)}')
+          # obj 904857: superseded only when `changes` said so AND the gate's own
+          # re-check (STALE_NOW, fail open to false) still says so.
+          stale = (ch.get('result') == 'success' and (ch.get('outputs') or {}).get('stale') == 'true'
+                   and os.environ.get('STALE_NOW') == 'true')
+          print(f'docs/vault-only diff: {docs_only}; superseded commit: {stale}; guarded jobs: {sorted(guarded)}')
+          if stale and not docs_only:
+              print('SUPERSEDED: the PR head moved on; this result is for this commit only, '
+                    'the current head is gated by its own full run')
           fail = 0
           for job in sorted(results):
               r = results[job]['result']
@@ -356,6 +437,8 @@ jobs:
                   print(f'ok        {job}={r}')
               elif r == 'skipped' and docs_only and job in guarded:
                   print(f'ok        {job}={r} (docs/vault-only diff, by design)')
+              elif r == 'skipped' and stale and job in guarded:
+                  print(f'ok        {job}={r} (superseded commit, by design)')
               elif r == 'skipped':
                   # A skipped job produced NO evidence about this diff. Treating
                   # it as a pass is exactly the decorative-check failure mode

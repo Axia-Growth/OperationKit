@@ -6,6 +6,7 @@
  * and the client (stack navigation, keyboard shortcuts) agree on one rule.
  */
 import type { DecisionView } from './decision-briefing.js'
+import type { NeedsYouReason } from './bot-work.js'
 
 /**
  * How urgent a waiting decision is. Computed from the card, never typed by a bot:
@@ -30,6 +31,30 @@ export interface DecisionQueueCard {
   project: string | null
   /** The bot that owns / works the card, if any. */
   bot: string | null
+  /**
+   * obj 902869: the card is finished (done) but this ask is still open: a job
+   * (a routine run, a High Agency wake) that ended by asking. The question is
+   * real, so it stays in Needs you, labelled with `closedCardLine`.
+   */
+  closed?: boolean
+  /**
+   * obj 902869: with `closed`, the display name of the owner bot the answer is
+   * delivered to (no reopen). Null when no bot owns the card: the answer is
+   * then recorded and the person may reopen the card.
+   */
+  answer_to?: string | null
+}
+
+/**
+ * obj 902869 — the plain label for an OPEN decision on a CLOSED card, or null
+ * when the card is not closed. Shown on the Needs you row and in the decision.
+ */
+export function closedCardLine(card: Pick<DecisionQueueCard, 'status' | 'closed' | 'answer_to'> | null | undefined): string | null {
+  if (!card || !(card.closed || card.status === 'done')) return null
+  const bot = card.answer_to?.trim()
+  return bot
+    ? `Card closed. Still waiting on your answer; it goes to ${bot}.`
+    : 'Card closed. Still waiting on your answer.'
 }
 
 /** The loop a queued decision belongs to (obj 902219) — final values only, for the "Loop L-12" chip. */
@@ -50,6 +75,12 @@ export interface DecisionQueueItem {
   /** The loop the decision (or its card) is in, if any (obj 902219). */
   loop?: DecisionQueueLoop | null
   urgency: DecisionUrgency
+  /**
+   * obj 902656: decisions from one loop (or card) show as ONE item with
+   * sub-questions. `key` is `decisionGroupKey`; `index` is 1-based; `size` is
+   * how many open asks the group has in this list.
+   */
+  group?: { key: string; index: number; size: number }
 }
 
 /**
@@ -170,3 +201,71 @@ export function hasNoBriefing(d: Pick<DecisionView, 'incomplete' | 'briefing'>):
 
 /** The plain line shown in place of a missing briefing. */
 export const NO_BRIEFING_TEXT = 'No briefing given — ask the bot what it needs before you choose.'
+
+/**
+ * L-27 A5 + C4(A): non-decision true human blockers counted in the orange
+ * "Needs you" badge alongside open decisions and Needs access cards
+ * (excluding Ready to close loops).
+ */
+/**
+ * obj 902882: what a pending secret request really needs. `missing` = not saved
+ * anywhere this card can see (the only case that asks the owner for a value);
+ * `saved_not_allowed` = saved for the card's workspace or owner, but the card's
+ * agent may not hold it (one admin click allows it, never a value form);
+ * `alias` = not saved under that name, but the card holds `alias` (the worker
+ * should use that name). `alias` is also set on `saved_not_allowed` when a near
+ * name is held.
+ */
+export type CardSecretRequestStateKind = 'missing' | 'saved_not_allowed' | 'alias'
+
+export interface CardSecretRequestState {
+  name: string
+  state: CardSecretRequestStateKind
+  /** A near name this card's session already holds (e.g. GHL_PIT_TOKEN for GHL_PIT), or null. */
+  alias: string | null
+}
+
+export interface HumanBlockerCard {
+  id: number
+  title: string
+  status: string
+  workspace: string
+  bot: string | null
+  bot_name?: string | null
+  reasons: Exclude<NeedsYouReason, 'decision'>[]
+  needs_secret_names?: string[]
+  /** obj 902874: the viewer may withdraw these requests ("Not needed"): an admin, or the card's owner. */
+  can_withdraw_secret?: boolean
+  /** obj 902882: per name, whether it is really missing, saved but not allowed, or saved under a near name. */
+  secret_states?: CardSecretRequestState[]
+  /** obj 902882: the viewer may allow the card's agent to hold a saved name (an admin in the browser). */
+  can_allow_secret?: boolean
+  spent_usd?: number
+  ceiling_usd?: number | null
+  updated_at: string
+}
+
+export interface HumanBlockerLoop {
+  id: number
+  ref: string
+  title: string
+  workspace: string
+  owner_bot: string
+  owner_bot_name?: string | null
+  reason: string | null
+  updated_at: string
+}
+
+export interface HumanBlockersBreakdown {
+  decisions: number
+  access_needs: number
+  card_blockers: number
+  loop_blockers: number
+}
+
+export interface HumanBlockersResponse {
+  cards: HumanBlockerCard[]
+  loops: HumanBlockerLoop[]
+  access_needs_count: number
+  count: number
+}

@@ -4,12 +4,14 @@
 
 **In a paragraph:** You open a card (or ask a bot in **Bots**) and describe the outcome you want. A project card starts in **Planning**, where a planner drafts a plan and acceptance criteria for you to approve. Then a sandboxed worker runs it on the client's own AI account, with the workspace's knowledge (**Context**), connected accounts and secrets already in reach. It writes progress on the card, splits big work into child cards, and an independent AI reviewer checks the result before it reaches you. The card is the source of truth: Planning → Queue → Working → AI review → Needs you → Done. Claude, ChatGPT and Grok reach the same notes, bots and board through one MCP address. Agent files, skills and the skill graph are an advanced option on **Bot setup**, not a first step.
 
-New install? Start with [INSTALL.md](../../INSTALL.md). Connecting an outside AI app: [Connect your AI](../CONNECT-YOUR-AGENT.md). The plain-language security page: [Security overview](../SECURITY-OVERVIEW.md).
+New install? Start with [INSTALL.md](../../INSTALL.md), then **[teach Operation Kit your business](./teach-your-business.md)**: load what you already know from Notion, Google Drive, past AI chats, call transcripts and files. Connecting an outside AI app: [Connect your AI](../CONNECT-YOUR-AGENT.md). The plain-language security page: [Security overview](../SECURITY-OVERVIEW.md).
 
 Read [what it is](./01-what-it-is.md) (one page), then the rest as needed.
 
 | Doc | Read this when |
 | --- | --- |
+| [Teach Operation Kit your business](./teach-your-business.md) | **Start here.** You just installed it and want it to know your business |
+| [Worked examples](./examples/README.md) | You want to see it work with your own tools: [email reply approvals](./examples/email-reply-approvals.md), [CRM upkeep](./examples/crm-upkeep.md), [your own database](./examples/connect-your-database.md) |
 | [What it is](./01-what-it-is.md) | You need the whole product in one sitting |
 | [How it works](./02-how-it-works.md) | Loop, engines, seats — **flowchart** |
 | [Using it](./03-using-it.md) | Board, Chat, Jobs, Knowledge base, Dashboard |
@@ -17,7 +19,7 @@ Read [what it is](./01-what-it-is.md) (one page), then the rest as needed.
 | [Organizations & repos](./05-orgs-and-repos.md) | Linking a GitHub project and its living docs |
 | [Operating](./06-operating.md) | Running a client install (update, back up, reset), and deploying this repo |
 | [Data](./07-data.md) | Tables, SQLite, files — **ER chart + inventory** |
-| [Model portability](./08-model-portability.md) | Configuring engines and LiteLLM model groups: Claude, Codex, Grok, Gemini, local models |
+| [Models](./08-model-portability.md) | Which models work, picking a model per agent and per task to save tokens, open-source and local models |
 | [Bots](./09-agent-chat.md) | Talking to a bot in one ongoing conversation; bot vs conversation; drafts-only email/calendar; the demo bot |
 | [Agents from Claude, ChatGPT or Grok](./10-agents-from-other-ai.md) | Reaching the same bots and knowledge through the MCP connection |
 | [Living docs](./LIVING.md) | How these files stay true, and how every linked repo does the same |

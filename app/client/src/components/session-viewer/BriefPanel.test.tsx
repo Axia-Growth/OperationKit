@@ -47,6 +47,19 @@ describe('BriefPanel review hygiene', () => {
     expect(q(container, 'closed-over-review')).toBeNull()
     expect(q(container, 'review-not-run')).toBeNull()
   })
+})
+
+// obj 904725 (loop L-47) — a structured merge hold shows a plain line on the card.
+describe('BriefPanel merge hold', () => {
+  it('shows the held line when the card carries a merge hold', async () => {
+    const { container } = await render(<BriefPanel objective={card({ merge_hold: true })} reviews={[]} prs={[]} />)
+    expect(q(container, 'merge-hold-banner')?.textContent).toContain('Held: PR only. Not merged until the owner lifts the hold.')
+  })
+
+  it('shows no held line on an ordinary card', async () => {
+    const { container } = await render(<BriefPanel objective={card({ merge_hold: false })} reviews={[]} prs={[]} />)
+    expect(q(container, 'merge-hold-banner')).toBeNull()
+  })
 
   // obj 901966 (public issue #163) — the reviewer model, with a "same model
   // as the worker" note when it matches the worker model.

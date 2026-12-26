@@ -14,8 +14,8 @@ import type { ChatMessage } from './types'
    pricing change. Open it there to answer." Answering happens there, never
    here, so this line has no buttons.
 
-   A loop the bot started shows as a quiet system line:
-   "Loop started · Pricing page refresh · Fri 9:14 AM".
+   A goal the bot started shows as a quiet system line:
+   "Goal started · Pricing page refresh · Fri 9:14 AM".
    ───────────────────────────────────────────────────────── */
 
 /** "Approve the pricing change?" → "approve the pricing change" (for the pointer sentence). */
@@ -87,13 +87,41 @@ export function LoopStartedLine({ loop, at }: { loop: { id: number; title: strin
   return (
     <div data-testid="loop-started-line">
       <CalmMessage role="system">
-        Loop started ·{' '}
+        Goal started ·{' '}
         <Link
           to={loopRoute(loop.id)}
           className="text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus"
         >
           {loop.title}
         </Link>
+        {when && ` · ${when}`}
+      </CalmMessage>
+    </div>
+  )
+}
+
+const DECISION_ANSWERED_KINDS = new Set(['decision_delivered', 'decision_chat_action'])
+
+/**
+ * obj 902785: a short one-line acknowledgment posted when a decision is answered
+ * renders as a quiet system line instead of a full bot bubble ("Answered by unknown").
+ * Existing multi-line echo rows in old conversations keep their original rendering.
+ */
+export function isDecisionAnsweredNote(m: Pick<ChatMessage, 'role' | 'content' | 'meta'>): boolean {
+  return (
+    m.role === 'assistant' &&
+    typeof m.meta?.kind === 'string' &&
+    DECISION_ANSWERED_KINDS.has(m.meta.kind) &&
+    !m.content.includes('\n')
+  )
+}
+
+export function DecisionAnsweredLine({ m }: { m: Pick<ChatMessage, 'content' | 'meta' | 'created_at'> }) {
+  const when = weekdayTime(m.created_at)
+  return (
+    <div data-testid="decision-answered-line" data-kind={m.meta?.kind}>
+      <CalmMessage role="system">
+        {m.content}
         {when && ` · ${when}`}
       </CalmMessage>
     </div>

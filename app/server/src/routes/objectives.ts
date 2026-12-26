@@ -14,6 +14,7 @@ import { registerObjectiveProgressRoutes } from './objectives-progress.js'
 import { registerObjectiveOwnershipRoutes } from './objectives-ownership.js'
 import { registerObjectiveRequestReviewRoutes } from './objectives-request-review.js'
 import { registerObjectiveSpendRoutes } from './objectives-spend.js'
+import { registerObjectiveMergeHoldRoutes } from './objectives-merge-hold.js'
 
 const router = Router()
 router.use(requireAuth)
@@ -26,6 +27,7 @@ registerObjectiveRequestReviewRoutes(router)
 registerObjectiveOutputRoutes(router)
 registerObjectiveProgressRoutes(router)
 registerObjectiveSpendRoutes(router)
+registerObjectiveMergeHoldRoutes(router)
 registerObjectiveDesignRoutes(router)
 registerObjectiveControlRoutes(router)
 registerObjectiveUploadRoutes(router)

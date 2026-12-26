@@ -40,6 +40,7 @@ import { findOpenDuplicate, recordDedupe, isDuplicateGuardEnabled, duplicateGuar
 import { botMayUseWorkspace, highAgencyRoutineSlug } from '../services/agent-chat/bot-workspaces.js'
 import { resolveItemOwnerBot } from '../services/bots/internal-owner-bot.js'
 import { botForAgentSlug } from '../services/bots/bot-registry.js'
+import { setMergeHold } from '../services/merge-hold.js'
 
 // Strategy Layer (P0) — bounded delegation-nesting controls.
 //   Canonical hierarchy (see docs/terminology-glossary.md):
@@ -119,6 +120,11 @@ router.post('/objectives', withSandboxCardGuard(async (req, res) => {
      *  owns in its workspace, while `loops_enabled` is on. Linked in the insert
      *  transaction (routes/internal-loop-wake.ts `wakeCardLoopLink`). */
     loop_id?: number | string | null
+    /** obj 904725: a structured merge hold (loop L-47). true = the delivery
+     *  loop skips this card's merge/deploy until an owner or admin lifts it
+     *  (`PATCH /api/objectives/:id/merge-hold/lift`), never a free-text claim
+     *  ("PR only"). Written + audited by `services/merge-hold.ts`. */
+    merge_hold?: boolean
   }>
 
   if (!Array.isArray(items) || items.length === 0) {
@@ -155,7 +161,7 @@ router.post('/objectives', withSandboxCardGuard(async (req, res) => {
     'parent_id', 'completion_goal', 'workflow_hint', 'effort', 'model', 'type',
     'delegate_mode', 'create_pr', 'acceptance_criteria', 'source_job_id', 'origin',
     // needs_browser: accepted and IGNORED since obj 901075 (every worker gets the browser).
-    'force', 'needs_browser', 'owner_bot', 'loop_id',
+    'force', 'needs_browser', 'owner_bot', 'loop_id', 'merge_hold',
   ])
   // Near-miss hints for the names ad-hoc curl callers actually reach for. The
   // `agent` / `agent_context` confusion is not hypothetical — it is what the
@@ -524,7 +530,7 @@ router.post('/objectives', withSandboxCardGuard(async (req, res) => {
   const refusedMeta: Array<{ workspace: string; project: string | null }> = []
   const forcedOver: Array<{ title: string; workspace: string; project: string | null; existingId: number; newIdx: number }> = []
 
-  const created: Array<{ id: number; title: string; owner_bot?: string; loop_id?: number }> = []
+  const created: Array<{ id: number; title: string; owner_bot?: string; loop_id?: number; merge_hold?: boolean }> = []
   const insertAll = db.transaction(() => {
     for (let idx = 0; idx < items.length; idx++) {
       const item = items[idx]
@@ -684,9 +690,13 @@ router.post('/objectives', withSandboxCardGuard(async (req, res) => {
         itemOwnerBot,
       )
       linkInheritedLoop(db, result.lastInsertRowid) // obj 902217: a child of a loop card (fanout too) joins its loop
+      // obj 904725: a structured merge hold, set at filing time — never inferred from free text.
+      if (item.merge_hold === true) {
+        setMergeHold(db, Number(result.lastInsertRowid), { actor: sandboxCaller ? `card:${sandboxCaller.id}` : 'api', actorKind: sandboxCaller ? 'session' : 'api' }, 'set at filing time via POST /api/internal/objectives')
+      }
       const loopLink = loopLinks.get(idx)
       if (loopLink) linkCards(db, loopLink.loopId, [Number(result.lastInsertRowid)], { actor: loopLink.actor, includeChildren: false })
-      created.push({ id: result.lastInsertRowid as number, title: item.title.trim(), ...(itemOwnerBot ? { owner_bot: itemOwnerBot } : {}), ...(loopLink ? { loop_id: loopLink.loopId } : {}) })
+      created.push({ id: result.lastInsertRowid as number, title: item.title.trim(), ...(itemOwnerBot ? { owner_bot: itemOwnerBot } : {}), ...(loopLink ? { loop_id: loopLink.loopId } : {}), ...(item.merge_hold === true ? { merge_hold: true } : {}) })
       if (forcedOverId != null) {
         forcedOver.push({ title: item.title.trim(), workspace: itemWorkspace, project: item.project || null, existingId: forcedOverId, newIdx: created.length - 1 })
       }
