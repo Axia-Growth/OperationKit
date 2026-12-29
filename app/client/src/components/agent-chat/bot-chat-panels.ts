@@ -6,7 +6,7 @@
 //   - Work  (?view=loops | work | activity): the bot's loops, runs (cards) and
 //           High Agency activity. A drawer from 1280px, a full-screen sheet
 //           with Back below that (the Feed's drill-in pattern, obj 902414).
-//   - Setup (?view=setup): the bot's settings, from the ⋯ menu.
+//   - Settings (?view=setup; ?view=settings is an alias): the bot's settings, from the ⋯ menu.
 //   - a side thread (?thread=<id>, or ?thread=card-wakes for the bot's pinned
 //           "Card wakes" thread): the thread pane.
 // The two tab rows (Chat / Loops / Runs / Setup, and Main / Card wakes / side
@@ -29,6 +29,8 @@ export const CARD_WAKES_THREAD_PARAM = 'card-wakes'
 
 export const VIEW_PARAM = 'view'
 export const THREAD_PARAM = 'thread'
+/** obj 902802: the open reply thread's PARENT MESSAGE id, so Back and reload keep it open. */
+export const REPLY_PARAM = 'reply'
 
 /** What `?thread=` asks for: a side thread id, the Card wakes thread, or nothing. */
 export type ThreadSelection = number | typeof CARD_WAKES_THREAD_PARAM | null
@@ -136,6 +138,11 @@ export function threadFromParams(params: URLSearchParams): ThreadSelection {
   return positiveId(v)
 }
 
+/** The open reply thread's parent message id from `?reply=`, from canonical params. */
+export function replyFromParams(params: URLSearchParams): number | null {
+  return positiveId(params.get(REPLY_PARAM))
+}
+
 /** The bot's pinned Card wakes thread among its side threads, if it has one. */
 export function findCardWakesThread<T extends { id: number; title: string; pinned?: boolean }>(threads: readonly T[]): T | null {
   const hits = threads.filter(t => t.title === CARD_WAKES_THREAD_TITLE)
@@ -145,12 +152,12 @@ export function findCardWakesThread<T extends { id: number; title: string; pinne
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 /**
- * The header's Work chip: "4 loops · 6 runs" from the live counts. Loops are
+ * The header's Work chip: "4 goals · 6 runs" from the live counts. Goals are
  * named only while loops are on (`loops` defined); "Work" until a count is known.
  */
 export function workChipLabel(loops: number | undefined, runs: number | undefined): string {
   const parts: string[] = []
-  if (typeof loops === 'number') parts.push(plural(loops, 'loop', 'loops'))
+  if (typeof loops === 'number') parts.push(plural(loops, 'goal', 'goals'))
   if (typeof runs === 'number') parts.push(plural(runs, 'run', 'runs'))
   return parts.length ? parts.join(' · ') : 'Work'
 }

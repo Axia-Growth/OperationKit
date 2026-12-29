@@ -278,6 +278,8 @@ function outcomeRuleEvent(row: Row, ctx: IngestContext, action: 'set' | 'retire'
     raw_ref: `table:outcome_rules#${row.id}`,
     supersedes_uid: action === 'retire' ? outcomeRuleUid(row.id) : null,
     ...(action === 'set' ? { why: str(row.why), revisit: str(row.revisit), last_confirmed: str(row.last_confirmed) } : {}),
+    // obj 904956: only a rule no person saved carries an end date; a person's rule never ends.
+    ...(action === 'set' && !userId ? { ends_at: str(row.ends_at) } : {}),
     meta: { source: 'outcome_rules', workspace: ws, applies_to: str(row.applies_to), source_proposal_id: num(row.source_proposal_id) },
   }, who)
   return [{ file: wsFile(ws), event }]

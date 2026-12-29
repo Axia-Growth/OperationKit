@@ -162,6 +162,12 @@ const seats: { id: string }[] = []
 const DOC = path.join(process.env.KNOWLEDGE_BASE_DIR!, 'notes', 'log.md')
 const BOT = BOTS[0]
 const seat = (i: number) => seatRouter.getAccountById(seats[i].id)!
+/** obj 904930: where a moved reply is kept for admins (GET /api/admin/seats/audit reads this table). */
+const seatMoveAudit = () =>
+  getDb().prepare("SELECT action, seat_id, actor_user_id, detail FROM seat_audit_log WHERE action = 'chat_reply_moved' ORDER BY id").all() as { action: string; seat_id: string; actor_user_id: number | null; detail: string }[]
+/** Rows of kind 'seat_moved' stored in ANY conversation: there must be none. */
+const storedSeatMoveRows = () =>
+  (getDb().prepare("SELECT COUNT(*) AS n FROM agent_chat_messages WHERE meta LIKE '%seat_moved%' OR content LIKE '%so this reply moved to%'").get() as { n: number }).n
 
 beforeAll(async () => {
   initDb()
@@ -216,6 +222,7 @@ beforeEach(async () => {
   }
   fs.rmSync(DOC, { force: true })
   for (const slug of BOTS) getDb().prepare('DELETE FROM agent_chat_messages WHERE agent_slug = ?').run(slug)
+  getDb().prepare("DELETE FROM seat_audit_log WHERE action = 'chat_reply_moved'").run()
 })
 
 describe('a limited or empty account hands the reply to the next one (obj 901395)', () => {
@@ -224,11 +231,12 @@ describe('a limited or empty account hands the reply to the next one (obj 901395
     const r = await say(BOT, 'hello')
     expect(r.status).toBe(200)
     const rows = r.json.messages as any[]
-    expect(rows.map(m => m.role)).toEqual(['user', 'error', 'assistant'])
-    expect(rows[2].content).toBe('Answered by seat-2')
-    // The one small line: seat LABELS only.
-    expect(rows[1].meta.kind).toBe('seat_moved')
-    expect(rows[1].content).toBe('Seat 1 returned nothing, so this reply moved to Seat 2. Nothing was run twice.')
+    // obj 904930: the move is NOT a row in the conversation — only the question and the answer are.
+    expect(rows.map(m => m.role)).toEqual(['user', 'assistant'])
+    expect(rows[1].content).toBe('Answered by seat-2')
+    expect(storedSeatMoveRows()).toBe(0)
+    // It is kept for admins in the seat audit log: seat LABELS only.
+    expect(seatMoveAudit()).toEqual([{ action: 'chat_reply_moved', seat_id: 'Seat 2', actor_user_id: null, detail: `bot=${BOT} Seat 1 returned nothing, so this reply moved to Seat 2. Nothing was run twice.` }])
     expect(calls().map(c => `${c.who}:${c.outcome}`)).toEqual(['seat-1:empty', 'seat-2:ok'])
     // The empty seat rests for the short window, flagged as an empty reply (not a usage limit).
     expect(seat(0).cooldownReason).toBe('empty_turn')
@@ -254,14 +262,14 @@ describe('a limited or empty account hands the reply to the next one (obj 901395
     try { r = await say(BOT, 'write the note') } finally { spy.mockRestore() }
     expect(r.status).toBe(200)
     const rows = r.json.messages as any[]
-    expect(rows.map(m => m.role)).toEqual(['user', 'tool', 'error', 'assistant'])
+    expect(rows.map(m => m.role)).toEqual(['user', 'tool', 'assistant'])
     // Exactly one execution of the side effect.
     expect(writes).toHaveLength(1)
     expect(rows.filter(m => m.role === 'tool')).toHaveLength(1)
     expect(rows[1].tool_name).toBe('write_doc')
     expect(fs.readFileSync(DOC, 'utf8')).toBe('written once')
-    expect(rows[2].meta.kind).toBe('seat_moved')
-    expect(rows[3].content).toBe('Answered by seat-2')
+    expect(rows[2].content).toBe('Answered by seat-2')
+    expect(seatMoveAudit()).toHaveLength(1)
     // The model was never asked to plan the turn again: the only call that did
     // not carry the tool result is the first one, and seat-2 was handed the result.
     expect(calls()).toEqual([
@@ -276,8 +284,9 @@ describe('a limited or empty account hands the reply to the next one (obj 901395
     const r = await say(BOT, 'hello')
     expect(r.status).toBe(200)
     const rows = r.json.messages as any[]
-    expect(rows[1].content).toBe('Seat 1 reached its usage limit, so this reply moved to Seat 2. Nothing was run twice.')
-    expect(rows[2].content).toBe('Answered by seat-2')
+    expect(rows.map(m => m.role)).toEqual(['user', 'assistant'])
+    expect(rows[1].content).toBe('Answered by seat-2')
+    expect(seatMoveAudit().map(a => a.detail)).toEqual([`bot=${BOT} Seat 1 reached its usage limit, so this reply moved to Seat 2. Nothing was run twice.`])
     expect(seat(0).cooldownReason).toBe('limit')
     const mins = (Date.parse(seat(0).rateLimitResetsAt!) - Date.now()) / 60_000
     expect(mins).toBeGreaterThan(44)

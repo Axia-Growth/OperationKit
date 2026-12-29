@@ -6,7 +6,7 @@ Connect. There is no central Example app and nothing to pre-register: Linear's o
 state the interactive flow "uses OAuth 2.1 with dynamic client registration" (verified
 in
 [`docs/connectors/DCR-CIMD-VENDOR-VERIFICATION.md`](../DCR-CIMD-VENDOR-VERIFICATION.md)),
-so Command Center registers this install the moment it's needed and reuses that
+so Operation Kit registers this install the moment it's needed and reuses that
 registration afterward.
 
 1. In Settings → Connectors → Linear, click **Connect Linear**.

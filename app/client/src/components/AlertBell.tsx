@@ -16,6 +16,9 @@ import { useAlertsFeed, type AlertsFilter } from '../hooks/useAlertsFeed'
 import { formatAbsoluteTime, formatDateTime, humanize } from '../lib/format'
 import { cn } from './ui/cn'
 import { Tabs } from './ui/Tabs'
+import { Tooltip } from './ui/Tooltip'
+import { useNeedsYouTotal } from './decisions/useNeedsYouTotal'
+import { NeedsYouPartsStrip } from './decisions/NeedsYouPartsStrip'
 
 type Filter = AlertsFilter
 
@@ -75,6 +78,12 @@ export function AlertBell({
   // the sidebar bell and the phone-bar bell, so /api/alerts is polled once.
   const { filter, alerts, unreadCount, loaded, refresh, setFilter, markRead: ackOne, markAllRead: ackAll } = useAlertsFeed()
   const panelRef = useRef<HTMLDivElement>(null)
+  // obj 904952: the ONE Needs-you total — the same number the sidebar, the
+  // Board header and the Goals page show. This is SEPARATE from the alerts
+  // this panel has always shown (operational: failed jobs, deploy drift, low
+  // disk) — the bell's own unread count keeps its meaning; see the obj 904952
+  // PR description for why these are two different numbers.
+  const { total: needsYouTotal, parts: needsYouParts } = useNeedsYouTotal()
 
   // A Mark read button that is about to disappear holds focus: park it on the
   // panel so focus stays in the popover instead of falling to the page.
@@ -100,13 +109,16 @@ export function AlertBell({
 
   const groups = useMemo(() => groupByDay(alerts), [alerts])
 
+  const bellLabel = unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'
+
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
+      {/* obj 904935: icon-only bell = a tip on hover and keyboard focus (was a hover-only title=). */}
+      <Tooltip content={bellLabel} type="label" side={showLabel ? 'right' : 'bottom'} disabled={showLabel || open}>
       <PopoverTrigger
         type="button"
         className={cn('relative flex items-center rounded-md p-1.5 text-fg-2 outline-none transition-colors duration-fast ease-out hover:bg-surface-3 hover:text-fg-0 focus-visible:ring-2 focus-visible:ring-accent/60', showLabel ? 'gap-2.5' : 'justify-center', className)}
-        aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
-        title={showLabel ? undefined : 'Notifications'}
+        aria-label={bellLabel}
       >
         <Bell aria-hidden="true" className={showLabel ? 'h-4 w-4' : 'h-5 w-5'} />
         {showLabel && <span aria-hidden="true" className="text-label">Notifications</span>}
@@ -116,6 +128,7 @@ export function AlertBell({
           </span>
         )}
       </PopoverTrigger>
+      </Tooltip>
 
       {/* UI SDK popover (obj 900819): the trigger toggles it, Escape and an
           outside press close it, focus moves in and returns to the bell. On a
@@ -129,7 +142,7 @@ export function AlertBell({
         sideOffset={6}
         collisionPadding={8}
         data-testid="notifications-panel"
-        className="z-50 m-0 flex max-h-[75vh] w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-lg border border-line bg-surface-1 p-0 text-fg-1 shadow-float outline-none cc-pop-in sm:w-96"
+        className="z-50 m-0 flex max-h-[75dvh] w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-lg border border-line bg-surface-1 p-0 text-fg-1 shadow-float outline-none cc-pop-in sm:w-96"
       >
         <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">
           <div className="flex items-baseline gap-2">
@@ -145,6 +158,17 @@ export function AlertBell({
               Mark all read
             </button>
           )}
+        </div>
+
+        {/* obj 904952: the shared Needs-you total — decisions, cards to sign
+            off and goals to close. A separate thing from the alerts below. */}
+        <div className="border-b border-line-soft px-3 py-2">
+          <NeedsYouPartsStrip
+            total={needsYouTotal}
+            parts={needsYouParts}
+            testIdPrefix="notifications-needs-you"
+            className="text-body-sm text-secondary"
+          />
         </div>
 
         <Tabs

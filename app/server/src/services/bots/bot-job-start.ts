@@ -21,7 +21,22 @@
  */
 import type { Database } from 'better-sqlite3'
 import { guardAutoStartCeiling, type AutoStartGuardVerdict } from '../job-accounting.js'
+import { isQueueAutostartEnabledFor } from '../../lib/queue-autostart.js'
 import { claimObjectiveSession, type ClaimOutcome } from '../objective-session-claim.js'
+import { appPanelClickPath } from '../agent-chat/app-routes-tool.js'
+
+/** The panel's name in the app. Its click path comes from the app map, never from a string here. */
+export const QUEUE_AUTOSTART_PANEL_NAME = 'Queue auto-start'
+
+/**
+ * Where an admin switches queue auto-start on, as the app's own route list gives
+ * it (obj 904870: the old hard-coded "Workflows > Runs > …" went stale when the
+ * panel moved). If the map ever stops listing the panel, name the panel only
+ * rather than guess a path.
+ */
+export function queueAutostartPanelPath(): string {
+  return appPanelClickPath(QUEUE_AUTOSTART_PANEL_NAME) ?? QUEUE_AUTOSTART_PANEL_NAME
+}
 
 export interface StartDecision {
   allowed: boolean
@@ -49,6 +64,33 @@ export function decideBotJobStart(
       mode: 'manual',
       code: verdict.code ?? 'auto_start_refused',
       reason: verdict.reason ?? 'Auto-start refused.',
+      ceiling: verdict.ceiling,
+      enforcement,
+    }
+  }
+  // obj 902955: a finite ceiling only tells the RUNNER when to stop — it says
+  // nothing about whether anything ever STARTS the card. The thing that
+  // actually starts a `create_objective` card is the separate per-workspace
+  // `queue_autostart` sweep (services/queue-autostart.ts). Without this check,
+  // a workspace with a perfectly good ceiling but queue auto-start simply never
+  // turned on was told "cleared to start" and then sat in queue indefinitely,
+  // with nothing ever telling the bot (or the person reading its report) why
+  // (card #902936, L-13).
+  if (!isQueueAutostartEnabledFor(db, job.workspace)) {
+    return {
+      allowed: false,
+      mode: 'manual',
+      code: 'queue_autostart_disabled',
+      // obj 904870: the sweep only starts never-run cards queued AT OR AFTER the
+      // workspace's switch-on time (lib/queue-autostart.ts), and filing sets no
+      // start request. So this card stays queued even after the switch is turned
+      // on. The message must say so: the old wording promised the opposite.
+      reason:
+        `A finite ceiling is configured (source ${verdict.ceiling.source}), but queue auto-start is OFF for ` +
+        `workspace '${job.workspace ?? '(none)'}' (${queueAutostartPanelPath()}, admins only). ` +
+        'This card will NOT start by itself, and it stays queued even after an admin turns queue auto-start on there: ' +
+        'only cards filed after the switch-on are started. To run this work, a person presses Start on this card, ' +
+        'or a new card is filed after the switch-on.',
       ceiling: verdict.ceiling,
       enforcement,
     }

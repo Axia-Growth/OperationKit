@@ -29,6 +29,7 @@ import { EmptyState } from '../ui/EmptyState'
 import { Plus } from 'lucide-react'
 import { useWorkspaces } from '../../hooks/useWorkspaces'
 import { fmtDate } from './helpers'
+import { ScopeName } from './ScopeName'
 import {
   AGENT_SCOPES,
   AGENT_SCOPE_DESCRIPTIONS,
@@ -408,8 +409,8 @@ export function AgentKeysSection() {
                       on ? 'border-line-strong bg-surface-2' : 'border-transparent hover:bg-surface-3',
                     )}
                     label={
-                      <span className="flex items-center gap-1.5 font-mono text-xs text-fg-0">
-                        {s}
+                      <span className="flex items-center gap-1.5 text-sm text-fg-0">
+                        <ScopeName scope={s} />
                         {HUMAN_SIGNATURE.includes(s) && <Badge tone="amber">human</Badge>}
                         {BOT_CONTROL_SCOPES.includes(s) && <Badge tone="amber">bot control</Badge>}
                       </span>
@@ -421,12 +422,12 @@ export function AgentKeysSection() {
             </div>
             {scopes.filter(s => AGENT_SCOPE_WARNINGS[s]).map(s => (
               <p key={s} role="note" data-testid={`scope-warning-${s}`} className="mt-2 rounded-md border border-line-strong bg-surface-2 px-2.5 py-2 text-xs text-fg-0">
-                <Badge tone="amber">{s}</Badge> {AGENT_SCOPE_WARNINGS[s]}
+                <Badge tone="amber"><ScopeName scope={s} /></Badge> {AGENT_SCOPE_WARNINGS[s]}
               </p>
             ))}
             {scopes.some(s => BOT_CONTROL_SCOPES.includes(s)) && (
               <p role="note" className="mt-2 text-xs text-fg-1">
-                Warning: agents:admin lets this key turn bots' self-directed wakes on, off and change their level. It works only
+                Warning: this permission lets this key turn bots' self-directed wakes on, off and change their level. It works only
                 when your own account is an admin. It cannot change a bot's workspace, permissions, secrets or Full access, and it
                 cannot wake a bot now.
               </p>
@@ -526,7 +527,7 @@ export function AgentKeysSection() {
                 </div>
                 <div className="flex flex-wrap gap-1">
                   {k.scopes.map(s => (
-                    <Badge key={s} mono tone={HUMAN_SIGNATURE.includes(s) ? 'amber' : 'neutral'}>{s}</Badge>
+                    <Badge key={s} tone={HUMAN_SIGNATURE.includes(s) ? 'amber' : 'neutral'}><ScopeName scope={s} /></Badge>
                   ))}
                   <Badge tone="info">{k.workspaces ? k.workspaces.map(labelOf).join(', ') : 'all workspaces'}</Badge>
                   {isLegacyAll(k.connectors) ? (

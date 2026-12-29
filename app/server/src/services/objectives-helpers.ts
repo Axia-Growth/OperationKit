@@ -2,6 +2,8 @@
  * Shared objective access/mapping helpers — extracted from objectives.ts
  * (behavior frozen). Used by CRUD and the remaining facade routes.
  */
+import { runStopOf, type RunStopInput } from '../../../shared/run-stop.js'
+import { runtimeWaitFor } from './runtime-wait.js'
 import { botSlugPassesAgentPool } from './agent-chat/bot-workspaces.js'
 import { getDb } from '../db/index.js'
 import { readClosedOverReview, readReviewRunnerFailure } from './review-hygiene.js'
@@ -12,6 +14,7 @@ import { resolveAvailable } from './resource-assignments.js'
 import { DEFAULT_AGENT_CONTEXT, cardOwner, type NeedsSecretItem, type Objective } from '@operationkit/shared'
 import { listBots, registryKey, type BotDefinition } from './bots/bot-registry.js'
 import { clearInstalledChatBotCache, installedChatBots } from './bots/card-owner.js'
+import { openAnswerableDecisionIdsByCard } from './decisions.js'
 
 /**
  * Lightweight card projection for the board LIST (obj 700512). This is EVERY
@@ -265,7 +268,11 @@ export function resolveBotOwner(row: Pick<Objective, 'owner_bot' | 'agent_contex
   return chat ? { id: chat.name, name: chat.name, external: false } : null
 }
 
-export function mapObjective(row: Objective, userMap?: Map<number, string>): Objective {
+export function mapObjective(
+  row: Objective,
+  userMap?: Map<number, string>,
+  opts?: { openDecisionIds?: ReadonlySet<number> },
+): Objective {
   const r = row as unknown as Record<string, unknown>
   let acceptance: unknown = null
   const raw = r.acceptance_criteria
@@ -300,6 +307,8 @@ export function mapObjective(row: Objective, userMap?: Map<number, string>): Obj
     created_by_username: createdBy,
     ai_review_verdict: row.ai_review_verdict,
     blocked_reason: row.blocked_reason,
+    ai_review_findings: (row as unknown as RunStopInput).ai_review_findings,
+    stop_detail: (row as unknown as RunStopInput).stop_detail,
   })
   // obj 901075: the needs_browser column is dead (every worker gets the
   // browser); keep it out of every response so nobody reads it as a switch.
@@ -313,13 +322,27 @@ export function mapObjective(row: Objective, userMap?: Map<number, string>): Obj
     bot_owner_detail: botOwnerDetail,
     created_by_username: createdBy,
     current_owner: currentOwner,
+    // obj 902850: waiting on the system (seat busy, retry, disk)? Derived, never stored.
+    runtime_wait: runtimeWaitFor(row),
+    // obj 904958: a runner stop (time / cost limit) in plain words. Derived, never stored; old rows included.
+    run_stop: runStopOf(row as unknown as RunStopInput),
     needs_secret: parseNeedsSecret(r.needs_secret),
+    has_open_decision: opts?.openDecisionIds
+      ? opts.openDecisionIds.has(row.id)
+      : (() => {
+          try {
+            return openAnswerableDecisionIdsByCard(getDb(), [row.id]).has(row.id)
+          } catch {
+            return false
+          }
+        })(),
     has_blockers: !!r.has_blockers,
     create_pr: !!r.create_pr,
     delegate_mode: !!r.delegate_mode,
     is_strategy: !!r.is_strategy,
     terminal_by_human: !!r.terminal_by_human,
     skip_ai_review: !!r.skip_ai_review,
+    merge_hold: !!r.merge_hold,
     ran_on_fallback: !!r.ran_on_fallback,
     // obj 900372: one-read stall signal for bots. True only while the card is still
     // `working` — a flag left on a card that already moved on is not a stall.

@@ -309,13 +309,16 @@ describe('the Needs you queue and its badge count', () => {
     expect((await call('GET', '/api/decisions/queue/count', { cookie: adminCookie })).json.count).toBe(2)
   })
 
-  it('a member sees only decisions on cards they own; an admin sees all', async () => {
+  it('a member sees only decisions on cards they own; an admin sees their own, and all under owner=all (obj 905148)', async () => {
     const mine = raise(card('review', { created_by: 2 }))
     const assigned = raise(card('review', { assigned_user_id: 2 }))
     const theirs = raise(card('review'))
     expect((await queueIds(memberCookie)).sort()).toEqual([mine, assigned].sort())
     expect((await call('GET', '/api/decisions/queue/count', { cookie: memberCookie })).json.count).toBe(2)
-    expect(await queueIds(adminCookie)).toEqual(expect.arrayContaining([mine, assigned, theirs]))
+    // The admin started `theirs`; `mine` and `assigned` are the member's (the assignee wins for an admin).
+    expect(await queueIds(adminCookie)).toEqual([theirs])
+    const all = (await call('GET', '/api/decisions/queue?owner=all', { cookie: adminCookie })).json.items.map((i: any) => i.decision.id)
+    expect(all).toEqual(expect.arrayContaining([mine, assigned, theirs]))
     expect(decisionQueueCount(getDb(), { id: 2, role: 'member' })).toBe(2)
   })
 

@@ -17,6 +17,7 @@ import {
   batchSender,
   deliverQueuedFollowUps,
   transcriptMtimeMs,
+  recoverSeatBusyFollowUp,
   FOLLOWUP_DELIVERY_EVENT_TYPE,
   DEFAULT_STALE_MINUTES,
   type DeliverFn,
@@ -206,5 +207,43 @@ describe('deliverQueuedFollowUps', () => {
     fs.writeFileSync(f, '{}\n')
     expect(typeof transcriptMtimeMs(f)).toBe('number')
     expect(transcriptMtimeMs(path.join(tmp, 'missing.jsonl'))).toBeNull()
+  })
+})
+
+describe('recoverSeatBusyFollowUp (obj 902752, 902850)', () => {
+  function withObjectivesTable() {
+    db.exec("CREATE TABLE objectives (id INTEGER PRIMARY KEY, status TEXT, updated_at TEXT)")
+  }
+  const statusOf = (id: number) => (db.prepare('SELECT status FROM objectives WHERE id = ?').get(id) as { status: string }).status
+
+  it('parks the message and KEEPS a working card in working (obj 902850: never review just because a seat is busy)', () => {
+    withObjectivesTable()
+    db.prepare("INSERT INTO objectives (id, status, updated_at) VALUES (900412, 'working', '2026-12-11 06:00:00')").run()
+    const parked = recoverSeatBusyFollowUp(db, { id: 900412, status: 'working' }, SID, 'keep going', casey)
+    expect(parked).toBe(true)
+    expect(statusOf(900412)).toBe('working')
+    // Not even a timestamp bump: nothing about the card changed.
+    expect((db.prepare('SELECT updated_at FROM objectives WHERE id = 900412').get() as { updated_at: string }).updated_at).toBe('2026-12-11 06:00:00')
+    const pending = listPendingFollowUps(db, 900412)
+    expect(pending).toHaveLength(1)
+    expect(pending[0]).toMatchObject({ session_id: SID, message: 'keep going', sender: casey })
+  })
+
+  it('leaves every other status alone too', () => {
+    withObjectivesTable()
+    db.prepare("INSERT INTO objectives (id, status, updated_at) VALUES (900413, 'review', datetime('now'))").run()
+    expect(recoverSeatBusyFollowUp(db, { id: 900413, status: 'review' }, SID, 'keep going')).toBe(true)
+    expect(statusOf(900413)).toBe('review')
+    expect(listPendingFollowUps(db, 900413)).toHaveLength(1)
+  })
+
+  it('does not park the same message twice when a retry hits the busy seat again', () => {
+    withObjectivesTable()
+    db.prepare("INSERT INTO objectives (id, status, updated_at) VALUES (900414, 'working', datetime('now'))").run()
+    expect(recoverSeatBusyFollowUp(db, { id: 900414, status: 'working' }, SID, 'keep going', casey)).toBe(true)
+    expect(recoverSeatBusyFollowUp(db, { id: 900414, status: 'working' }, SID, 'keep going', casey)).toBe(false)
+    expect(recoverSeatBusyFollowUp(db, { id: 900414, status: 'working' }, SID, 'and one more thing', casey)).toBe(true)
+    expect(listPendingFollowUps(db, 900414).map(p => p.message)).toEqual(['keep going', 'and one more thing'])
+    expect(statusOf(900414)).toBe('working')
   })
 })

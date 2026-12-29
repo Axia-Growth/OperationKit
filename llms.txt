@@ -1,0 +1,28 @@
+# Operation Kit
+
+> Operation Kit is a self-hosted web app that runs AI agent sessions against a board of cards, with a knowledge base, workflows and connectors. This file points AI agents to the documentation in this repository. Paths are relative to the repository root.
+
+## Start here
+
+- [Build on Operation Kit: start here](docs/BUILDERS.md): one page linking to the docs for agents, workflows, skills, tools, secrets, permissions and roles
+- [Documentation index](docs/README.md): every top-level file and folder under `docs/`
+
+## Connect and call
+
+- [Connect your AI to Operation Kit](docs/CONNECT-YOUR-AGENT.md): make an agent key and connect an MCP-capable app
+- [API reference](docs/api/README.md): the HTTP API and the MCP server
+- [Portable agent prompt](docs/api/AGENT-PROMPT.md): a prompt for an outside agent that manages the board
+
+## Building blocks
+
+- [Agent files](docs/agents/agent-file-format.md): the agent file format and its tool names
+- [Goal-defined workflows](docs/wiki/Goal-Defined-Workflows.md): how a workflow is built from a goal
+- [Skills, Tools & Agents](docs/wiki/Skills-Tools-Agents.md): what skill files are and when to use one
+- [Asking for a credential: request_secret](docs/wiki/Request-Secret.md): how a bot asks for a secret without seeing it
+- [Workspaces and roles](docs/wiki/Workspaces-and-Multi-tenancy.md): the member and admin roles
+
+## Optional
+
+- [Install guide](INSTALL.md): installing Operation Kit on your own server
+- [Security overview](docs/SECURITY-OVERVIEW.md): one-page security overview
+- [Glossary](docs/glossary.md): Operation Kit terms

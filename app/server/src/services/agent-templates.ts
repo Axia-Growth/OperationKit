@@ -297,6 +297,14 @@ export interface InstallOptions {
   templateSlug?: string | null
   /** Workspace that schedule-created routines file their cards into. */
   workspace?: string | null
+  /**
+   * The exact file text to write (obj 902853, the edit form). It must be the
+   * text `def` was parsed from: the form's save keeps front matter fields this
+   * release does not know, which the canonical serializer would drop.
+   */
+  fileText?: string
+  /** Keep the stored origin and template link of an agent that is being edited in place (obj 902853). */
+  keepOrigin?: boolean
 }
 
 export interface InstallResult {
@@ -384,7 +392,7 @@ export function installAgentDef(def: AgentFileDef, opts: InstallOptions = {}, wa
   }
   const filePath = path.join(dir, 'agent.yaml')
   const tmp = `${filePath}.tmp-${process.pid}`
-  fs.writeFileSync(tmp, serializeAgentYaml(def), 'utf-8')
+  fs.writeFileSync(tmp, opts.fileText ?? serializeAgentYaml(def), 'utf-8')
   fs.renameSync(tmp, filePath)
 
   const colour = AGENT_COLOUR_TOKENS[def.colour ?? 'grey']
@@ -398,7 +406,9 @@ export function installAgentDef(def: AgentFileDef, opts: InstallOptions = {}, wa
   if (existing) updateAgent(def.slug, regFields)
   else createAgent({ slug: def.slug, kind: 'executive', workdir_kind: 'workspace', sort_order: 50, ...regFields })
 
-  const origin = opts.origin ?? 'import'
+  const keep = opts.keepOrigin && fileRow ? fileRow : null
+  const origin = keep?.origin ?? opts.origin ?? 'import'
+  const templateSlug = keep ? keep.template_slug : opts.templateSlug ?? null
   db().prepare(
     `INSERT INTO agent_files (slug, name, description, version, author, origin, template_slug, file_path)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -406,7 +416,7 @@ export function installAgentDef(def: AgentFileDef, opts: InstallOptions = {}, wa
        version = excluded.version, author = excluded.author, origin = excluded.origin,
        template_slug = excluded.template_slug, file_path = excluded.file_path,
        updated_at = datetime('now')`,
-  ).run(def.slug, def.name, def.description, def.version, def.author, origin, opts.templateSlug ?? null, filePath)
+  ).run(def.slug, def.name, def.description, def.version, def.author, origin, templateSlug, filePath)
 
   const routines = syncSchedules(def, defaultWorkspace(opts.workspace))
   return { slug: def.slug, action: existing || fileRow ? 'updated' : 'created', file_path: filePath, routines, warnings }

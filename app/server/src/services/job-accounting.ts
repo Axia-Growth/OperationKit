@@ -36,6 +36,8 @@ export type AttemptKind =
   | 'overload_retry'
   | 'limit_rotate'
   | 'ci_followup'
+  /** obj 904927: continuations the server gave a card after its time limit ended a run. */
+  | 'time_limit_continue'
 
 export interface ConfiguredCeiling {
   /** Dollars. Finite and > 0 when present. */
@@ -275,13 +277,23 @@ export function evaluateCeiling(
       reason: `Cost ceiling reached: $${spentUsd.toFixed(4)} spent against a $${ceiling.costUsd} ceiling (source: ${ceiling.source}).`,
     }
   }
-  if (ceiling.wallclockMs !== null && elapsedMs >= ceiling.wallclockMs) {
-    return {
-      state: 'exceeded',
-      ceiling,
-      spentUsd,
-      elapsedMs,
-      reason: `Wall-clock ceiling reached: ${Math.round(elapsedMs / 1000)}s used against a ${Math.round(ceiling.wallclockMs / 1000)}s ceiling (source: ${ceiling.source}).`,
+  if (ceiling.wallclockMs !== null) {
+    // obj 904927: each continuation the server granted after a time-limit stop adds
+    // ONE more allowance of the card's own limit. The count is bounded where it is
+    // granted (time-limit-continue.ts), so the total stays finite.
+    const continues = getAttempts(db, objectiveId, 'time_limit_continue')
+    const allowedMs = ceiling.wallclockMs * (1 + continues)
+    if (elapsedMs >= allowedMs) {
+      const extra = continues > 0
+        ? ` including ${continues} automatic continuation${continues === 1 ? '' : 's'} of ${Math.round(ceiling.wallclockMs / 1000)}s each`
+        : ''
+      return {
+        state: 'exceeded',
+        ceiling,
+        spentUsd,
+        elapsedMs,
+        reason: `Wall-clock ceiling reached: ${Math.round(elapsedMs / 1000)}s used against a ${Math.round(allowedMs / 1000)}s ceiling${extra} (source: ${ceiling.source}).`,
+      }
     }
   }
   return { state: 'ok', ceiling, spentUsd, elapsedMs, reason: null }
@@ -322,6 +334,16 @@ export function bumpAttempt(db: Database, objectiveId: number, kind: AttemptKind
        SET attempts = attempts + 1, last_at = datetime('now')`,
   ).run(objectiveId, kind)
   return getAttempts(db, objectiveId, kind)
+}
+
+/**
+ * Give back ONE attempt (never below zero). For a bump that turned out not to
+ * be used, e.g. a continuation whose restart was refused (obj 904927).
+ */
+export function releaseAttempt(db: Database, objectiveId: number, kind: AttemptKind): void {
+  try {
+    db.prepare('UPDATE objective_job_attempts SET attempts = MAX(attempts - 1, 0) WHERE objective_id = ? AND kind = ?').run(objectiveId, kind)
+  } catch { /* table missing → nothing to give back */ }
 }
 
 /**

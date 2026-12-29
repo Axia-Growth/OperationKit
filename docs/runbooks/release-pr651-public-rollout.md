@@ -117,7 +117,7 @@ compares against.
 
 ### 4.2 Connected-account picker (the headline fix)
 
-- [ ] Settings → You → agent keys: the connector picker lists the owner's **actual**
+- [ ] Settings → API & MCP → agent keys: the connector picker lists the owner's **actual**
       connected accounts (not empty).
 - [ ] With zero connected accounts, the picker says *you have none* — and says it only
       when the catalogue really is empty.

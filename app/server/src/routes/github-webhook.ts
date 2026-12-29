@@ -16,19 +16,15 @@ import { closeCardsForMergedPr } from '../services/merged-pr-close.js'
 import {
   parseDevRefs,
   resolveDevItemsFromBranch,
-  resolveWorkspaceFromRepo,
   upsertDevItemPr,
   setDevItemPrState,
   advanceDevItemToInProgress,
-  shipDevItem,
-  addNote,
   devRef,
   type DevRef,
 } from '../services/dev-items.js'
-import { isAutoDeployEnabled, shouldAutoDeploy, triggerAutoDeploy, selfRepo } from '../services/auto-deploy.js'
+import { selfRepo } from '../services/auto-deploy.js'
 import { getDb } from '../db/index.js'
-import { decideMergeAutoDeploy, skippedDeployLine } from '../services/merge-deploy-gate.js'
-import { isCodeHealthPr } from '../services/code-health.js'
+import { shipDevItemsForMergedPr, runAutoDeployForMergedPr } from '../services/merged-pr-finish.js'
 import { sendFollowUp } from '../services/session-manager.js'
 import { broadcast } from '../ws/index.js'
 
@@ -139,6 +135,23 @@ interface GithubPRPayload {
   repository?: { full_name?: string }
 }
 
+/** One log line for a duplicate delivery of a merged-PR event. Never throws. */
+function logDuplicateMergedPr(body: Buffer, deliveryId: string | undefined): void {
+  try {
+    const p = JSON.parse(body.toString('utf8')) as GithubPRPayload
+    if (!(p.action === 'closed' && p.pull_request?.merged === true)) return
+    // Constant format string: request text is only ever an argument (CodeQL js/tainted-format-string).
+    console.log(
+      '[github-webhook] duplicate delivery %s of merged PR %s#%s: the other copy of this event (repo and organisation hooks both send it) was already handled; nothing done for this copy.',
+      deliveryId ?? '(no id)',
+      p.repository?.full_name || '(unknown repo)',
+      Number(p.number || 0),
+    )
+  } catch {
+    /* not JSON: nothing to say about a duplicate */
+  }
+}
+
 router.post('/', (req: Request, res: Response) => {
   try {
     const body = rawBody(req)
@@ -154,6 +167,11 @@ router.post('/', (req: Request, res: Response) => {
     // costs nothing. Never a 4xx: a duplicate is a successful no-op.
     const deliveryId = req.header('x-github-delivery') || undefined
     if (isDuplicateDelivery(deliveryId)) {
+      // obj 905025: two hooks (repo and organisation) deliver the same pull_request
+      // event with the same delivery id, so one copy always lands here. Say so for a
+      // merged PR, so the log shows which copy did the work. No deploy record here:
+      // the copy that was handled writes it.
+      if (event === 'pull_request') logDuplicateMergedPr(body, deliveryId)
       return res.status(200).json({ ok: true, duplicate: true, delivery: deliveryId })
     }
 
@@ -416,176 +434,46 @@ router.post('/', (req: Request, res: Response) => {
 
     // ── Universal Development: ship the closing refs + stamp the changelog ──
     // (api.md §6.3). Runs AFTER collectFromMergedPR so the entry row exists and
-    // its id can be stamped onto the items. Entirely best-effort: every failure
-    // mode below logs and continues, because GitHub must still get its 200.
-    try {
-      const { refs, linkSource } = resolveRefs()
+    // its id can be stamped onto the items. Cheap, local, synchronous sqlite
+    // work (api.md §6.5), so it stays on the request path — unlike auto-deploy
+    // below, it is not what stalled the 2026-12-26 20:00 UTC delivery.
+    shipDevItemsForMergedPr({ normalized, prBody, headRef: pr.head?.ref, entryId, mergedAt: pr.merged_at })
 
-      // Out-of-order safety (api.md §6.5): if `closed+merged` arrives BEFORE
-      // `opened`, this creates the dev_item_prs row directly as 'merged'; a
-      // late `synchronize` cannot downgrade it (upsertDevItemPr's state
-      // transition is monotonic).
-      for (const ref of refs) {
-        try {
-          const linked = upsertDevItemPr({
-            devItemId: ref.id,
-            repo: normalized.repo,
-            prNumber: normalized.prNumber,
-            prUrl: normalized.prUrl || null,
-            state: 'merged',
-            linkSource,
-          })
-          if (!linked) {
-            console.warn(
-              `[github-webhook] unknown ${devRef(ref.id)} on merged ${normalized.repo}#${normalized.prNumber} — skipped`,
-            )
-          }
-        } catch (e) {
-          console.warn(`[github-webhook] merged dev_item_prs upsert failed for ${devRef(ref.id)}:`, (e as Error).message)
-        }
-      }
-
-      // Only `fixes|closes|resolves` ships. `refs|re` links only, and the
-      // branch-name fallback is always 'refs' — inferring "close that item"
-      // from a filename is too weak a signal to close work.
-      const closing = refs
-        .filter((r) => r.verb === 'fixes')
-        .map((r) => r.id)
-        .sort((a, b) => a - b)
-      const primary = closing.length ? closing[0] : null
-
-      // Workspace is RESOLVED from the repo, never guessed. A repo with no
-      // workspace_repos row leaves workspace NULL: the entry then stays out of
-      // every public feed (P4 hard-filters on workspace) — fail closed, never
-      // fan out.
-      let workspace: string | null = null
+    // Respond to GitHub BEFORE the auto-deploy decision (obj 905104, L-57).
+    // `runAutoDeployForMergedPr` is the one piece of this handler that can
+    // block the Node event loop for several seconds — `recordingSpawnDeploy`
+    // reads the live checkout's git HEAD and writes/spawns to the filesystem,
+    // none of which is bounded tightly enough to trust inside GitHub's 10s
+    // delivery window.
+    //
+    // `setImmediate` alone is NOT enough here: it only orders this callback
+    // after the synchronous handler returns, not after the response bytes are
+    // actually flushed to the socket — a long synchronous block scheduled that
+    // way can still delay the write Node has not yet handed to the kernel.
+    // `res.on('finish', …)` is the one event that fires only once the response
+    // has actually been sent, so that is what gates the auto-deploy call.
+    res.once('finish', () => {
       try {
-        const resolved = resolveWorkspaceFromRepo(normalized.repo)
-        if (resolved) workspace = resolved.workspace
-        else {
-          console.warn(
-            `[github-webhook] no workspace_repos row for ${normalized.repo} — changelog entry ${entryId} left workspace=NULL (stays out of every feed)`,
-          )
-        }
+        runAutoDeployForMergedPr({
+          repo: normalized.repo,
+          prNumber: normalized.prNumber,
+          baseRef: pr.base?.ref || null,
+          mergeCommitSha: pr.merge_commit_sha || null,
+        })
       } catch (e) {
-        console.warn('[github-webhook] workspace resolution failed:', (e as Error).message)
+        console.error('[auto-deploy] NOT deployed — deferred trigger check failed:', (e as Error).message)
       }
-
-      try {
-        const db = getDb()
-        // The FK is a single column, so with multiple closing refs the LOWEST
-        // id wins and the rest are recorded as internal notes below. COALESCE
-        // so a NULL resolution never wipes an existing value.
-        const primaryExists =
-          primary != null && db.prepare('SELECT 1 FROM dev_items WHERE id = ?').get(primary) !== undefined
-        db.prepare(
-          `UPDATE changelog_entries
-              SET workspace = COALESCE(?, workspace),
-                  dev_item_id = COALESCE(?, dev_item_id),
-                  updated_at = datetime('now')
-            WHERE id = ?`,
-        ).run(workspace, primaryExists ? primary : null, entryId)
-      } catch (e) {
-        console.warn('[github-webhook] changelog workspace/dev_item stamp failed:', (e as Error).message)
-      }
-
-      for (const devItemId of closing) {
-        try {
-          // `closed_at` is the PR's merged_at, NOT now() — a delivery replayed
-          // a week later must still date the ship correctly. shipDevItem also
-          // back-stamps changelog_entry_id on every shipped ref.
-          const shipped = shipDevItem(devItemId, {
-            closedAt: pr.merged_at ?? null,
-            changelogEntryId: entryId,
-          })
-          if (!shipped) {
-            console.warn(
-              `[github-webhook] ${devRef(devItemId)} not shipped (unknown, deleted or already shipped) for ${normalized.repo}#${normalized.prNumber}`,
-            )
-            continue
-          }
-          if (primary != null && devItemId !== primary) {
-            // The entry's dev_item_id can only hold one id; the co-shipped
-            // items get an internal note so the linkage is still discoverable.
-            addNote({
-              devItemId,
-              authorLabel: 'github-webhook',
-              body: `Shipped in #${normalized.prNumber} alongside ${devRef(primary)}`,
-              visibility: 'internal',
-            })
-          }
-        } catch (e) {
-          console.warn(`[github-webhook] ship failed for ${devRef(devItemId)}:`, (e as Error).message)
-        }
-      }
-    } catch (e) {
-      console.warn('[github-webhook] dev-item ship/stamp failed:', (e as Error).message)
-    }
+    })
 
     // Auto-deploy on merge (obj-1955): a merge to the command-center's OWN main
     // fires a health-gated self-deploy so changes ship in small self-verifying
     // batches instead of piling up behind a manual deploy. DARK behind
     // settings.auto_deploy_enabled — while off, log a dry-run and do nothing.
-    try {
-      const baseRef = pr.base?.ref || null
-      if (shouldAutoDeploy({ repo: normalized.repo, baseRef })) {
-        if (isAutoDeployEnabled(getDb())) {
-          // obj 901389: a merge a bot made under a MERGE grant never deploys itself.
-          // It deploys only when an active DEPLOY grant from the same admin covers
-          // that bot in that workspace; otherwise the owner deploys. A person's
-          // merge and the background auto-merge are unchanged.
-          const gate = decideMergeAutoDeploy(getDb(), normalized.repo, normalized.prNumber)
-          // Audit N11: a lookup that could forbid the deploy failed → do not deploy.
-          let codeHealth: boolean | 'error' = false
-          try {
-            codeHealth = isCodeHealthPr(getDb(), normalized.repo, normalized.prNumber)
-          } catch (e) {
-            codeHealth = 'error'
-            // Constant format string: request text is only ever an argument (CodeQL js/tainted-format-string).
-            console.error('[auto-deploy] code-health lookup failed for %s#%s: %s', normalized.repo, normalized.prNumber, (e as Error).message)
-          }
-          if (!gate.deploy && gate.reason === 'lookup_error') {
-            console.error(
-              `[auto-deploy] NOT deployed — ${normalized.repo}#${normalized.prNumber}: ${gate.detail}. ` +
-                'An unreadable deploy check fails closed. Merged, not live until a person deploys.',
-            )
-          } else if (codeHealth === 'error') {
-            console.error(
-              `[auto-deploy] NOT deployed — ${normalized.repo}#${normalized.prNumber}: could not tell whether it is a code-health PR. ` +
-                'An unreadable deploy check fails closed. Merged, not live until a person deploys.',
-            )
-          } else if (!gate.deploy && gate.reason === 'production_issue_fix') {
-            // obj 901771: a fix filed from a production signal never auto-deploys.
-            console.log(
-              `[auto-deploy] SKIPPED — ${normalized.repo}#${normalized.prNumber} fixes production-issue card #${gate.objectiveId}; ` +
-                'a fix filed from a production signal never auto-deploys. Merged, not live until a person deploys.',
-            )
-          } else if (codeHealth) {
-            // obj 901770: a code-health run's merge is never a deploy. The owner deploys.
-            console.log(
-              `[auto-deploy] SKIPPED — ${normalized.repo}#${normalized.prNumber} is a code-health PR; merged, not live until the owner deploys.`,
-            )
-          } else if (!gate.deploy) {
-            console.log(skippedDeployLine(normalized.repo, normalized.prNumber, gate.grantMerge))
-          } else {
-            triggerAutoDeploy(
-              gate.reason === 'deploy_grant'
-                ? `PR #${normalized.prNumber} merged to ${baseRef} under merge grant #${gate.grantMerge.grantId}; deploy grant #${gate.deployGrantId}`
-                : `PR #${normalized.prNumber} merged to ${baseRef}`,
-            )
-          }
-        } else {
-          console.log(
-            `[auto-deploy] DRY-RUN — WOULD auto-deploy (PR #${normalized.prNumber} → ${baseRef}); enable via settings.auto_deploy_enabled=1`,
-          )
-        }
-      }
-    } catch (e) {
-      // Fails closed: nothing above deployed before throwing, and nothing deploys now.
-      console.error('[auto-deploy] NOT deployed — trigger check failed:', (e as Error).message)
-    }
-
-    return res.status(200).json({ ok: true, entryId, status })
+    // obj 905025: every ending that does not start the deploy script writes
+    // ONE 'skipped' dev_ops_deploys row with the reason, so the app shows why a
+    // merge did not go live. Records only: no skip rule changes here.
+    res.status(200).json({ ok: true, entryId, status })
+    return
   } catch (err) {
     // Webhooks must not retry-storm on our bugs: always 200, log the error.
     console.error('[github-webhook] handler error:', (err as Error).message)

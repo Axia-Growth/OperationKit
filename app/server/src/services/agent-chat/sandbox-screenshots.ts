@@ -41,12 +41,13 @@ export function saveSandboxScreenshot(input: {
 }
 
 /** The bytes, for the one route that serves them. Owner check (user_id) is the caller's. */
-export function getSandboxScreenshot(id: number): { id: number; user_id: number; media_type: string; bytes: Buffer } | null {
-  const r = getDb().prepare('SELECT id, user_id, media_type, bytes FROM agent_chat_sandbox_screenshots WHERE id = ?').get(id) as Record<string, unknown> | undefined
+export function getSandboxScreenshot(id: number): { id: number; user_id: number; agent_slug: string; media_type: string; bytes: Buffer } | null {
+  const r = getDb().prepare('SELECT id, user_id, agent_slug, media_type, bytes FROM agent_chat_sandbox_screenshots WHERE id = ?').get(id) as Record<string, unknown> | undefined
   if (!r) return null
   return {
     id: Number(r.id),
     user_id: Number(r.user_id),
+    agent_slug: String(r.agent_slug),
     media_type: String(r.media_type),
     bytes: Buffer.isBuffer(r.bytes) ? r.bytes : Buffer.from(r.bytes as Uint8Array),
   }

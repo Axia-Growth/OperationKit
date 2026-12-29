@@ -19,6 +19,7 @@
  *    spawning a duplicate.
  */
 import type { Database } from 'better-sqlite3'
+import { initClaimReleaseOnStopTriggers } from '../db/schema/leases.js'
 
 /** Seconds after the last heartbeat before a lease is considered stale/reclaimable. */
 export const LEASE_TTL_SECONDS = 90
@@ -115,16 +116,40 @@ export function acquireBranchLease(
   return { status: reattached ? 'reattached' : 'acquired', holder: cur }
 }
 
-/** Refresh the heartbeat for a live lease (called each poll tick by state-poller). */
+/**
+ * Refresh the heartbeat for a lease (called each poll tick by state-poller, only
+ * for a card that is `working`).
+ *
+ * obj 904957: it also takes back this card's OWN released lease when nobody else
+ * took the branch meanwhile. Leases are now released the moment a card stops
+ * (`ensureClaimReleaseOnStopTriggers`); a card that goes back to `working` inside
+ * its still-running session never passes the spawn chokepoint, and before the
+ * release-on-stop its merely stale row was revived by this same heartbeat. The
+ * `objective_id = ?` guard means a branch another card acquired is never taken back.
+ */
 export function heartbeatBranchLease(db: Database, branchName: string, objectiveId: number): void {
   db.prepare(
-    `UPDATE branch_leases SET heartbeat_at = datetime('now')
-       WHERE branch_name = ? AND objective_id = ? AND released_at IS NULL`,
+    `UPDATE branch_leases SET heartbeat_at = datetime('now'), released_at = NULL
+       WHERE branch_name = ? AND objective_id = ?`,
   ).run(branchName, objectiveId)
 }
 
-/** Mark a branch's lease released (terminal status / session death). Idempotent. */
-export function releaseBranchLease(db: Database, branchName: string): void {
+/**
+ * Mark a branch's lease released (terminal status / session death). Idempotent.
+ *
+ * obj 904957: pass `objectiveId` (every caller that stops ONE card does) and the
+ * release only applies when that card is the holder. A card whose derived branch
+ * is held by a different, live card (a continuation card on the same branch) can
+ * then never evict that holder by stopping.
+ */
+export function releaseBranchLease(db: Database, branchName: string, objectiveId?: number): void {
+  if (objectiveId !== undefined) {
+    db.prepare(
+      `UPDATE branch_leases SET released_at = datetime('now')
+         WHERE branch_name = ? AND objective_id = ? AND released_at IS NULL`,
+    ).run(branchName, objectiveId)
+    return
+  }
   db.prepare(
     `UPDATE branch_leases SET released_at = datetime('now') WHERE branch_name = ? AND released_at IS NULL`,
   ).run(branchName)
@@ -140,4 +165,36 @@ export function releaseBranchLeasesForObjective(db: Database, objectiveId: numbe
 /** Read the current (possibly released/stale) lease row, or undefined. */
 export function getBranchLease(db: Database, branchName: string): LeaseHolder | undefined {
   return readLease(db, branchName)
+}
+
+/**
+ * A claim ends when its card stops (obj 904957, governance lesson 2).
+ *
+ * Before this, a lease was released only at the call sites that remembered to
+ * (done / cancelled PATCH, session death, a few stop paths). A card that left
+ * `working` any other way (sent to review at turn end, stopped by a time or cost
+ * limit, parked on a stop condition, blocked) kept its `branch_leases` row and
+ * its `session_leases` rows until the 90 s heartbeat went stale, so a
+ * continuation card on the same branch was refused with a conflict against an
+ * owner that had already stopped.
+ *
+ * One rule at the database, so no status write can forget it: when a card's
+ * status leaves `working`, every lease row IT holds is released in the same
+ * statement. The heartbeat only ever ran for `working` cards, so this releases
+ * nothing the heartbeat would have kept alive; it only removes the wait.
+ *
+ * Safe by construction:
+ *  - rows are matched on `objective_id = NEW.id`, so a different card's lease
+ *    (a live continuation holding the same branch) is never touched;
+ *  - it only stamps `released_at`. It kills no process and deletes no row;
+ *  - a card whose status stays `working` (a usage-limit auto-resume) keeps its lease;
+ *  - the stale-heartbeat takeover in `acquireBranchLease` / `acquireSessionLease`
+ *    is unchanged and stays the backstop for a crash that never writes a status.
+ *
+ * Additive: two triggers, no new table or column, no data rewritten. Idempotent.
+ * Must run after both lease tables and the final `objectives` table exist. The
+ * SQL lives with the lease schema (db/schema/leases.ts), which initDb calls.
+ */
+export function ensureClaimReleaseOnStopTriggers(db: Database): void {
+  initClaimReleaseOnStopTriggers(db)
 }

@@ -35,6 +35,7 @@
  * `produced-output` and the caller's existing routing runs untouched.
  */
 import type { Database } from 'better-sqlite3'
+import { limitStopReasonInText, STOP_RUNNER, type RunStopReason } from '../../../shared/run-stop.js'
 import {
   describeStartupFailure,
   type StartupFailure,
@@ -150,6 +151,17 @@ export function classifyTerminalOutcome(signals: TerminalSignals): TerminalOutco
 }
 
 /**
+ * obj 904958 — the `objectives.blocked_reason` a runner stop records. The
+ * ceiling stop's reason starts with `evaluateCeiling`'s own sentence, which
+ * names the limit that was hit (time or cost); every other runner stop is
+ * `runner-stop`. Never a review verdict.
+ */
+export function stopReasonFor(outcome: Pick<TerminalOutcome, 'kind' | 'reason'>): RunStopReason {
+  if (outcome.kind === 'ceiling-stopped') return limitStopReasonInText(outcome.reason) ?? STOP_RUNNER
+  return STOP_RUNNER
+}
+
+/**
  * Persist a blocked terminal outcome onto the card, truthfully and visibly.
  *
  * Idempotent on `(objective, session, code)`: the poller re-selects a card every
@@ -183,15 +195,24 @@ export function applyTruthfulOutcome(
   } catch { /* activity_log unreadable → fall through and still write status */ }
 
   try {
+    // obj 904958: this is a RUNNER stop, not a review, so it records its own
+    // stop reason (`blocked_reason` + `stop_detail`) and writes NO AI review
+    // verdict or findings. What a real review last recorded (`fail`, `blocked`)
+    // stays; a `fail` still needs a full re-review. The one exception is an
+    // earlier `pass`: it was about work the stopped run has since moved past,
+    // so it is emptied, and every gate that asks for
+    // `ai_review_verdict = 'pass'` keeps refusing the card as not reviewed.
     db.prepare(
       `UPDATE objectives
           SET status = 'review',
-              ai_review_verdict = 'blocked',
-              ai_review_findings = ?,
+              ai_review_findings = CASE WHEN ai_review_verdict = 'pass' THEN NULL ELSE ai_review_findings END,
+              ai_review_verdict = CASE WHEN ai_review_verdict = 'pass' THEN NULL ELSE ai_review_verdict END,
+              blocked_reason = ?,
+              stop_detail = ?,
               has_blockers = 1,
               updated_at = datetime('now')
         WHERE id = ?`,
-    ).run(outcome.reason, objective.id)
+    ).run(stopReasonFor(outcome), outcome.reason, objective.id)
   } catch (err) {
     console.error(`[session-outcome] failed to write blocked outcome for obj ${objective.id}:`, err)
     return false

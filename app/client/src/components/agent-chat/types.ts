@@ -5,12 +5,20 @@
 import type { AgentColour, ProviderId } from '@operationkit/shared'
 
 export type {
+  AgentIdentityStatus,
+  AgentAuditEntry,
+  AgentSecretName,
   AgentColour,
   ProviderId,
   ChatProviderId,
   AgentSource,
   AgentLoadProblem,
   ChatAgentInfo,
+  AgentLevel,
+  AgentMemberLevel,
+  AgentSharingSummary,
+  AgentMembersResponse,
+  AgentTeamPreview,
   BotAccessMode,
   BotWorkspaceGrant,
   BotWorkspaceAccessInfo,
@@ -35,6 +43,7 @@ export type {
   ChatFollowup,
   ThreadResponse,
   ReplyThreadSummary,
+  ReplyThreadActivity,
   ReplyThreadOpenResponse,
   LaneTurn,
   LaneTurnJob,
@@ -54,8 +63,18 @@ export type {
 
 export {
   ACCEPTED_IMAGE_TYPES,
+  ACCEPTED_ATTACHMENT_TYPES,
+  ALLOWED_DOCUMENT_TYPES,
+  ALLOWED_DOCUMENT_EXTENSIONS,
+  ALLOWED_ATTACHMENT_TYPES,
+  ATTACHMENT_FILE_ACCEPT,
   MAX_IMAGES_PER_MESSAGE,
+  MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_IMAGE_BYTES,
+  MAX_DOCUMENT_BYTES,
+  isImageMediaType,
+  isDocumentMediaType,
+  documentBadgeLabel,
 } from '@operationkit/shared'
 
 // The tool catalogue's shape comes from the shared list (obj 900966).
@@ -66,6 +85,7 @@ export const PROVIDER_LABELS: Record<ProviderId, string> = {
   anthropic: 'Anthropic API',
   openai: 'OpenAI',
   xai: 'Grok (xAI)',
+  gemini: 'Gemini (Google AI)',
   'openai-compatible': 'Custom endpoint',
   demo: 'Demo (no AI account)',
 }

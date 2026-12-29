@@ -1,7 +1,7 @@
 /**
  * Objective Brief panel — extracted from SessionViewer.tsx (behavior frozen).
  */
-import { GitPullRequest, GitMerge, GitPullRequestClosed } from 'lucide-react'
+import { GitPullRequest, GitMerge, GitPullRequestClosed, Lock } from 'lucide-react'
 import type { ClosedOverReview, Objective, ObjectiveReview, ObjectivePR } from '@operationkit/shared'
 import { renderMarkdown } from '../../lib/markdown'
 import { AcceptanceCriteriaResults } from '../AcceptanceCriteriaResults'
@@ -9,6 +9,9 @@ import { Card, Badge, cn } from '../ui'
 import { formatCost, formatDateTime, humanize } from '../../lib/format'
 import { SpendPanel } from './SpendPanel'
 import { parseCardBrief } from '../../../../shared/card-brief'
+import { reviewVerdictShown, runStopOf, RUN_STOP_SHORT_LABEL } from '../../../../shared/run-stop'
+import { useState } from 'react'
+import { ARTIFACT_FILE, ArtifactPreview, useHasArtifact } from './ArtifactPreview'
 
 /** Who closed it, in plain words, from the audit actor. */
 function closedBy(by: string | null): string {
@@ -35,10 +38,30 @@ export function BriefPanel({
   // obj 901496: "done" and the stop conditions are their own sections, not
   // lines buried in the description.
   const brief = parseCardBrief(objective.description)
+  // obj 904958: one shared rule (new rows and old rows) for a runner stop and the verdict to show.
+  const runStop = objective.run_stop !== undefined ? objective.run_stop : runStopOf(objective)
+  const shownVerdict = reviewVerdictShown(objective)
   const doneWhen = objective.completion_goal?.trim() || ''
+  // obj 902832: the card's ARTIFACT.md can be read here, next to the brief.
+  const artifactKey = `${objective.status}:${objective.updated_at ?? ''}`
+  const hasArtifact = useHasArtifact(objective.id, artifactKey)
+  const [tab, setTab] = useState<'brief' | 'artifact'>('brief')
+  const showArtifact = hasArtifact && tab === 'artifact'
+  const tabClass = (on: boolean) => cn('rounded px-2 py-1 text-xs font-medium', on ? 'bg-surface-3 text-fg-0' : 'text-fg-2 hover:text-fg-0')
   return (
     <div className="border-b border-line bg-surface-2/40">
-      <div className="mx-auto max-w-4xl space-y-3 px-4 py-3">
+      {hasArtifact && (
+        <div role="tablist" aria-label="Brief sections" className="mx-auto flex max-w-4xl gap-1 px-4 pt-3" data-testid="brief-tabs">
+          <button type="button" role="tab" aria-selected={!showArtifact} className={tabClass(!showArtifact)} onClick={() => setTab('brief')} data-testid="brief-tab-brief">Brief</button>
+          <button type="button" role="tab" aria-selected={showArtifact} className={tabClass(showArtifact)} onClick={() => setTab('artifact')} data-testid="brief-tab-artifact">{ARTIFACT_FILE}</button>
+        </div>
+      )}
+      {showArtifact && (
+        <div className="mx-auto max-w-4xl px-4 py-3">
+          <ArtifactPreview objectiveId={objective.id} refreshKey={artifactKey} />
+        </div>
+      )}
+      <div className={cn('mx-auto max-w-4xl space-y-3 px-4 py-3', showArtifact && 'hidden')}>
         {/* Metadata row */}
         <div className="flex flex-wrap items-center gap-1.5">
           {objective.agent_context && (
@@ -73,6 +96,16 @@ export function BriefPanel({
           )}
         </div>
 
+        {/* Structured merge hold (obj 904725, loop L-47): a plain line while the
+            card is "PR only" — free text in the description has no effect on
+            the delivery loop, only `objective.merge_hold` does. */}
+        {objective.merge_hold && (
+          <Card inset className="flex items-center gap-2 border-warning/30 bg-warning/[0.07] px-3 py-2" data-testid="merge-hold-banner">
+            <Lock className="h-3.5 w-3.5 shrink-0 text-warning" />
+            <span className="text-xs text-fg-1">Held: PR only. Not merged until the owner lifts the hold.</span>
+          </Card>
+        )}
+
         {/* Spend: ceiling, spent so far, projection (obj 900909) */}
         <SpendPanel objectiveId={objective.id} status={objective.status} />
 
@@ -101,8 +134,20 @@ export function BriefPanel({
         )}
 
         {/* AI Review findings */}
-        {objective.ai_review_findings && (() => {
-          const verdict = objective.ai_review_verdict
+        {/* obj 904958: the runner stopped the card. Its own plain reason, never an AI review verdict. */}
+        {runStop && (
+          <Card inset className="border-warning/30 bg-warning/[0.07] px-3 py-2" data-testid="run-stop-card" data-stop={runStop.kind}>
+            <div className="mb-1 flex items-center gap-2 text-xs uppercase text-fg-2 font-semibold tracking-eyebrow">
+              <span>{RUN_STOP_SHORT_LABEL[runStop.kind]}</span>
+              <Badge tone="neutral" className="uppercase">Not reviewed</Badge>
+            </div>
+            <div className="text-xs leading-relaxed text-fg-1">{runStop.text}</div>
+          </Card>
+        )}
+
+        {/* AI Review findings (an old limit-stop row holds the runner's text here: that is not a finding) */}
+        {objective.ai_review_findings && !runStop?.legacy && (() => {
+          const verdict = shownVerdict
           const tone = verdict === 'pass' ? 'verify' : verdict === 'fail' ? 'alarm' : 'amber'
           const ring = verdict === 'pass' ? 'border-success/30 bg-success/[0.07]'
             : verdict === 'fail' ? 'border-danger/30 bg-danger/[0.07]'
@@ -130,7 +175,7 @@ export function BriefPanel({
         })()}
 
         {/* obj 900959: the reviewer session failed, so there is no verdict. */}
-        {!objective.ai_review_verdict && objective.review_runner_failure && (
+        {!objective.ai_review_verdict && !runStop && objective.review_runner_failure && (
           <Card inset className="px-3 py-2" data-testid="review-not-run">
             <div className="mb-1 flex items-center gap-2 text-xs uppercase text-fg-2 font-semibold tracking-eyebrow">
               <span>AI review</span>

@@ -4,9 +4,10 @@ import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
 import type { ReactElement } from 'react'
 
-// obj 901395 — what the person sees: the small "moved to another account"
-// line in chat, the parked seat's reset time and reason in Settings, and the
-// three rotation settings.
+// obj 901395 — what the person sees: the parked seat's reset time and reason
+// in Settings, and the three rotation settings. obj 904930: the "moved to
+// another account" notice is no longer a line in chat (it is in the seat audit
+// log); a reply that could not be made is still an alert.
 
 const apiMock = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }))
 vi.mock('../../lib/api', () => ({
@@ -55,12 +56,11 @@ const setValue = (input: HTMLInputElement, value: string) => {
 
 
 describe('chat: a reply that moved to another account', () => {
-  it('is one quiet line with the seat labels — not the red "Couldn\'t answer" alert', () => {
+  it('is not drawn in the conversation at all: it is kept for admins in the seat audit log (obj 904930)', () => {
     render(<ErrorLine m={row('Seat 2 reached its usage limit, so this reply moved to Seat 3. Nothing was run twice.', { kind: 'seat_moved', seat_to: 'Seat 3', seat_from: ['Seat 2'] })} />)
-    const line = host.querySelector('[data-testid="seat-moved-line"]')!
-    expect(line.textContent).toContain('Seat 2 reached its usage limit, so this reply moved to Seat 3.')
+    expect(host.querySelector('[data-testid="seat-moved-line"]')).toBeNull()
+    expect(host.textContent).toBe('')
     expect(host.querySelector('[role="alert"]')).toBeNull()
-    expect(host.textContent).not.toContain("Couldn't answer")
   })
 
   it('the all-accounts-limited message is still a real alert, with its reason', () => {

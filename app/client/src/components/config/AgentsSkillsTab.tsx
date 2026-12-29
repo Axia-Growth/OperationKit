@@ -482,6 +482,15 @@ export function AgentsSkillsTab() {
                     Open in Bots <ExternalLink className="h-3 w-3" />
                   </a>
                 )}
+                {agent?.open_href?.startsWith('/chat/') && (
+                  <a
+                    href={`${agent.open_href.split('?')[0]}?view=setup&section=profile`}
+                    data-testid="agent-open-profile"
+                    className="inline-flex min-h-[44px] items-center gap-1 text-xs text-accent underline-offset-2 hover:text-accent-hover hover:underline sm:min-h-0"
+                  >
+                    Open profile and what it can reach <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
                 {agent?.kind === 'routing-only' && (agent.source ?? 'persona') === 'persona' && (
                   <p className="text-xs text-fg-3">
                     Normally called by another bot as a helper.

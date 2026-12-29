@@ -3,12 +3,13 @@
  * GET /api/costs/range, which buckets days against an IANA timezone (the
  * viewer's own browser zone) so day boundaries are real local days, not UTC.
  */
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { api } from '../lib/api'
-import { Card, CardHeader, CardBody, SegmentedControl, Alert, EmptyState, Skeleton, type TabItem } from './ui'
+import { Card, CardHeader, CardBody, SegmentedControl, Alert, Button, EmptyState, Skeleton, type TabItem } from './ui'
 import { CircleDollarSign } from 'lucide-react'
 import { formatCost, formatDate, friendlyError } from '../lib/format'
+import { accountIdHint, friendlyAccountName, type KnownAccount } from '@operationkit/shared'
 
 const TZ = (() => {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' } catch { return 'UTC' }
@@ -35,10 +36,6 @@ const PERIODS: Array<{ id: Period; label: string }> = [
 ]
 
 const PERIOD_TABS: TabItem[] = PERIODS.map(p => ({ key: p.id, label: p.label }))
-
-const ACCT_LABELS: Record<string, string> = {
-  a: 'Account 1', b: 'Account 2', c: 'Account 3', d: 'Account 4', codex: 'Codex', unknown: 'Untracked',
-}
 
 // Local "YYYY-MM-DD" for an instant, in the viewer's own time zone.
 function eKey(d: Date): string {
@@ -80,24 +77,66 @@ function fmtTokens(t: number): string {
   return `${t}`
 }
 
-export function CostModule() {
+/* obj 902560: the card used to fetch ONCE. A single failed request (the ~5 s
+   backend restart of a deploy, a proxy 502, a phone waking up offline) left
+   "Something went wrong" on screen for good, while the tiles above it, which
+   poll every 5 s, recovered on their own. Now a failure that can pass is
+   retried after these waits, the card refreshes itself every minute, and a
+   failed refresh never hides numbers it already has. */
+export const COST_RETRY_DELAYS_MS = [2_000, 5_000, 15_000]
+export const COST_REFRESH_MS = 60_000
+
+/** Worth retrying: no answer at all, a timeout, a rate limit or a server/proxy error. */
+function isTransient(err: unknown): boolean {
+  const status = err && typeof err === 'object' && 'status' in err ? (err as { status: unknown }).status : undefined
+  if (typeof status !== 'number' || status === 0) return true
+  return status === 408 || status === 429 || status >= 500
+}
+
+/**
+ * `accounts` (obj 904933): the AI accounts the page already loaded, so "By
+ * account" can show each one's own name instead of its id (s8). Without it the
+ * name is derived from the id. The id stays on hover.
+ */
+export function CostModule({ accounts }: { accounts?: ReadonlyArray<KnownAccount> | null } = {}) {
   const [period, setPeriod] = useState<Period>('today')
   const [customStart, setCustomStart] = useState('')
   const [customEnd, setCustomEnd] = useState('')
   const [data, setData] = useState<RangeResp | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  // Only the newest request may write state: a slow answer for the previous
+  // period (or a retry that raced a period change) is dropped.
+  const seq = useRef(0)
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const load = useCallback(async () => {
+  const clearRetry = () => {
+    if (retryTimer.current) clearTimeout(retryTimer.current)
+    retryTimer.current = null
+  }
+  /** Any answer still in flight belongs to a window we left. */
+  const dropInFlight = () => { seq.current += 1 }
+
+  const load = useCallback(async (attempt = 0) => {
     const { start, end } = rangeFor(period, customStart, customEnd)
+    const id = ++seq.current
+    clearRetry()
     setLoading(true)
-    setError('')
+    if (attempt === 0) setError('')
     try {
       const d = await api.get<RangeResp>(`/costs/range?tz=${encodeURIComponent(TZ)}&start=${start}&end=${end}`)
+      if (id !== seq.current) return
       setData(d)
+      setError('')
+      setLoading(false)
     } catch (err) {
+      if (id !== seq.current) return
+      if (isTransient(err) && attempt < COST_RETRY_DELAYS_MS.length) {
+        // Stay in "loading" (skeleton, or the last numbers) while it retries.
+        retryTimer.current = setTimeout(() => { void load(attempt + 1) }, COST_RETRY_DELAYS_MS[attempt])
+        return
+      }
       setError(friendlyError(err).message)
-    } finally {
       setLoading(false)
     }
   }, [period, customStart, customEnd])
@@ -106,6 +145,15 @@ export function CostModule() {
     // For custom, wait until both ends are picked.
     if (period === 'custom' && (!customStart || !customEnd)) return
     void load()
+    const refresh = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      if (!retryTimer.current) void load()
+    }, COST_REFRESH_MS)
+    return () => {
+      clearInterval(refresh)
+      clearRetry()
+      dropInFlight()
+    }
   }, [load, period, customStart, customEnd])
 
   const dateInputCls =
@@ -148,7 +196,13 @@ export function CostModule() {
         )}
 
         {error && (
-          <Alert tone="alarm" className="mb-3">{error}</Alert>
+          <Alert
+            tone="alarm"
+            className="mb-3"
+            action={<Button size="sm" variant="secondary" onClick={() => void load()}>Try again</Button>}
+          >
+            {data ? `${error} Showing the last numbers loaded.` : error}
+          </Alert>
         )}
 
         {data ? (
@@ -170,8 +224,8 @@ export function CostModule() {
                 <div className="mb-2 text-xs uppercase tracking-eyebrow text-fg-3 font-semibold">By account</div>
                 <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
                   {data.by_account.map(a => (
-                    <div key={a.account_id} className="text-fg-2">
-                      <span className="text-fg-1">{ACCT_LABELS[a.account_id] || a.account_id}</span>
+                    <div key={a.account_id} className="text-fg-2" data-testid="cost-account" data-account-id={a.account_id}>
+                      <span className="text-fg-1" title={accountIdHint(a.account_id)}>{friendlyAccountName(a.account_id, accounts)}</span>
                       {': '}<span className="tabular-nums">{formatCost(a.cost_usd)}</span>
                       <span className="text-fg-3"> · {fmtTokens(a.tokens)}</span>
                     </div>
@@ -190,7 +244,8 @@ export function CostModule() {
             </div>
             <Skeleton className="mb-1 h-3.5 w-36" />
           </div>
-        ) : (
+        ) : error ? null : (
+          // A failed load is not "no spend": the error above says what happened.
           <EmptyState
             compact
             icon={<CircleDollarSign className="h-5 w-5" aria-hidden="true" />}

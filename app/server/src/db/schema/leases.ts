@@ -41,3 +41,30 @@ export function initLeasesSchema(db: Database.Database): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_session_leases_objective ON session_leases(objective_id)')
 
 }
+
+/**
+ * obj 904957 — a lease or claim is released the moment its card leaves `working`.
+ * The why and the safety notes are on `ensureClaimReleaseOnStopTriggers` in
+ * services/branch-lease.ts. Additive and idempotent: two triggers, no table or
+ * column added, no row rewritten or deleted. Run after the lease tables and the
+ * final `objectives` table exist.
+ */
+export function initClaimReleaseOnStopTriggers(db: Database.Database): void {
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS trg_objectives_release_branch_lease_on_stop
+    AFTER UPDATE OF status ON objectives
+    WHEN OLD.status = 'working' AND NEW.status IS NOT 'working'
+    BEGIN
+      UPDATE branch_leases SET released_at = datetime('now')
+       WHERE objective_id = NEW.id AND released_at IS NULL;
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_objectives_release_session_lease_on_stop
+    AFTER UPDATE OF status ON objectives
+    WHEN OLD.status = 'working' AND NEW.status IS NOT 'working'
+    BEGIN
+      UPDATE session_leases SET released_at = datetime('now')
+       WHERE objective_id = NEW.id AND released_at IS NULL;
+    END;
+  `)
+}

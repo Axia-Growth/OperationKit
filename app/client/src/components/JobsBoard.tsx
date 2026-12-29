@@ -1,25 +1,34 @@
 import { useState, useCallback, useMemo, useEffect } from 'react'
-import { ExternalLink, AlertCircle, Clock, Play, Pause, Inbox, CheckCircle2, Loader2, Target, Plus, Workflow, History, ChevronDown } from 'lucide-react'
+import { ExternalLink, AlertCircle, Clock, Play, Pause, Power, Inbox, CheckCircle2, Loader2, Target, Plus, Workflow, History, ChevronDown } from 'lucide-react'
 import type { Objective, ObjectiveStatus, Workspace } from '@operationkit/shared'
 import { useObjectives } from '../hooks/useObjectives'
-import { useRoutines, isAutoPaused, type RoutineSummary, type StrategyOption, type StrategyJobInput } from '../hooks/useRoutines'
+import { useRoutines, isAutoPaused, type RoutineSummary, type StrategyJobInput } from '../hooks/useRoutines'
+import { useAutomations } from '../hooks/useAutomations'
+import { automationsHeaderLine, splitAutomations, type AutomationItem } from '../../../shared/automations'
+import { AutomationsPanel } from './jobs/AutomationsPanel'
+import { AutomationMapDialog } from './jobs/AutomationMapDialog'
+import { LocalTime } from './jobs/LocalTime'
 import { RoutineAutoPauseBanner } from './RoutineAutoPauseBanner'
 import { HostCronJobs } from './jobs/HostCronJobs'
 import { QueueAutostartPanel } from './settings/QueueAutostartPanel'
+import { HighAgencyIdleSkipPanel } from './settings/HighAgencyIdleSkipPanel'
+import { SharedAllowancePanel } from './settings/SharedAllowancePanel'
+import { LessonsReviewPanel } from './settings/LessonsReviewPanel'
 import { DeployWaitingPanel } from './settings/DeployWaitingPanel'
 import { KnowledgeIndexPanel } from './jobs/KnowledgeIndexPanel'
 import { MemoryHealthPanel } from './jobs/MemoryHealthPanel'
 import { useAuth } from '../context/AuthContext'
 import { ExecutionsPanel, type ExecutionsTarget } from './jobs/ExecutionsPanel'
 import { WorkflowsPanel, RunStatusBadge } from './jobs/WorkflowsPanel'
-import { countForWorkspace } from './jobs/workspaceTabCounts'
+import { countForWorkspace, inWorkspaceFilter, SERVER_WIDE } from './jobs/workspaceTabCounts'
 import { useFlows } from '../hooks/useFlows'
 import { flowRunLane } from '../../../shared/flow/run-status'
 import type { FlowRunSummary } from '../../../shared/flow/api'
 import { HOST_CRON_ANCHOR, QUEUE_AUTOSTART_ANCHOR } from '../lib/routes'
 import { useWorkspaces } from '../hooks/useWorkspaces'
+import { useAgents } from '../hooks/useAgents'
 import { SessionViewer } from './SessionViewer'
-import { describeCron, formatCost, formatDateTime, formatRelativeTime, friendlyError, humanize } from '../lib/format'
+import { describeCronLocal, formatCost, friendlyError, humanize, localScheduleToClock } from '../lib/format'
 import {
   PageContainer,
   PageHeader,
@@ -72,15 +81,18 @@ const ALL = 'all'
 // `kind` filters routines and lanes. Both live in the query string (?view=runs,
 // ?view=workflows&flow=12, ?kind=flow) so a workflow's home card can deep-link
 // straight to its diagram.
-// obj 900675: the page is "Workflows" in the main nav and opens on the flow-chart
-// view. The lanes moved to the "Runs" tab (?view=runs; the old ?view=jobs still
-// works). A lane-only deep link (?kind=…, #host-cron) still lands on the lanes.
-type JobsView = 'runs' | 'workflows'
+// obj 900675: the page opens on the flow-chart view (the "Workflows" tab, one of
+// three since B1 obj 902846 — the page itself is "Automations" in the main nav).
+// The lanes moved to the "Scheduled tasks" tab (?view=tasks; the old ?view=jobs
+// still works). A lane-only deep link (?kind=…, #host-cron) still lands on the lanes.
+// obj 904937: the page's default list (the Workflows tab) holds only what a
+// person or a bot set up. The server's own jobs (cron, timers, background loops)
+// are the "Advanced" tab (?view=advanced), never open by default. The System tab
+// and its address (?view=system, #queue-auto-start) are unchanged.
+type JobsView = 'tasks' | 'workflows' | 'system' | 'advanced'
 type KindFilter = 'all' | 'agent' | 'flow'
-const VIEW_TABS: TabItem[] = [
-  { key: 'workflows', label: 'Workflows' },
-  { key: 'runs', label: 'Runs' },
-]
+const JOBS_VIEWS: readonly JobsView[] = ['tasks', 'workflows', 'system', 'advanced']
+const asJobsView = (k: string): JobsView => JOBS_VIEWS.find(v => v === k) ?? 'workflows'
 
 export function readQuery(): { view: JobsView; kind: KindFilter; flow: number | null } {
   const q = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search)
@@ -90,8 +102,11 @@ export function readQuery(): { view: JobsView; kind: KindFilter; flow: number | 
   const v = q.get('view')
   const view: JobsView =
     v === 'workflows' ? 'workflows'
-    : v === 'runs' || v === 'jobs' ? 'runs'
-    : q.has('kind') || hash === '#' + HOST_CRON_ANCHOR || hash === '#' + QUEUE_AUTOSTART_ANCHOR ? 'runs'
+    : v === 'system' ? 'system'
+    : v === 'advanced' ? 'advanced'
+    : v === 'tasks' || v === 'runs' || v === 'jobs' ? 'tasks'
+    : hash === '#' + HOST_CRON_ANCHOR || hash === '#' + QUEUE_AUTOSTART_ANCHOR ? 'system'
+    : q.has('kind') ? 'tasks'
     : 'workflows'
   return { view, kind, flow: Number.isInteger(flow) && flow > 0 ? flow : null }
 }
@@ -100,17 +115,16 @@ function writeQuery(next: { view: JobsView; kind: KindFilter; flow: number | nul
   if (typeof window === 'undefined') return
   const q = new URLSearchParams(window.location.search)
   const set = (k: string, v: string | null) => (v ? q.set(k, v) : q.delete(k))
-  set('view', next.view === 'runs' ? 'runs' : null)
+  set('view', next.view !== 'workflows' ? next.view : null)
   set('kind', next.kind === 'all' ? null : next.kind)
   set('flow', next.view === 'workflows' && next.flow != null ? String(next.flow) : null)
   const qs = q.toString()
   window.history.replaceState(window.history.state, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`)
 }
 
-/** Relative time with the absolute local time in the tooltip. */
+/** Every time on this page: the viewer's local time, UTC in the tooltip (obj 902559). */
 function TimeAgo({ at }: { at: string | null | undefined }) {
-  const t = formatDateTime(at)
-  return <span title={t.title}>{t.label}</span>
+  return <LocalTime at={at} />
 }
 
 /** Map an ObjectiveStatus onto the canonical pipeline StatusPill status. */
@@ -123,7 +137,7 @@ export function laneOf(o: Pick<Objective, 'status' | 'job_disposition'>): JobLan
   return o.job_disposition === 'needs_review' ? 'needs_review' : 'complete'
 }
 
-export function JobsBoard(_props: JobsBoardProps) {
+export function JobsBoard(props: JobsBoardProps) {
   // Jobs are workspace-agnostic automated runs; show them all regardless of the
   // board's workspace selector (admin-only surface). useObjectives('all') still
   // wires the same WebSocket live-update path the main board uses.
@@ -131,7 +145,10 @@ export function JobsBoard(_props: JobsBoardProps) {
   // here — this surface is cross-workspace by design and filters via its own
   // `wsFilter` dropdown below. Do NOT add the gate; it would hide valid jobs.
   const { objectives, loading, error, changeStatus } = useObjectives('all')
-  const { routines, routinesEnabled, strategies, runNow, createStrategyJob, resume } = useRoutines()
+  const { routines, routinesEnabled, routineClockTz, runNow, createStrategyJob, resume, setEnabled, refresh: refreshRoutines } = useRoutines()
+  // obj 902559: every real automation (tasks, workflows, server cron jobs and
+  // timers, background services) — the Workflows tab, its counts and the header.
+  const automations = useAutomations()
   const { labelOf, workspaces } = useWorkspaces()
   const { flows, runs: flowRuns, flowsEnabled, loading: flowsLoading, runNow: runFlowNow, refresh: refreshFlows } = useFlows()
   const initialQuery = useMemo(readQuery, [])
@@ -149,6 +166,7 @@ export function JobsBoard(_props: JobsBoardProps) {
   const isAdmin = useAuth().user?.role === 'admin'
   // obj 900676 — the n8n-style Executions view (run list + the selected run's log).
   const [executions, setExecutions] = useState<ExecutionsTarget | null>(null)
+  const [mapItem, setMapItem] = useState<AutomationItem | null>(null)
 
   // /settings/platform redirects to /jobs#host-cron (obj 900495): land on that section.
   // /jobs#queue-auto-start (obj 901490) lands on the Queue auto-start card the same way;
@@ -176,36 +194,55 @@ export function JobsBoard(_props: JobsBoardProps) {
   // Workspace filter options: the union of workspaces present across scheduled
   // routines AND past job runs — so e.g. a example3 job/routine shows up
   // without any hardcoded list (workspaces are created dynamically).
+  // obj 904937: one list, two views. `scheduled` is what a person or a bot set
+  // up (the default list); `internal` is the server's own jobs (Advanced). The
+  // rule reads `kind` only (shared/automations.ts) and every item is in exactly one.
+  const split = useMemo(() => splitAutomations(automations.items), [automations.items])
   const wsOptions = useMemo(() => {
     const set = new Set<string>()
     for (const r of routines) set.add(r.workspace)
     for (const j of allJobs) if (j.workspace) set.add(j.workspace)
     for (const f of flows) set.add(f.workspace)
+    for (const a of split.scheduled) if (a.workspace) set.add(a.workspace)
     return Array.from(set).sort()
-  }, [routines, allJobs, flows])
+  }, [routines, allJobs, flows, split.scheduled])
+  // A person-made automation with no workspace is a filter of its own on the Workflows tab.
+  const hasServerWide = split.scheduled.some(a => a.workspace == null)
+  useEffect(() => { if (view !== 'workflows' && wsFilter === SERVER_WIDE) setWsFilter(ALL) }, [view, wsFilter])
+  const wsMatch = useCallback((w: string | null | undefined) => inWorkspaceFilter(w, wsFilter === ALL ? null : wsFilter), [wsFilter])
 
   const jobs = useMemo(
-    () => (kindFilter === 'flow' ? [] : wsFilter === ALL ? allJobs : allJobs.filter(j => j.workspace === wsFilter)),
-    [allJobs, wsFilter, kindFilter]
+    () => (kindFilter === 'flow' ? [] : allJobs.filter(j => wsMatch(j.workspace))),
+    [allJobs, wsMatch, kindFilter]
   )
   const visibleRoutines = useMemo(
     () => routines
-      .filter(r => wsFilter === ALL || r.workspace === wsFilter)
+      .filter(r => wsMatch(r.workspace))
       .filter(r => kindFilter === 'all' || (kindFilter === 'flow') === (r.kind === 'flow')),
-    [routines, wsFilter, kindFilter]
+    [routines, wsMatch, kindFilter]
   )
   // Auto-pause banner: every auto-paused routine of the workspace, whatever the kind filter.
   const bannerRoutines = useMemo(
-    () => (wsFilter === ALL ? routines : routines.filter(r => r.workspace === wsFilter)),
-    [routines, wsFilter]
+    () => routines.filter(r => wsMatch(r.workspace)),
+    [routines, wsMatch]
   )
   const visibleFlows = useMemo(
-    () => (wsFilter === ALL ? flows : flows.filter(f => f.workspace === wsFilter)),
-    [flows, wsFilter]
+    () => flows.filter(f => wsMatch(f.workspace)),
+    [flows, wsMatch]
   )
+  const visibleAutomations = useMemo(() => split.scheduled.filter(a => wsMatch(a.workspace)), [split.scheduled, wsMatch])
+  // Server internals have no workspace, so the Advanced view ignores the workspace filter.
+  const internalAutomations = split.internal
+  // A folder that holds only server jobs belongs to Advanced: on the default list it would read "Empty".
+  // A folder with nothing in it at all still shows here, where folders are made and filled.
+  const scheduledFolders = useMemo(() => {
+    const withInternal = new Set(split.internal.map(a => a.folder_id))
+    const withScheduled = new Set(split.scheduled.map(a => a.folder_id))
+    return automations.folders.filter(f => withScheduled.has(f.id) || !withInternal.has(f.id))
+  }, [automations.folders, split])
   const visibleFlowRuns = useMemo(
-    () => (kindFilter === 'agent' ? [] : wsFilter === ALL ? flowRuns : flowRuns.filter(r => r.workspace === wsFilter)),
-    [flowRuns, wsFilter, kindFilter]
+    () => (kindFilter === 'agent' ? [] : flowRuns.filter(r => wsMatch(r.workspace))),
+    [flowRuns, wsMatch, kindFilter]
   )
   const flowLanes = useMemo(() => {
     const map: Record<JobLane, FlowRunSummary[]> = { running: [], needs_review: [], complete: [] }
@@ -270,15 +307,26 @@ export function JobsBoard(_props: JobsBoardProps) {
   // Workspace filter as Tabs (chips collapsed onto the accent token system —
   // no per-workspace color sprawl).
   // obj 900868: each count is the number of rows THIS view shows for that
-  // workspace (workflows on Workflows; runs of the picked kind on Runs), never a
+  // workspace (automations on Workflows; runs of the picked kind on Runs), never a
   // fixed jobs + runs total that the list below may not contain.
   const wsTabs: TabItem[] = useMemo(() => {
-    const input = { view, kind: kindFilter, jobs: allJobs, flowRuns, flows }
+    const input = { view: view === 'workflows' ? 'workflows' as const : 'runs' as const, kind: kindFilter, jobs: allJobs, flowRuns, automations: split.scheduled }
     return [
       { key: ALL, label: 'All', count: countForWorkspace(input, null) },
       ...wsOptions.map(ws => ({ key: ws, label: labelOf(ws), count: countForWorkspace(input, ws) })),
+      ...(view === 'workflows' && hasServerWide ? [{ key: SERVER_WIDE, label: 'Server-wide (no workspace)', count: countForWorkspace(input, SERVER_WIDE) }] : []),
     ]
-  }, [view, kindFilter, wsOptions, allJobs, flowRuns, flows, labelOf])
+  }, [view, kindFilter, wsOptions, allJobs, flowRuns, split.scheduled, hasServerWide, labelOf])
+  // A count on each list view (obj 904937). System is settings, not a list, so it has none.
+  const viewTabs: TabItem[] = useMemo(() => {
+    const ready = !(automations.loading && automations.items.length === 0)
+    return [
+      { key: 'tasks', label: 'Scheduled tasks', count: bannerRoutines.length },
+      { key: 'workflows', label: 'Workflows', ...(ready ? { count: visibleAutomations.length } : {}) },
+      { key: 'system', label: 'System' },
+      { key: 'advanced', label: 'Advanced', ...(ready ? { count: internalAutomations.length } : {}) },
+    ]
+  }, [automations.loading, automations.items.length, bannerRoutines.length, visibleAutomations.length, internalAutomations.length])
   const kindTabs: TabItem[] = useMemo(
     () => [
       { key: 'all', label: 'All' },
@@ -288,7 +336,8 @@ export function JobsBoard(_props: JobsBoardProps) {
     []
   )
 
-  const enabledCount = visibleRoutines.filter(r => r.enabled).length
+  // obj 902559: show the Owner column only when a task really reports to a strategy.
+  const anyStrategy = visibleRoutines.some(r => r.strategy_objective_id != null)
 
   // ── Routines table — routines are the global DataTable. ──
   const routineColumns: Column<RoutineSummary>[] = [
@@ -322,9 +371,9 @@ export function JobsBoard(_props: JobsBoardProps) {
       header: 'Workspace',
       cell: r => <Badge tone="neutral">{labelOf(r.workspace)}</Badge>,
     },
-    {
+    ...(!anyStrategy ? [] : [{
       key: 'strategy',
-      header: 'Owner',
+      header: 'Strategy',
       cell: r =>
         r.strategy_title ? (
           <span className="inline-flex items-center gap-1 text-xs text-accent-hover" title={`Owned by strategy card #${r.strategy_objective_id}`}>
@@ -332,9 +381,9 @@ export function JobsBoard(_props: JobsBoardProps) {
             <span className="truncate max-w-[160px]">{r.strategy_title}</span>
           </span>
         ) : (
-          <span className="text-fg-3">Standalone</span>
+          <span className="text-fg-3">—</span>
         ),
-    },
+    } satisfies Column<RoutineSummary>]),
     {
       // obj 64 Part B — script kind, last script result, failure streak, auto-pause.
       key: 'health',
@@ -344,8 +393,8 @@ export function JobsBoard(_props: JobsBoardProps) {
     {
       key: 'cadence',
       header: 'Schedule',
-      // Routine crons match on the server clock (UTC).
-      cell: r => describeCron(r.cron_expr, { utc: true }),
+      // Routine crons match on the server clock (routineClockTz); shown in the viewer's time with UTC.
+      cell: r => describeCronLocal(r.cron_expr, { clockTz: routineClockTz, nextFireAt: r.schedule_next_at ?? r.next_run_at }),
     },
     {
       key: 'next',
@@ -354,7 +403,7 @@ export function JobsBoard(_props: JobsBoardProps) {
       sortValue: r => r.next_run_at ?? '',
       cell: r =>
         r.enabled && r.next_run_at
-          ? <span title={formatDateTime(r.next_run_at).title}>{formatRelativeTime(r.next_run_at)}</span>
+          ? <LocalTime at={r.next_run_at} />
           : <span className="text-fg-3">Paused</span>,
     },
     {
@@ -484,17 +533,22 @@ export function JobsBoard(_props: JobsBoardProps) {
     },
   ]
 
-  const workflowRunCount = visibleFlowRuns.length
+  const runRowCount = jobs.length + visibleFlowRuns.length
   const needsReviewCount = lanes.needs_review.length + flowLanes.needs_review.length
 
   return (
     <PageContainer width="wide">
       <PageHeader
-        title="Workflows"
+        title="Automations"
+        // obj 902559: ONE honest header, from the same list the Workflows tab
+        // shows. The Scheduled tasks tab adds its run count, worded as runs.
         description={
-          `${jobs.length + workflowRunCount} automated ${jobs.length + workflowRunCount === 1 ? 'run' : 'runs'}` +
-          ` · ${visibleRoutines.length} scheduled · ${enabledCount} active` +
-          ` · ${visibleFlows.length} ${visibleFlows.length === 1 ? 'workflow' : 'workflows'}`
+          automations.loading && automations.items.length === 0
+            ? 'Loading automations…'
+            : view === 'advanced'
+              ? `${automationsHeaderLine(internalAutomations)} · run by the server itself`
+              : automationsHeaderLine(visibleAutomations) +
+                (view === 'tasks' ? ` · ${runRowCount} ${runRowCount === 1 ? 'run' : 'runs'} listed below` : '')
         }
         actions={
           <div className="flex items-center gap-2">
@@ -551,16 +605,24 @@ export function JobsBoard(_props: JobsBoardProps) {
         </Alert>
       )}
 
-      {/* Workflows | Runs (obj 900640; Workflows first since obj 900675) — the
+      {/* Scheduled tasks | Workflows | System (obj 900640, B1 obj 902846) — the
           page's ONE tab level. The filters ride on the same row (obj 900807):
           they used to stack as a second segmented row under the tabs. */}
       <Toolbar
-        left={<Tabs items={VIEW_TABS} value={view} onChange={k => setView(k === 'runs' ? 'runs' : 'workflows')} label="Workflows views" />}
+        left={<Tabs items={viewTabs} value={view} onChange={k => setView(asJobsView(k))} label="Automations views" />}
         right={
           <>
-            {view === 'runs' && <SegmentedControl items={kindTabs} value={kindFilter} onChange={k => setKindFilter(k as KindFilter)} label="Run kind" />}
-            {wsOptions.length > 0 && (
-              <Select aria-label="Workspace" value={wsFilter} onChange={v => setWsFilter(v)}>
+            {view === 'tasks' && <SegmentedControl items={kindTabs} value={kindFilter} onChange={k => setKindFilter(k as KindFilter)} label="Run kind" />}
+            {view !== 'system' && view !== 'advanced' && wsOptions.length > 0 && (
+              // The SDK select keeps the trigger label it first read, so the
+              // count in it went stale ("(0)" over 6 runs) once the lists loaded:
+              // re-key on the current label so it always matches the rows shown.
+              <Select
+                key={`${wsFilter}:${wsTabs.find(t => t.key === wsFilter)?.count ?? ''}`}
+                aria-label="Workspace"
+                value={wsFilter}
+                onChange={v => setWsFilter(v)}
+              >
                 {wsTabs.map(t => (
                   <option key={t.key} value={t.key}>
                     {t.key === ALL ? 'All workspaces' : t.label}{t.count != null ? ` (${t.count})` : ''}
@@ -576,8 +638,30 @@ export function JobsBoard(_props: JobsBoardProps) {
           agent, script and workflow routines alike. */}
       <RoutineAutoPauseBanner routines={bannerRoutines} onResume={resume} />
 
-      {view === 'workflows' ? (
+      {view === 'workflows' ? (<>
+        <AutomationsPanel
+          items={visibleAutomations}
+          folders={scheduledFolders}
+          sources={automations.sources}
+          loading={automations.loading}
+          error={automations.error}
+          labelOf={labelOf}
+          onOpen={setMapItem}
+          onCreateFolder={name => automations.createFolder(name)}
+          onRenameFolder={automations.renameFolder}
+          onDeleteFolder={automations.deleteFolder}
+          onMove={automations.moveToFolder}
+        />
+        {internalAutomations.length > 0 && (
+          <p className="mt-3 text-xs text-fg-3" data-testid="advanced-pointer">
+            {internalAutomations.length} server background {internalAutomations.length === 1 ? 'job is' : 'jobs are'} not listed here.{' '}
+            <button type="button" className="rounded-sm text-fg-1 underline underline-offset-2 hover:text-fg-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/60" onClick={() => setView('advanced')}>
+              {internalAutomations.length === 1 ? 'Show it under Advanced' : 'Show them under Advanced'}
+            </button>
+          </p>
+        )}
         <WorkflowsPanel
+          listHidden
           flows={visibleFlows}
           flowsEnabled={flowsEnabled}
           loading={flowsLoading}
@@ -594,7 +678,49 @@ export function JobsBoard(_props: JobsBoardProps) {
           onNewOpenChange={setNewWorkflowOpen}
           onOpenRunLog={(f, runId) => setExecutions({ type: 'flow', flowId: f.id, title: f.name, ...(runId != null ? { focus: { flowRunId: runId } } : {}) })}
         />
-      ) : (<>
+      </>) : view === 'advanced' ? (
+        <AutomationsPanel
+          variant="advanced"
+          items={internalAutomations}
+          folders={automations.folders}
+          sources={automations.sources}
+          loading={automations.loading}
+          error={automations.error}
+          labelOf={labelOf}
+          onOpen={setMapItem}
+          onCreateFolder={name => automations.createFolder(name)}
+          onRenameFolder={automations.renameFolder}
+          onDeleteFolder={automations.deleteFolder}
+          onMove={automations.moveToFolder}
+          onOpenSystem={() => setView('system')}
+        />
+      ) : view === 'system' ? (<>
+
+      {/* ── Host cron (obj 900495; was Settings → Platform). ── */}
+      <HostCronJobs />
+
+      {/* ── Queue auto-start (obj 900686; the last thing that was on Settings → Platform). Admin API. ── */}
+      {isAdmin && <QueueAutostartPanel />}
+
+      {/* ── Shared allowance for automatic bot actions (obj 904959 / 904961). Admin API. ── */}
+      {isAdmin && <SharedAllowancePanel />}
+
+      {/* ── High Agency idle-wake skip (L-51 / obj 904788, switch added obj 904851). Admin API. ── */}
+      {isAdmin && <HighAgencyIdleSkipPanel />}
+
+      {/* ── Weekly lessons review (obj 904921). Off by default. Admin API. ── */}
+      {isAdmin && <LessonsReviewPanel />}
+
+      {/* ── Merged, waiting for deploy (obj 901389). Read-only, admin API. ── */}
+      {isAdmin && <DeployWaitingPanel />}
+
+      {/* ── Knowledge index for hybrid search (embedding backfill / re-embed jobs). Admin API. ── */}
+      {isAdmin && <KnowledgeIndexPanel />}
+
+      {/* ── Memory log health (obj 902191): event-log counts and freshness. Counts only, read-only. ── */}
+      {isAdmin && <MemoryHealthPanel />}
+
+      </>) : (<>
 
       {/* ── Scheduled routines — the global DataTable. ── */}
       <section className="mb-6 space-y-2">
@@ -602,7 +728,7 @@ export function JobsBoard(_props: JobsBoardProps) {
           <Clock className="h-3.5 w-3.5" /> Scheduled tasks
         </h3>
         <p className="max-w-3xl text-sm leading-snug text-fg-2">
-          A scheduled task is one instruction that runs by itself on a schedule. A bot task opens a card for each run; a script task runs a command; a task marked Workflow starts a step-by-step workflow. A task can belong to a strategy, the goal card it reports to. Click a task or a run to see every recorded run and what happened in it.
+          A scheduled task is one instruction that runs by itself on a schedule. A bot task opens a card for each run; a script task runs a command; a task marked Workflow starts a step-by-step workflow. Click a task or a run to see every recorded run and what happened in it. Times are in your time zone; hover one for UTC.
         </p>
         <DataTable
           columns={routineColumns}
@@ -625,6 +751,7 @@ export function JobsBoard(_props: JobsBoardProps) {
                 Runs
               </Button>
               <RunNowButton routine={r} onRunNow={runNow} />
+              {isAdmin && <PauseToggleButton routine={r} onSetEnabled={setEnabled} />}
             </div>
           )}
           empty={{
@@ -634,21 +761,6 @@ export function JobsBoard(_props: JobsBoardProps) {
           }}
         />
       </section>
-
-      {/* ── Host cron (obj 900495; was Settings → Platform). ── */}
-      {kindFilter !== 'flow' && <HostCronJobs />}
-
-      {/* ── Queue auto-start (obj 900686; the last thing that was on Settings → Platform). Admin API. ── */}
-      {kindFilter !== 'flow' && isAdmin && <QueueAutostartPanel />}
-
-      {/* ── Merged, waiting for deploy (obj 901389). Read-only, admin API. ── */}
-      {kindFilter !== 'flow' && isAdmin && <DeployWaitingPanel />}
-
-      {/* ── Knowledge index for hybrid search (embedding backfill / re-embed jobs). Admin API. ── */}
-      {kindFilter !== 'flow' && isAdmin && <KnowledgeIndexPanel />}
-
-      {/* ── Memory log health (obj 902191): event-log counts and freshness. Counts only, read-only. ── */}
-      {kindFilter !== 'flow' && isAdmin && <MemoryHealthPanel />}
 
       {/* ── Outcome lanes — Running / Needs Review / Complete. ── */}
       {LANE_ORDER.map(lane => {
@@ -735,6 +847,16 @@ export function JobsBoard(_props: JobsBoardProps) {
         />
       )}
 
+      {mapItem && (
+        <AutomationMapDialog
+          item={automations.items.find(a => a.id === mapItem.id) ?? mapItem}
+          labelOf={labelOf}
+          onClose={() => setMapItem(null)}
+          onOpenRuns={(routineId, title) => { setMapItem(null); setExecutions({ type: 'routine', routineId, title }) }}
+          onOpenWorkflow={flowId => { setMapItem(null); openFlow(flowId) }}
+        />
+      )}
+
       {sessionObjective && (() => {
         const live = objectives.find(o => o.id === sessionObjective.id) ?? sessionObjective
         return (
@@ -747,12 +869,16 @@ export function JobsBoard(_props: JobsBoardProps) {
       })()}
 
       {authoring && (
-        <NewStrategyJobModal
-          strategies={strategies}
+        <NewScheduledTaskModal
           workspaces={workspaces.map(w => ({ slug: w.slug, name: w.name }))}
-          defaultWorkspace={wsFilter !== ALL ? wsFilter : (workspaces[0]?.slug ?? '')}
+          defaultWorkspace={scheduledTaskDefaultWorkspace(wsFilter, props.workspace, workspaces.map(w => w.slug))}
+          routineClockTz={routineClockTz}
           onClose={() => setAuthoring(false)}
-          onCreate={createStrategyJob}
+          onCreate={async input => {
+            const r = await createStrategyJob(input)
+            if (r.ok) void Promise.all([refreshRoutines(), automations.refresh()])
+            return r
+          }}
         />
       )}
     </PageContainer>
@@ -769,42 +895,75 @@ const CADENCES: { value: StrategyJobInput['cadence']; label: string }[] = [
 const DOW = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 
 /**
- * Author a Strategy-owned recurring Job (obj 2384). A strategy is created (or an
- * existing one chosen) and a recurring research routine is linked to it — the
- * cadence picker + prompt translate to cron + objective_template server-side, so
- * nobody hand-writes a cron or a JSON template.
+ * The workspace a new scheduled task starts in (obj 902559): the page's own
+ * workspace filter, else the workspace the person is working in, else none (the
+ * person picks one). Never just the first workspace in the list.
  */
-function NewStrategyJobModal({
-  strategies,
+export function scheduledTaskDefaultWorkspace(pageFilter: string, current: string | null | undefined, known: string[]): string {
+  if (pageFilter && pageFilter !== ALL && pageFilter !== SERVER_WIDE && known.includes(pageFilter)) return pageFilter
+  if (current && current !== ALL && known.includes(current)) return current
+  return ''
+}
+
+/** The cron a task's schedule becomes ON THE ROUTINE CLOCK (mirrors cadenceToCron in routes/admin-jobs.ts). */
+export function scheduledTaskCron(
+  cadence: StrategyJobInput['cadence'],
+  c: { hour: number; minute: number; dayOfWeek: number; dayOfMonth: number; daysOfWeek?: number[] },
+): string {
+  switch (cadence) {
+    case 'daily': return `${c.minute} ${c.hour} * * *`
+    case 'weekdays': return `${c.minute} ${c.hour} * * ${c.daysOfWeek ? [...c.daysOfWeek].sort((a, b) => a - b).join(',') : '1-5'}`
+    case 'weekly': return `${c.minute} ${c.hour} * * ${c.dayOfWeek}`
+    case 'monthly': return `${c.minute} ${c.hour} ${c.dayOfMonth} * *`
+    case 'hourly': return `${c.minute} * * * *`
+  }
+}
+
+/**
+ * New scheduled task (obj 902559; was the strategy-owned job dialog of obj 2384).
+ * One instruction that runs on its own on a schedule. No strategy: the person
+ * picks the time in THEIR time zone; the dialog shows it with UTC beside it and
+ * converts it to the routine clock on save.
+ */
+export function NewScheduledTaskModal({
   workspaces,
   defaultWorkspace,
+  routineClockTz,
   onClose,
   onCreate,
+  timeZone,
 }: {
-  strategies: StrategyOption[]
   workspaces: { slug: string; name: string }[]
   defaultWorkspace: string
+  routineClockTz: string
   onClose: () => void
   onCreate: (input: StrategyJobInput) => Promise<{ ok: boolean; error?: string }>
+  /** Tests only; the dialog uses the browser's zone. */
+  timeZone?: string
 }) {
-  const NEW = '__new__'
-  const [strategyChoice, setStrategyChoice] = useState<string>(strategies.length ? String(strategies[0].id) : NEW)
-  const [strategyTitle, setStrategyTitle] = useState('')
   const [workspace, setWorkspace] = useState(defaultWorkspace)
+  // obj 902853: which agent works each run. Empty = the default agent, as before this picker existed.
+  const [agentSlug, setAgentSlug] = useState('')
+  const { slugs: agentSlugs, labelOf: agentLabelOf } = useAgents()
   const [jobTitle, setJobTitle] = useState('')
   const [jobPrompt, setJobPrompt] = useState('')
   const [cadence, setCadence] = useState<StrategyJobInput['cadence']>('weekly')
   const [dow, setDow] = useState(1)
   const [dom, setDom] = useState(1)
-  const [hour, setHour] = useState(9)
+  const [time, setTime] = useState('09:00')
   const [enabled, setEnabled] = useState(true)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
 
-  const creatingNew = strategyChoice === NEW
-  const valid =
-    jobTitle.trim() && jobPrompt.trim() && workspace.trim() &&
-    (!creatingNew || strategyTitle.trim())
+  const [hh, mm] = time.split(':').map(Number)
+  const hour = Number.isInteger(hh) && hh >= 0 && hh <= 23 ? hh : 9
+  const minute = Number.isInteger(mm) && mm >= 0 && mm <= 59 ? mm : 0
+  const onClock = useMemo(
+    () => localScheduleToClock({ cadence, hour, minute, dayOfWeek: dow, dayOfMonth: dom }, routineClockTz, { timeZone }),
+    [cadence, hour, minute, dow, dom, routineClockTz, timeZone],
+  )
+  const preview = describeCronLocal(scheduledTaskCron(cadence, onClock), { clockTz: routineClockTz, timeZone })
+  const valid = jobTitle.trim() && jobPrompt.trim() && workspace.trim()
 
   const submit = useCallback(async () => {
     setBusy(true)
@@ -813,59 +972,37 @@ function NewStrategyJobModal({
       workspace,
       job_title: jobTitle.trim(),
       job_prompt: jobPrompt.trim(),
+      ...(agentSlug ? { agent_context: agentSlug } : {}),
       cadence,
-      hour,
-      minute: 7,
-      day_of_week: dow,
-      day_of_month: dom,
+      hour: onClock.hour,
+      minute: onClock.minute,
+      day_of_week: onClock.dayOfWeek,
+      day_of_month: onClock.dayOfMonth,
+      ...(onClock.daysOfWeek ? { days_of_week: onClock.daysOfWeek } : {}),
       enabled,
-      ...(creatingNew
-        ? { strategy_title: strategyTitle.trim() }
-        : { strategy_objective_id: Number(strategyChoice) }),
     }
     const res = await onCreate(input)
     setBusy(false)
     if (res.ok) onClose()
     else setErr(res.error || 'Failed to create')
-  }, [workspace, jobTitle, jobPrompt, cadence, hour, dow, dom, enabled, creatingNew, strategyTitle, strategyChoice, onCreate, onClose])
+  }, [workspace, jobTitle, jobPrompt, agentSlug, cadence, onClock, enabled, onCreate, onClose])
 
   return (
-    <Modal open onClose={onClose} labelledBy="new-strategy-job-title" panelClassName="w-full max-w-lg">
-      <div className="p-5">
-        <h2 id="new-strategy-job-title" className="flex items-center gap-2 text-lg font-semibold text-fg-0">
-          <Target className="h-4 w-4 text-accent" /> New scheduled task
+    <Modal open onClose={onClose} labelledBy="new-scheduled-task-title" panelClassName="w-full max-w-lg">
+      <div className="p-5" data-testid="new-scheduled-task-dialog">
+        <h2 id="new-scheduled-task-title" className="flex items-center gap-2 text-lg font-semibold text-fg-0">
+          <Clock className="h-4 w-4 text-accent" /> New scheduled task
         </h2>
         <p className="mt-1 text-xs text-fg-2">
-          A strategy is a goal card: it does not run by itself. A scheduled task does the recurring work for it (for example weekly research); each run becomes a sub-card of the strategy and its summary feeds back into the strategy&apos;s context.
+          One instruction that runs by itself on a schedule. Each run opens a card a bot works, and its summary lands on that card.
         </p>
 
         <div className="mt-4 space-y-3">
-          <div>
-            <label className={labelCls}>Owning strategy</label>
-            <Select className="w-full" aria-label="Owning strategy" value={strategyChoice} onChange={v => setStrategyChoice(v)}>
-              {strategies.map(s => (
-                <option key={s.id} value={String(s.id)}>{s.title}</option>
-              ))}
-              <option value={NEW}>New strategy…</option>
-            </Select>
-          </div>
-
-          {creatingNew && (
-            <div>
-              <label className={labelCls}>New strategy name</label>
-              <input
-                className={fieldCls}
-                placeholder="e.g. GEO/SEO competitive positioning"
-                value={strategyTitle}
-                onChange={e => setStrategyTitle(e.target.value)}
-              />
-            </div>
-          )}
-
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className={labelCls}>Workspace</label>
-              <Select className="w-full" aria-label="Workspace" value={workspace} onChange={v => setWorkspace(v)}>
+              <label className={labelCls} htmlFor="nst-workspace">Workspace</label>
+              <Select id="nst-workspace" className="w-full" aria-label="Workspace" value={workspace} onChange={v => setWorkspace(v)}>
+                {!workspace && <option value="">Pick a workspace…</option>}
                 {workspaces.map(w => <option key={w.slug} value={w.slug}>{w.name}</option>)}
               </Select>
             </div>
@@ -894,20 +1031,26 @@ function NewStrategyJobModal({
                 </Select>
               </div>
             )}
-            {cadence !== 'hourly' && (
-              <div>
-                <label className={labelCls}>Hour (24h, UTC)</label>
-                <Select className="w-full" aria-label="Hour" value={String(hour)} onChange={v => setHour(Number(v))}>
-                  {Array.from({ length: 24 }, (_, i) => i).map(h => <option key={h} value={h}>{String(h).padStart(2, '0')}:07</option>)}
-                </Select>
-              </div>
-            )}
+            <div>
+              <label className={labelCls} htmlFor="nst-time">{cadence === 'hourly' ? 'Minute past the hour' : 'Time (your time)'}</label>
+              <input
+                id="nst-time"
+                type="time"
+                className={fieldCls}
+                aria-label={cadence === 'hourly' ? 'Minute past the hour' : 'Time (your time)'}
+                value={time}
+                onChange={e => setTime(e.target.value)}
+              />
+            </div>
           </div>
+
+          <p className="rounded-md bg-surface-2 px-3 py-2 text-xs text-fg-1" data-testid="schedule-preview">{preview}</p>
 
           <div>
             <label className={labelCls}>Task name</label>
             <input
               className={fieldCls}
+              aria-label="Task name"
               placeholder="e.g. Weekly competitor research"
               value={jobTitle}
               onChange={e => setJobTitle(e.target.value)}
@@ -915,10 +1058,20 @@ function NewStrategyJobModal({
           </div>
 
           <div>
+            <label className={labelCls} htmlFor="nst-agent">Agent</label>
+            <Select id="nst-agent" className="w-full" aria-label="Agent" value={agentSlug} onChange={v => setAgentSlug(v)}>
+              <option value="">Default agent</option>
+              {agentSlugs.map(a => <option key={a} value={a}>{agentLabelOf(a)}</option>)}
+            </Select>
+            <p className="mt-1 text-xs text-fg-3">The agent that works the card each run opens.</p>
+          </div>
+
+          <div>
             <label className={labelCls}>What should each run do?</label>
             <textarea
               className={cn(fieldCls, 'min-h-[88px] resize-y')}
-              placeholder="e.g. Research what our top 3 competitors shipped this week, summarize positioning shifts, and flag anything that affects our GEO/SEO strategy."
+              aria-label="What should each run do?"
+              placeholder="e.g. Research what our top 3 competitors shipped this week and summarize what changed."
               value={jobPrompt}
               onChange={e => setJobPrompt(e.target.value)}
             />
@@ -1016,5 +1169,46 @@ function RunNowButton({
         {busy ? 'Running…' : 'Run now'}
       </Button>
     </div>
+  )
+}
+
+/**
+ * Pause / Turn on for a routine row (obj 902604, client issue #6). Pause stops
+ * the schedule (and clears its "stopped firing" alert); Turn on starts it again,
+ * also after an auto-pause. Feedback is a toast naming the task.
+ */
+export function PauseToggleButton({
+  routine,
+  onSetEnabled,
+}: {
+  routine: Pick<RoutineSummary, 'id' | 'title' | 'name' | 'enabled'>
+  onSetEnabled: (id: number, enabled: boolean) => Promise<{ ok: boolean; error?: string }>
+}) {
+  const [busy, setBusy] = useState(false)
+  const name = routine.title || routine.name
+  const turnOn = !routine.enabled
+
+  const handle = useCallback(async () => {
+    setBusy(true)
+    try {
+      const res = await onSetEnabled(routine.id, turnOn)
+      if (res.ok) toast.success(turnOn ? `Turned on: ${name}` : `Paused: ${name}`)
+      else toast.error(`Could not ${turnOn ? 'turn on' : 'pause'}: ${name}`, res.error ? { description: res.error } : undefined)
+    } finally {
+      setBusy(false)
+    }
+  }, [routine.id, turnOn, name, onSetEnabled])
+
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={handle}
+      disabled={busy}
+      aria-label={turnOn ? `Turn on ${name}` : `Pause ${name}`}
+      leftIcon={turnOn ? <Power className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+    >
+      {turnOn ? 'Turn on' : 'Pause'}
+    </Button>
   )
 }

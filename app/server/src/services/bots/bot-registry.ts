@@ -48,9 +48,36 @@
  * As install DATA they are never scrubbed, and the public source stays generic.
  * The `your-org-*` slugs below are the shipped example files'
  * (`docs/bots/trial-roster/`) placeholders, generic in both trees.
+ *
+ * ## Built-in roles resolve to the agents installed here (obj 902860, L-27 B7)
+ *
+ * A built-in role whose only chat slug is a `your-org-<role>` placeholder
+ * (chief of staff, CFO, CTO) used to route nowhere until someone hand-wrote
+ * `settings.bot_agent_slugs`. `listBots(db)` now also gives such a role the ONE
+ * installed chat agent whose slug ends in `-<role>` (an install's own copy of
+ * the shipped example, e.g. `<org>-cto`), the same pairing "Register this bot"
+ * pre-selects. Rules, in order (`resolveInstalledRoles`):
+ *  1. an explicit `settings.bot_agent_slugs` entry for the role wins: nothing
+ *     is resolved automatically for that role;
+ *  2. a role that already has an installed agent under one of its own slugs is
+ *     left as it is;
+ *  3. exactly one installed, unowned agent matches: it becomes the role;
+ *  4. none, or more than one: the role stays UNRESOLVED and says why. Never a
+ *     guess, never the first match.
+ * Nothing is written to settings: the result follows the installed agent files.
+ * It is ONE-WAY and an identity only. It answers "which installed agent stands
+ * behind this role name" (`listBots`, and through it `cardOwnerBot`: a card
+ * owned by "CTO" reaches that agent's wakes and own-card tools). It does not
+ * answer the reverse: `botForAgentSlug` reads the operator's own rows, so the
+ * agent's threads, grants, registration and the owner written on cards it
+ * files are unchanged. An automatically matched slug is marked
+ * (`CardOwnerBot.autoSlugs`) and never counts for a merge or Full Auto check.
+ * No tool, workspace, secret, connector or approval is read or granted here.
+ * Off switch: `settings.bot_registry_auto_roles = '0'`.
  */
 import type { Database } from 'better-sqlite3'
 import { validateOwnerBot } from '@operationkit/shared'
+import { installedChatBots } from './card-owner.js'
 
 export interface BotDefinition {
   /** Canonical `owner_bot` value. Must satisfy validateOwnerBot. */
@@ -244,12 +271,153 @@ export function applyInstallSlugs(bots: BotDefinition[], map: Record<string, str
  * Every bot this install knows about: built-ins unless an operator overrode
  * them, plus the install-local chat slugs from `settings.bot_agent_slugs`.
  */
-export function listBots(db?: Database): BotDefinition[] {
+export function listBots(db?: Database, opts: ListBotsOptions = {}): BotDefinition[] {
+  const configured = listConfiguredBots(db)
+  // obj 902860: only with a database (an install), never for the bare built-in list.
+  if (!db || !autoRolesEnabled(db)) return configured
+  return resolveInstalledRoles(configured, opts.installed ?? installedSlugs(), readInstallSlugMap(db)).bots
+}
+
+/**
+ * The registry exactly as the operator's own rows make it (built-ins or
+ * `bot_registry`, plus additions and `bot_agent_slugs`), WITHOUT the automatic
+ * role resolution. A settings write validates against this, so an explicit
+ * entry can always claim a slug the automatic match would have given elsewhere.
+ */
+export function listConfiguredBots(db?: Database): BotDefinition[] {
   const base = baseBots(db)
   const additions = readRegistryAdditions(db)
   const withAdditions = additions.length ? applyRegistryAdditions(base, additions) : base
   const map = readInstallSlugMap(db)
   return Object.keys(map).length ? applyInstallSlugs(withAdditions, map) : withAdditions
+}
+
+export interface ListBotsOptions {
+  /** Chat agent slugs installed here. Default: the agent files loaded on this install. Injectable for tests. */
+  installed?: string[]
+}
+
+/** The placeholder prefix of a shipped example agent's slug (`your-org-<role>`). */
+export const ROLE_PLACEHOLDER_PREFIX = 'your-org-'
+export const AUTO_ROLES_SETTING = 'bot_registry_auto_roles'
+
+function autoRolesEnabled(db: Database): boolean {
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(AUTO_ROLES_SETTING) as { value: string } | undefined
+    return row?.value?.trim() !== '0'
+  } catch {
+    return false // unreadable settings: leave the registry exactly as configured
+  }
+}
+
+function installedSlugs(): string[] {
+  try {
+    return installedChatBots().map(b => b.slug)
+  } catch {
+    return []
+  }
+}
+
+export type RoleState = 'configured' | 'installed' | 'resolved' | 'unresolved'
+
+/** How one built-in role (a bot with a `your-org-<role>` placeholder slug) is wired on this install. */
+export interface RoleResolution {
+  id: string
+  name: string
+  /** The role suffix, e.g. `cto`. */
+  role: string
+  /**
+   * `configured` = settings.bot_agent_slugs names it (the override);
+   * `installed` = an agent is installed under one of its own slugs;
+   * `resolved` = matched automatically to the one installed agent;
+   * `unresolved` = no agent stands behind this role here.
+   */
+  state: RoleState
+  /** Installed chat agents that answer to the role. Empty when unresolved. */
+  slugs: string[]
+  /** Plain words: what it resolved to, or why it did not. */
+  detail: string
+}
+
+/**
+ * Give each built-in role its installed agent (see the file header). Pure: it
+ * reads the three inputs and writes nothing. `configured` is the registry after
+ * the operator's own rows; `map` is `settings.bot_agent_slugs` as stored.
+ */
+export function resolveInstalledRoles(
+  configured: BotDefinition[],
+  installed: string[],
+  map: Record<string, string[]> = {},
+): { bots: BotDefinition[]; roles: RoleResolution[] } {
+  const bots = configured.map(b => ({ ...b, agent_slugs: [...b.agent_slugs] }))
+  const here = [...new Set(installed.filter(isValidChatSlug))]
+  const hereKeys = new Set(here.map(registryKey))
+  const overridden = new Set<number>()
+  for (const [key, slugs] of Object.entries(map)) {
+    const idx = findBotIndex(bots, key)
+    if (idx >= 0 && slugs.length > 0) overridden.add(idx)
+  }
+  // Every role on the list, longest first, so `x-general` is never read as some shorter role.
+  const roleOf = (b: BotDefinition): string | null => {
+    const p = b.agent_slugs.find(s => s.startsWith(ROLE_PLACEHOLDER_PREFIX) && s.length > ROLE_PLACEHOLDER_PREFIX.length + 1)
+    return p ? p.slice(ROLE_PLACEHOLDER_PREFIX.length) : null
+  }
+  const allRoles = bots.map(roleOf).filter((r): r is string => !!r).sort((a, b) => b.length - a.length)
+  const bestRole = (slug: string): string | null => allRoles.find(r => slug.endsWith(`-${r}`) && !slug.startsWith(ROLE_PLACEHOLDER_PREFIX)) ?? null
+
+  const roles: RoleResolution[] = []
+  bots.forEach((bot, idx) => {
+    const role = roleOf(bot)
+    if (!role) return
+    const own = bot.agent_slugs.filter(s => hereKeys.has(registryKey(s)))
+    if (overridden.has(idx)) {
+      roles.push({ id: bot.id, name: bot.name, role, state: 'configured', slugs: own, detail: own.length ? `${bot.name} is set in settings.${BOT_AGENT_SLUGS_SETTING}: ${own.join(', ')}.` : `${bot.name} is set in settings.${BOT_AGENT_SLUGS_SETTING}, but none of the agents it names is installed here.` })
+      return
+    }
+    if (own.length) {
+      roles.push({ id: bot.id, name: bot.name, role, state: 'installed', slugs: own, detail: `${bot.name} is the installed agent ${own.join(', ')}.` })
+      return
+    }
+    const matches = here.filter(s => bestRole(s) === role && slugOwnerIndex(bots, s) < 0)
+    if (matches.length === 1) {
+      bot.agent_slugs.push(matches[0])
+      roles.push({ id: bot.id, name: bot.name, role, state: 'resolved', slugs: [matches[0]], detail: `${bot.name} is the installed agent ${matches[0]}.` })
+      return
+    }
+    roles.push({
+      id: bot.id,
+      name: bot.name,
+      role,
+      state: 'unresolved',
+      slugs: [],
+      detail: matches.length === 0
+        ? `No agent is installed for ${bot.name}. Install one whose slug ends in -${role}, or name it in settings.${BOT_AGENT_SLUGS_SETTING}.`
+        : `More than one installed agent could be ${bot.name} (${matches.join(', ')}), so none was picked. Name the right one in settings.${BOT_AGENT_SLUGS_SETTING}.`,
+    })
+  })
+  return { bots, roles }
+}
+
+/**
+ * How each built-in role is wired on this install, optionally for ONE
+ * workspace: `mayWork(slug, workspace)` says whether that agent may work there
+ * (the caller passes the real check; this file grants nothing). A role whose
+ * agent may not work in the workspace is unresolved THERE and says so.
+ */
+export function builtInRoleStatus(
+  db: Database,
+  opts: ListBotsOptions & { workspace?: string | null; mayWork?: (slug: string, workspace: string) => boolean } = {},
+): RoleResolution[] {
+  const installed = opts.installed ?? installedSlugs()
+  const roles = resolveInstalledRoles(listConfiguredBots(db), autoRolesEnabled(db) ? installed : [], readInstallSlugMap(db)).roles
+  const ws = opts.workspace?.trim()
+  if (!ws || !opts.mayWork) return roles
+  return roles.map(r => {
+    if (r.state === 'unresolved') return r
+    const allowed = r.slugs.filter(s => opts.mayWork!(s, ws))
+    if (allowed.length) return { ...r, slugs: allowed }
+    return { ...r, state: 'unresolved' as const, slugs: [], detail: `${r.name} has no agent that may work in the ${ws} workspace${r.slugs.length ? ` (${r.slugs.join(', ')} is not granted it)` : ''}.` }
+  })
 }
 
 /**
@@ -423,7 +591,11 @@ export function resolveBot(raw: unknown, db?: Database): BotResolution {
  */
 export function botForAgentSlug(slug: string, db?: Database): BotDefinition | null {
   const key = registryKey(slug)
-  for (const bot of listBots(db)) {
+  // The operator's own rows, WITHOUT the automatic role match (obj 902860). That
+  // match is one-way: it says which installed agent stands behind a role NAME
+  // (`listBots`, `cardOwnerBot`). It never changes which bot a chat agent "is"
+  // for threads, grants, registration or the owner written on a card it files.
+  for (const bot of listConfiguredBots(db)) {
     if (bot.agent_slugs.some(s => registryKey(s) === key)) return bot
     if (registryKey(bot.id) === key || registryKey(bot.name) === key) return bot
   }

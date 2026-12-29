@@ -1,4 +1,4 @@
-import type { LoopDisplayStatus } from '@operationkit/shared'
+import { plainPreview, stripMarkdown, type LoopDisplayStatus } from '@operationkit/shared'
 import type { ChipTone } from '../ui'
 import { ago } from '../agent-chat/BotLiveStatus'
 import type { FeedGroup, PagedFeedItem, PinnedFeedItem } from './feed-api'
@@ -29,10 +29,13 @@ export function cardsText(total: number): string {
   return `${total} card${total === 1 ? '' : 's'}`
 }
 
+/**
+ * The first line of a bot's text as a clean preview (obj 904932): markdown
+ * markers stripped by the shared `plainPreview`, cut on a word boundary.
+ */
 function firstLine(text: string | null | undefined, max = 60): string | null {
-  const line = (text ?? '').split('\n').map(s => s.trim()).find(Boolean)
-  if (!line) return null
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+  const line = stripMarkdown(text ?? '').split('\n').map(s => s.trim()).find(Boolean)
+  return line ? plainPreview(line, max) : null
 }
 
 /** When the loop was last worked on (what the list is sorted by). */
@@ -41,10 +44,11 @@ export function lastWorkedAt(l: Pick<PagedFeedItem, 'last_activity_at' | 'create
 }
 
 /** What happened last, in a few words: "marked it complete", "waiting on you", "last: opened PR #998". */
-export function lastActionText(l: Pick<PagedFeedItem, 'display_status' | 'latest_update' | 'stuck_reason'>): string | null {
+export function lastActionText(l: Pick<PagedFeedItem, 'display_status' | 'latest_update' | 'stuck_reason'> & Partial<Pick<PagedFeedItem, 'needs_person_reason'>>): string | null {
   switch (l.display_status) {
     case 'review': return 'marked it complete'
-    case 'needs_you': return 'waiting on you'
+    // obj 902669: no bot could get it moving, so it waits on a person.
+    case 'needs_you': return l.needs_person_reason ? 'the bots could not unstick it' : 'waiting on you'
     case 'stuck': return l.stuck_reason ? `stuck: ${firstLine(l.stuck_reason, 50)}` : 'stuck'
     case 'closed': return 'closed'
     case 'dropped': return 'dropped'
@@ -73,11 +77,44 @@ export function feedMeta(l: PagedFeedItem, botName: string, now = Date.now()): s
 
 /** A pinned loop's ask, in words. */
 export function pinnedAsk(l: Pick<PinnedFeedItem, 'decision' | 'open_decisions'>): string {
-  if (l.decision) return l.decision.question
+  if (l.decision) return plainPreview(l.decision.question, 200)
   return l.open_decisions === 1 ? 'A decision is waiting on a card you cannot open' : `${l.open_decisions} decisions are waiting on cards you cannot open`
 }
 
-/** The pinned section's heading count text: "3 loops need a decision". */
+/** The pinned section's heading count text: "3 goals need a decision". */
 export function pinnedSummary(total: number): string {
-  return total === 1 ? '1 loop needs a decision' : `${total} loops need a decision`
+  return total === 1 ? '1 goal needs a decision' : `${total} goals need a decision`
+}
+
+/**
+ * obj 902669: the line under a Feed row that can be unstuck, beside its Unstick
+ * button. A Stuck loop says why it is stuck (and that its bot was already
+ * woken, when it was); a loop no bot could take says why it needs a person.
+ * Null = the row gets no Unstick strip.
+ */
+export function unstickNote(l: Pick<PagedFeedItem, 'state' | 'display_status' | 'stuck_reason'> & Partial<Pick<PagedFeedItem, 'can_unstick' | 'needs_person_reason' | 'unstick_stage'>>, botName: string): string | null {
+  if (!l.can_unstick || l.state !== 'open') return null
+  if (l.needs_person_reason) return `Needs you: ${plainPreview(l.needs_person_reason, 240)}`
+  if (l.display_status !== 'stuck') return null
+  const why = l.stuck_reason ? `Stuck: ${plainPreview(l.stuck_reason, 240)}.` : 'Stuck.'
+  return l.unstick_stage === 'owner' || l.unstick_stage === 'fallback' ? `${why} ${botName} was woken to unstick it.` : why
+}
+
+/**
+ * obj 902670: the line over the Feed for decisions on the Needs you badge that
+ * no loop row shows: "1 decision is not on an open goal". Null at zero (no line).
+ */
+export function outsideDecisionsText(count: number): string | null {
+  if (!(count > 0)) return null
+  return count === 1 ? '1 decision is not on an open goal' : `${count} decisions are not on an open goal`
+}
+
+/**
+ * obj 902670: a pinned row shows its newest decision; when the loop holds more
+ * that this person can answer, the meta line says how many ("3 decisions"), so
+ * the rows plus the "not on an open loop" line add up to the Needs you badge.
+ * Null at one or none.
+ */
+export function rowDecisionsText(openDecisions: number): string | null {
+  return openDecisions > 1 ? `${openDecisions} decisions` : null
 }

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { MoreHorizontal } from 'lucide-react'
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from './Menu'
 import { cn } from './cn'
+import { Tooltip } from './Tooltip'
 
 /* RowActions (polish F5, obj 900806) — the "⋯" menu at the end of a table or
    list row. Replaces rows of coloured text links (History / Edit / Delete) and
@@ -30,6 +31,8 @@ export function RowActions({
   const danger = actions.filter((a) => a.danger)
   return (
     <Menu>
+      {/* obj 904935: the "..." says what it opens on hover and on keyboard focus too. */}
+      <Tooltip content={label} type="label">
       <MenuTrigger
         aria-label={label}
         className={cn(
@@ -40,6 +43,7 @@ export function RowActions({
       >
         <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
       </MenuTrigger>
+      </Tooltip>
       <MenuContent align="end" className="min-w-[180px]">
         {safe.map((a) => (
           <MenuItem key={a.label} value={a.label} label={a.label} icon={a.icon} disabled={a.disabled} onSelect={a.onSelect}>

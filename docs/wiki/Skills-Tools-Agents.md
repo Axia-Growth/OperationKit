@@ -4,7 +4,7 @@
 
 Under the hood, agents, tools and context are plain, versioned files:
 
-- **Agents** — `agents/<slug>.md` (worker) or `agents/<slug>/agent.md` (chat bot) — a role and a way of working, in one file.
+- **Agents** — `agents/<slug>/agent.yaml`, or `agents/<slug>/agent.md` (YAML front matter, then the instructions as the body) — a role and a way of working, in one file per agent folder. The folder name must equal the file's `slug`. Format: [agent file format](../agents/agent-file-format.md). A legacy flat `agents/<slug>.md` persona is still read as a fallback for a card worker that has no agent file, but it is not an agent file and chat bots ignore it.
 - **Tools** — the underlying capabilities an agent can reach (an API integration, a CLI, an MCP server).
 - **Skills** — `skills/<slug>/SKILL.md` — an *optional* written procedure. Most installs need none (see below).
 
@@ -46,4 +46,11 @@ There is no skill marketplace, and none is planned. Reusing work between install
 
 ## Writing your own
 
-Write an agent file under `agents/` following the frontmatter schema the examples use, and put its way of working in the file's own instructions. Add it on **Bot setup → Templates** (paste or import), or assign a worker agent to a workspace on **Bot setup → Assignments**. Only reach for `skills/<slug>/SKILL.md` for the escape-hatch case above. There's no compiled build step — the graph picks up a new file on the next load.
+Write an agent file at `agents/<slug>/agent.yaml` (or `agents/<slug>/agent.md`) following the frontmatter schema the examples use, and put its way of working in the file's own instructions. Add it on **Bot setup → Templates** (paste or import), or assign a worker agent to a workspace on **Bot setup → Assignments**. Only reach for `skills/<slug>/SKILL.md` for the escape-hatch case above. There's no compiled build step — the graph picks up a new file on the next load.
+
+## Format references
+
+- [Agent files](../agents/agent-file-format.md)
+- [Skill files (`SKILL.md`) and the `skills:` list](../agents/skill-file-format.md)
+- [Tool `run:` format](../connectors/TOOL-RUN-FORMAT.md): making a Tool callable from a workflow
+- [Workflow file format (`okflow/1`)](../api/WORKFLOW-FORMAT.md)

@@ -1,6 +1,7 @@
 // Memory — the knowledge base (served at /knowledge; /docs redirects here; labelled Context since obj 900675,
-// Memory since the Calm redesign, obj 902314). Three views: the knowledge graph with a "Viewing as" role
-// filter (default), Tags and access (who can see what), and Notes (the list, page tree and editor). Reads
+// Memory since the Calm redesign, obj 902314). Three views: Notes (the list, page tree and editor; the
+// default since obj 904937), the knowledge graph with a "Viewing as" role filter, and Tags and access (who
+// can see what). The view picked last is remembered; /knowledge?view=graph opens the graph directly. Reads
 // and edits the markdown folders the server exposes through /api/docs.
 import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, FileText, Folder, FolderOpen, Menu, Save, Upload } from 'lucide-react'
@@ -9,6 +10,7 @@ import { api } from '../lib/api'
 import { prefetchKb, useKbResource, whenIdle } from '../lib/kbResource'
 import { KB_IMPORT_ENABLED, KB_TREE, MEMORY_GRAPH_STEP, kbGraphSpec, lastGraphWorkspace, type KbTreeNode as TreeNode, type KnowledgeFolder } from '../lib/kbContextData'
 import { readKbCache } from '../lib/kbCache'
+import { initialMemoryView, rememberMemoryView, writeMemoryViewToUrl, type MemoryView } from '../lib/memoryViewPref'
 import { AppHeader, Button, EmptyState, SaveIndicator, Skeleton, SkeletonText, Tabs } from './ui'
 import { Select } from './ui/Select'
 import { EditorSkeleton } from './EditorSkeleton'
@@ -127,12 +129,18 @@ export function DocsPage({ workspace = 'all' }: { workspace?: string }) {
   const kbRoot = treeRes.data?.root ?? ''
   const folders = useMemo(() => treeRes.data?.folders ?? [], [treeRes.data])
   const treeLoading = treeRes.loading
-  // Memory's three views (obj 902314): the graph is the default; Tags and
-  // access and the notes list sit beside it. The graph and access views read
-  // /api/kb-wiki, which exists only with file import on — without it the page
-  // is the notes view alone, as before.
-  type MemoryView = 'graph' | 'access' | 'notes'
-  const [view, setView] = useState<MemoryView>('graph')
+  // Memory's three views (obj 902314). The notes list is the default (obj
+  // 904937); the graph and Tags and access sit beside it. A link that names a
+  // view (?view=graph) wins, then the view picked last, then the notes list.
+  // The graph and access views read /api/kb-wiki, which exists only with file
+  // import on; without it the page is the notes view alone, as before.
+  const [view, setView] = useState<MemoryView>(() => initialMemoryView(typeof window === 'undefined' ? '' : window.location.search))
+  // A person picking a tab: show it, remember it, and put it in the address bar.
+  const pickView = useCallback((next: MemoryView) => {
+    setView(next)
+    rememberMemoryView(next)
+    writeMemoryViewToUrl(next)
+  }, [])
   // The "Viewing as" role, shared by the graph and the access view.
   const [viewAs, setViewAs] = useState('owner')
   const { ws, setWs, slugs, labelOf, picker } = useMemoryWorkspace(workspace)
@@ -154,13 +162,16 @@ export function DocsPage({ workspace = 'all' }: { workspace?: string }) {
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const navigate = useNavigate()
 
-  // The graph is the default view, but it only mounts once the import flag is
-  // known. Ask for its data now, in parallel with the tree and the flag, unless
-  // this user is already known to have file import (and so the graph) off.
+  // When the page opens on the graph (a graph link, or the graph was picked
+  // last), it only mounts once the import flag is known. Ask for its data now,
+  // in parallel with the tree and the flag, unless this user is already known
+  // to have file import (and so the graph) off. The notes list needs none of it.
+  const opensOnGraph = useRef(view === 'graph').current
   useEffect(() => {
+    if (!opensOnGraph) return
     const ws = workspace !== 'all' ? workspace : lastGraphWorkspace()
     if (ws && readKbCache<boolean>(KB_IMPORT_ENABLED.key)?.value !== false) void prefetchKb(kbGraphSpec(ws, MEMORY_GRAPH_STEP))
-  }, [workspace])
+  }, [workspace, opensOnGraph])
 
   // Once Context is on screen, fetch the editor's code while the browser is idle so opening a page is quick.
   useEffect(() => whenIdle(() => { void loadEditor().catch(() => {}) }, 4000), [])
@@ -248,7 +259,7 @@ export function DocsPage({ workspace = 'all' }: { workspace?: string }) {
           <div className="p-3" aria-label="Loading pages"><SkeletonText lines={6} /></div>
         ) : treeData.length === 0 ? (
           <div className="space-y-3 p-3 text-xs text-fg-3">
-            <p>{importOn ? 'No pages yet. Import files to start your Context.' : 'No pages yet.'}</p>
+            <p>{importOn ? 'No pages yet. Import files to start your Memory.' : 'No pages yet.'}</p>
             {/* The empty page's one filled action is Import files (obj 900807); without import this step is it. */}
             <KbSetupStep index={1} workspace={workspace} className="p-3" primary={!importOn} />
           </div>
@@ -309,7 +320,7 @@ export function DocsPage({ workspace = 'all' }: { workspace?: string }) {
           label="Memory views"
           items={views}
           value={importing ? '' : shownView}
-          onChange={k => { setImporting(false); setView(k as MemoryView) }}
+          onChange={k => { setImporting(false); pickView(k === 'graph' ? 'graph' : k === 'access' ? 'access' : 'notes') }}
           className="border-b-0"
         />
       )}

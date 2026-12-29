@@ -77,7 +77,7 @@ sqlite3 /app/data/command-center.db \
 ```
 
 PASS = exactly one row, `event = 'needs_agent'`, `status = 'delivered'`. Then confirm with the
-CoS routine's own log that it parsed and forwarded it — that is the hop this PR cannot test,
+General routine's own log that it parsed and forwarded it — that is the hop this PR cannot test,
 because testing it for real means sending a real webhook.
 
 ### 3.3 Completion wake — the top-level case must stay SILENT

@@ -53,6 +53,21 @@ describe('CreateAgentGuide (obj 900672)', () => {
     expect(text).not.toMatch(/a skill lets a bot use/)
   })
 
+  // L-27 B4 (obj 902853): the form is a way in that needs no file, with or without the Dev bot.
+  it('offers the create form first, and keeps the template and paste paths', async () => {
+    for (const list of [[{ slug: DEV_BOT_SLUG, name: 'Acme Dev' }], []]) {
+      agents = list
+      root.render(<MemoryRouter><CreateAgentGuide /></MemoryRouter>)
+      await settle()
+      const tile = container.querySelector('[data-testid="create-guide-form"]')!
+      expect(tile.textContent).toContain('No file to write.')
+      expect(container.querySelector('ol li')).toBe(tile)
+      expect(links()['New agent']).toBe('/agents?new=1')
+      expect(links()['Browse templates']).toBe('/agents?tab=templates')
+      expect(links()['Paste a bot file']).toBe('/agents?tab=templates&paste=1')
+    }
+  })
+
   it('skill files are an advanced escape hatch, not a primary way in (obj 901765)', async () => {
     agents = [{ slug: DEV_BOT_SLUG, name: 'Acme Dev' }]
     root.render(<MemoryRouter><CreateAgentGuide /></MemoryRouter>)

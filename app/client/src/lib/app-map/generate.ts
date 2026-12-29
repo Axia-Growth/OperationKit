@@ -34,14 +34,14 @@ export const ROUTE_NOTES: Record<string, { click: string[]; title?: string; how:
   '/w/:ws': { click: ['Board'], title: 'Board (one workspace)', how: 'Pick one workspace in the workspace switcher at the top of the Board.' },
   '/o/:id': { click: ['Board'], title: 'Card', how: 'Open a card on the Board (or paste its number into search).' },
   '/archive': { click: ['Board'], title: 'Archive', how: 'On the Board, press Archive to see finished and cancelled cards.' },
-  '/chat/:slug': { click: ['Agents'], title: 'Agents (one agent)', how: 'Pick an agent in the list on the Agents page. The page is the conversation. Its header has a Needs-you chip, a Work chip ("4 loops · 6 runs": the Work panel with Loops while loops are on, Runs and Activity; ?view=loops|work|activity) and a More menu (Setup = the agent settings, ?view=setup; Agent messages; read replies aloud; How to use; side threads; Clear conversation). Card wakes fold into one row; side threads show as "N replies" and open in a pane (?thread=<id>, ?thread=card-wakes).' },
-  // A menu page: shown in the main menu only while loops are switched on (settings.loops_enabled).
-  '/feed': { click: [], how: 'Every loop you can see: loops that need a decision pinned on top with Review, then the rest by latest work (open, ready to close, closed). More load as you scroll. Filters: owner bot, who asked, Mine. Shown while loops are on.' },
+  '/chat/:slug': { click: ['Agents'], title: 'Agents (one agent)', how: 'Pick an agent in the list on the Agents page. The page is the conversation. Its header has a Needs-you chip, a Work chip ("4 goals · 6 runs": the Work panel with Goals while loops are on, Runs and Activity; ?view=loops|work|activity) and a More menu (Settings = the agent settings in tabs, one per section, ?view=setup; read replies aloud; How to use; side threads; Clear conversation). Card wakes fold into one row; side threads show as "N replies" and open in a pane (?thread=<id>, ?thread=card-wakes).' },
+  // A menu page: shown in the main menu only while loops are switched on (settings.loops_enabled). On screen this says "Goals" (code/API still say "loop", obj 904234).
+  '/feed': { click: [], how: 'Every goal you can see: goals that need a decision pinned on top with Review, then the rest by latest work (open, ready to close, closed). More load as you scroll. Filters: owner bot, who asked, Mine. Shown while loops are on.' },
   '/knowledge/setup': { click: ['Memory'], how: 'On the Memory page, press Set up.' },
   '/knowledge/calls': { click: ['Memory'], how: 'On the Memory page, press Calls. Intake tokens and calls waiting for a workspace show for admins.' },
   '/needs-you': { click: [], title: 'Needs you', how: 'Needs you is the first entry in the sidebar (the first bottom tab on a phone). Review on a decision opens it in a pop-up.' },
   '/preview/components': { click: [], title: 'Components preview', how: 'Type /preview/components in the address bar. Every shared component in light, dark and the Clay brand, with sample words only; no menu entry.' },
-  '/loops/:id': { click: [], title: 'Loop', how: 'Press a loop in the Feed or a "Part of this loop L-12" chip on a card, or a "Loop L-12" chip on a decision in Needs you. Shows the goal, the request, the linked cards and the timeline; a loop waiting for sign-off opens on its review (Close loop / Send back).' },
+  '/loops/:id': { click: [], title: 'Goal', how: 'Press a goal in the Feed or a "Part of this goal L-12" chip on a card, or a "Goal L-12" chip on a decision in Needs you. Shows the goal, the request, the linked cards and the timeline; a goal waiting for sign-off opens on its review (Close goal / Send back).' },
   '/setup': { click: [], title: 'Setup', how: 'First-run checklist. Open /setup directly; admins only.' },
   '/setup/email': { click: [], title: 'Setup (email step)', how: 'The email step of the first-run checklist. Open /setup/email directly; admins only.' },
 }
@@ -69,7 +69,8 @@ export interface GenerateOptions {
 }
 
 interface NavEntry { href: string; label: string; admin: boolean }
-interface TabDef { key: string; label: string; admin: boolean }
+/** `group`: the section a tab sits in when the page groups its tabs (Settings, obj 904936). */
+interface TabDef { key: string; label: string; admin: boolean; group?: string }
 interface Ctx { trail: string[]; admin: boolean; depth: number; stack: string[] }
 interface PageAcc { path: string; title?: string; admin: boolean; tabs: AppMapTab[]; panels: AppMapPanel[]; scopes: { node: ts.Node; panel: AppMapPanel; level: number }[] }
 interface ComponentRef { file: string; name: string; node: ts.Node }
@@ -233,11 +234,11 @@ export function generateAppMap(opts: GenerateOptions): AppMap {
       if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) {
         if (ts.isStringLiteral(n.initializer)) consts.set(n.name.text, n.initializer.text)
         const defs: TabDef[] = []
-        const collect = (m: ts.Node, admin: boolean) => {
+        const collect = (m: ts.Node, admin: boolean, group?: string) => {
           if (ts.isConditionalExpression(m)) {
             const pol = adminPolarity(m.condition)
-            collect(m.whenTrue, admin || pol > 0)
-            collect(m.whenFalse, admin || pol < 0)
+            collect(m.whenTrue, admin || pol > 0, group)
+            collect(m.whenFalse, admin || pol < 0, group)
             return
           }
           if (ts.isObjectLiteralExpression(m)) {
@@ -246,13 +247,23 @@ export function generateAppMap(opts: GenerateOptions): AppMap {
             const l = prop('label')
             const key = k && (ts.isStringLiteral(k) ? k.text : ts.isIdentifier(k) ? consts.get(k.text) : undefined)
             if (key && l && ts.isStringLiteral(l)) {
+              // A section of tabs ({ key, label, tabs: [...] }): the tabs are the
+              // entries, each one reached through the section (obj 904936).
+              const inner = prop('tabs')
+              if (inner && ts.isArrayLiteralExpression(inner)) {
+                collect(inner, admin, l.text)
+                return
+              }
+              // `adminOnly: true` on the entry itself says who sees it.
+              const only = prop('adminOnly')
+              const own = admin || only?.kind === ts.SyntaxKind.TrueKeyword
               const dup = defs.find(d => d.key === key)
-              if (dup) dup.admin = dup.admin && admin
-              else defs.push({ key, label: l.text, admin })
+              if (dup) dup.admin = dup.admin && own
+              else defs.push({ key, label: l.text, admin: own, ...(group ? { group } : {}) })
               return
             }
           }
-          ts.forEachChild(m, c => collect(c, admin))
+          ts.forEachChild(m, c => collect(c, admin, group))
         }
         collect(n.initializer, false)
         if (defs.length >= 2) out.set(n.name.text, defs)
@@ -262,6 +273,24 @@ export function generateAppMap(opts: GenerateOptions): AppMap {
     visit(sf)
     tabSetCache.set(file, out)
     return out
+  }
+  /**
+   * The tab of a layout page for one child route: looked up in the page's own
+   * file, then in the plain data modules (.ts) it imports, where a page may keep
+   * its tab list (Settings keeps its sections in settingsSections.ts).
+   */
+  function tabOfLayout(file: string, key: string): TabDef | undefined {
+    const files = [file]
+    for (const st of parse(file).statements) {
+      if (!ts.isImportDeclaration(st) || !ts.isStringLiteral(st.moduleSpecifier)) continue
+      const target = resolveModule(file, st.moduleSpecifier.text)
+      if (target && target.endsWith('.ts') && !target.includes(UI_DIR)) files.push(target)
+    }
+    for (const f of files) {
+      const hit = [...tabArrays(f).values()].flat().find(t => t.key === key)
+      if (hit) return hit
+    }
+    return undefined
   }
   /**
    * The tab sets a component switches on: its <Tabs items={X}> (listed as the
@@ -578,10 +607,15 @@ export function generateAppMap(opts: GenerateOptions): AppMap {
     let click: string[]
     let title: string | undefined
     let admin = acc.admin
-    if (parent) {
-      const tab = parent.ref ? [...tabArrays(parent.ref.file).values()].flat().find(t => t.key === rawPath) : undefined
+    if (parent && isIndex) {
+      // The page a layout opens on (Settings > Overview): reached by the layout's own click path.
+      click = [...parent.click]
+      title = acc.title ?? 'Overview'
+      admin = admin || parent.admin
+    } else if (parent) {
+      const tab = parent.ref && typeof rawPath === 'string' ? tabOfLayout(parent.ref.file, rawPath) : undefined
       if (!tab) undescribed.add(`App.tsx: ${full} has no tab on its parent page`)
-      click = [...parent.click, tab?.label ?? String(rawPath)]
+      click = [...parent.click, ...(tab?.group ? [tab.group] : []), tab?.label ?? String(rawPath)]
       title = tab?.label
       admin = admin || parent.admin || !!tab?.admin
     } else if (navHit) {

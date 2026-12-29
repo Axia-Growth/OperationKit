@@ -24,6 +24,11 @@
  *              tool, so the card is NOT restarted: the bot's chat gets "You chose
  *              Deploy. Type deploy here to run it." The click itself runs nothing
  *              and no gate is widened (deliverDecisionToChat in decision-delivery.ts)
+ *   merging / merged / merge_refused
+ *              obj 904839 (switch `decision_approve_merge_enabled`, default off): an
+ *              admin approved a merge option in the browser, so the SERVER merges
+ *              the PR with every live check (decision-approve-merge.ts). No
+ *              "type merge in chat" step, and never a deploy
  *   recorded   a deny on a finished card, or a card that no longer exists
  *   failed     the restart threw (spend ceiling, disk…): the choice is kept and
  *              the error is stated
@@ -44,6 +49,7 @@
 import type Database from 'better-sqlite3'
 import {
   DENY_CHOICE,
+  HELD_FOR_GROUP_PREFIX,
   chosenLabel,
   optionChatActions,
   optionFor,
@@ -56,8 +62,10 @@ import {
 } from '@operationkit/shared'
 import type { MessageSender } from '../lib/message-provenance.js'
 import { isLockedStatus, runMachineStatusUpdate } from '../lib/status-lock.js'
-import { setOutcome } from './decisions.js'
+import { getDecision, setOutcome } from './decisions.js'
 import { appendLoopEvent } from './loops/events.js'
+import type { DecisionDeployResult } from './decision-deploy.js'
+import type { ApprovedMergePlan } from './decision-approve-merge.js'
 
 export interface ApplyDeps {
   getSessionState: (sessionId: string) => 'working' | 'review' | 'dead'
@@ -89,7 +97,33 @@ export interface ApplyDeps {
    * Returns the bot's display name, or null when it could not be handed over
    * (the outcome is then `recorded`).
    */
-  deliverToLoop?: (db: Database.Database, decision: DecisionView, loop: ApplyLoop) => { name: string } | null
+  deliverToLoop?: (db: Database.Database, decision: DecisionView, loop: ApplyLoop, opts?: LoopDeliveryOpts) => { name: string } | null
+  /**
+   * obj 902838: a "Deploy now" answer queues the deploy on the SERVER (host
+   * deploy watcher), whoever raised the decision. Returns null when the answer
+   * is not one the server acts on (the old paths then apply unchanged).
+   */
+  queueDeploy?: (db: Database.Database, decision: DecisionView, p: { userId: number | null | undefined; viaKey: boolean }) => DecisionDeployResult | null
+  /** obj 902838: tell the raising bot's chat what the server did with the deploy. */
+  postDeployResult?: (db: Database.Database, decision: DecisionView, result: DecisionDeployResult) => void
+  /**
+   * obj 904839: an approved merge answer is MERGED by the server (behind
+   * `decision_approve_merge_enabled`). Null = not one the server acts on (the old
+   * paths apply unchanged).
+   */
+  approveMerge?: (db: Database.Database, decision: DecisionView, p: { userId: number | null | undefined; viaKey: boolean }) => ApprovedMergePlan | null
+  /** obj 904839: run the merge started above; it writes `merged` / `merge_refused` when it settles. */
+  startMerge?: (db: Database.Database, decision: DecisionView, plan: Extract<ApprovedMergePlan, { kind: 'start' }>, userId: number) => void
+}
+
+/**
+ * obj 902656 — batching: the answers to several questions on ONE loop reach its
+ * owner bot together. `wake: false` hands an answer over without its own wake;
+ * `together` lists every decision id the single wake carries.
+ */
+export interface LoopDeliveryOpts {
+  wake?: boolean
+  together?: number[]
 }
 
 /** The loop columns the apply path reads (obj 902219). */
@@ -183,11 +217,55 @@ export function applyDecision(
 ): ApplyResult {
   const chosen = decision.chosen as string
   const objective = loadObjective(db, decision.objective_id)
-  const finish = (outcome: DecisionOutcome, error?: string | null, bot?: string | null, action?: string | null): ApplyResult => {
-    const text = decisionOutcomeText({ objectiveId: decision.objective_id, loopId: decision.loop_id ?? null, briefing: decision.briefing, chosen, outcome, error, note: decision.decision_note, bot, action })
+  const finish = (outcome: DecisionOutcome, error?: string | null, bot?: string | null, action?: string | null, deployId?: number | null, pr?: number | null): ApplyResult => {
+    const text = decisionOutcomeText({ objectiveId: decision.objective_id, loopId: decision.loop_id ?? null, briefing: decision.briefing, chosen, outcome, error, note: decision.decision_note, bot, action, deployId, pr })
     const updated = setOutcome(db, decision.id, outcome, text)
     if (decision.loop_id != null) noteAnsweredOnLoop(db, decision, outcome, text, p.userId, p.via)
     return { outcome, outcome_text: text, decision: updated, objective: objective ? loadObjective(db, objective.id) : null }
+  }
+  // obj 902838: "Deploy now" is done by the server, never promised to a later
+  // wake: it queues the host-watcher deploy here, on a card decision and a
+  // loop-only decision alike, whoever raised it.
+  if (!p.reopen && deps.queueDeploy) {
+    let dep: DecisionDeployResult | null = null
+    try {
+      dep = deps.queueDeploy(db, decision, { userId: p.userId, viaKey: !!p.via })
+    } catch (err) {
+      console.warn(`[decisions] deploy for decision ${decision.id} failed:`, err instanceof Error ? err.message : String(err))
+    }
+    if (dep) {
+      if (objective) {
+        try { liftDecisionHold(db, objective.id, decision, chosen) } catch { /* best effort */ }
+        try { clearDecisionBlocker(db, objective.id) } catch { /* best effort */ }
+      }
+      try { deps.postDeployResult?.(db, decision, dep) } catch { /* best effort */ }
+      return dep.kind === 'queued'
+        ? finish('deploy_queued', null, null, 'deploy', dep.deployId)
+        : finish('deploy_refused', dep.message)
+    }
+  }
+  // obj 904839: approving a merge in Needs you merges it (switch on, a person in
+  // the browser, a workspace / install admin, a card with a PR). The server
+  // re-checks the head, CI and conflicts first; never a deploy.
+  if (!p.reopen && objective && deps.approveMerge) {
+    let plan: ApprovedMergePlan | null = null
+    try {
+      plan = deps.approveMerge(db, decision, { userId: p.userId, viaKey: !!p.via })
+    } catch (err) {
+      console.warn(`[decisions] merge for decision ${decision.id} could not be planned:`, err instanceof Error ? err.message : String(err))
+    }
+    if (plan?.kind === 'refused') return finish('merge_refused', plan.message, null, 'merge', null, plan.prNumber)
+    if (plan?.kind === 'start' && p.userId != null) {
+      try { liftDecisionHold(db, objective.id, decision, chosen) } catch { /* best effort */ }
+      try { clearDecisionBlocker(db, objective.id) } catch { /* best effort */ }
+      const started = finish('merging', null, null, 'merge', null, plan.prNumber)
+      try {
+        deps.startMerge?.(db, started.decision, plan, p.userId)
+      } catch (err) {
+        return finish('merge_refused', `the merge could not start (${err instanceof Error ? err.message : String(err)})`, null, 'merge', null, plan.prNumber)
+      }
+      return started
+    }
   }
   if (decision.objective_id == null) return applyLoopOnly(db, decision, p, deps, finish)
   if (!objective) return finish('recorded')
@@ -202,7 +280,10 @@ export function applyDecision(
     } catch (err) {
       console.warn(`[decisions] could not post decision ${decision.id} to its bot's chat:`, err instanceof Error ? err.message : String(err))
     }
-    if (to) return finish('to_chat', null, to.name, action)
+    if (to) {
+      try { clearDecisionBlocker(db, objective.id) } catch { /* best effort */ }
+      return finish('to_chat', null, to.name, action)
+    }
   }
 
   const text = decisionFollowUpText({ decisionId: decision.id, briefing: decision.briefing, chosen, note: decision.decision_note })
@@ -240,6 +321,7 @@ export function applyDecision(
       deps.recordInJsonl(sessionId, text, p.sender, true)
       deps.enqueue(db, fresh.id, sessionId, text, p.sender)
       try { liftDecisionHold(db, fresh.id, decision, chosen) } catch { /* best effort */ }
+      try { clearDecisionBlocker(db, fresh.id) } catch { /* best effort */ }
       return finish('queued')
     } catch (err) {
       return finish('failed', err instanceof Error ? err.message : String(err))
@@ -255,6 +337,9 @@ export function applyDecision(
   }
   // obj 901277: the card was waiting for THIS answer; it has it now and is starting.
   try { liftDecisionHold(db, fresh.id, decision, chosen) } catch { /* best effort: never block the restart */ }
+  // obj 902783: answering a decision unblocks the card — clear stale blocker/stall flags
+  // so loop card_counts.needs_you and bot-status do not keep reporting needs_you: 1 after answer.
+  try { clearDecisionBlocker(db, fresh.id) } catch { /* best effort: never block the restart */ }
   const working = loadObjective(db, fresh.id) as Objective
   deps.broadcast(working)
   const result = finish(reopened ? 'reopened' : 'sent')
@@ -301,13 +386,42 @@ function applyLoopOnly(
   }
   const loop = loadLoop(db, decision.loop_id)
   if (!loop || (loop.state !== 'open' && loop.state !== 'review') || !deps.deliverToLoop) return finish('recorded')
+  // obj 902656: while other questions on this loop still wait for the person,
+  // hold this answer so the owner bot gets them all in one go.
+  const stillOpen = openLoopOnlyIds(db, loop.id, decision.id)
+  if (stillOpen.length && !p.reopen) {
+    const text = `${HELD_FOR_GROUP_PREFIX} the ${stillOpen.length} other question${stillOpen.length === 1 ? '' : 's'} on loop L-${loop.id} once you answer ${stillOpen.length === 1 ? 'it' : 'them'}. You chose: ${chosenLabel(decision.briefing, decision.chosen, decision.decision_note) ?? decision.chosen}.`
+    const updated = setOutcome(db, decision.id, 'recorded', text)
+    return { outcome: 'recorded', outcome_text: text, decision: updated, objective: null }
+  }
+  const held = heldLoopAnswers(db, loop.id, decision.id)
   let to: { name: string } | null = null
   try {
-    to = deps.deliverToLoop(db, decision, loop)
+    for (const h of held) deps.deliverToLoop(db, h, loop, { wake: false })
+    to = deps.deliverToLoop(db, decision, loop, held.length ? { together: [...held.map(h => h.id), decision.id] } : undefined)
   } catch (err) {
     console.warn(`[decisions] could not deliver decision ${decision.id} to loop ${loop.id}:`, err instanceof Error ? err.message : String(err))
   }
+  if (to) {
+    for (const h of held) {
+      const t = decisionOutcomeText({ objectiveId: null, loopId: loop.id, briefing: h.briefing, chosen: h.chosen as string, outcome: 'delivered', note: h.decision_note, bot: to.name })
+      setOutcome(db, h.id, 'delivered', `${t} (sent together with decision${held.length ? 's' : ''} ${[...held.map(x => `#${x.id}`), `#${decision.id}`].join(', ')})`)
+    }
+  }
   return to ? finish('delivered', null, to.name) : finish('recorded')
+}
+
+/** obj 902656: other loop-only questions on this loop still waiting for the person. */
+function openLoopOnlyIds(db: Database.Database, loopId: number, exceptId: number): number[] {
+  return (db.prepare("SELECT id FROM decisions WHERE loop_id = ? AND objective_id IS NULL AND state = 'open' AND incomplete = 0 AND id != ?").all(loopId, exceptId) as { id: number }[]).map(r => r.id)
+}
+
+/** obj 902656: answers on this loop held back for the rest of the group. */
+function heldLoopAnswers(db: Database.Database, loopId: number, exceptId: number): DecisionView[] {
+  const ids = (db
+    .prepare("SELECT id FROM decisions WHERE loop_id = ? AND objective_id IS NULL AND state = 'decided' AND outcome = 'recorded' AND delivered_to IS NULL AND outcome_text LIKE ? AND id != ? ORDER BY id")
+    .all(loopId, `${HELD_FOR_GROUP_PREFIX}%`, exceptId) as { id: number }[]).map(r => r.id)
+  return ids.map(id => getDecision(db, id)).filter((d): d is DecisionView => !!d)
 }
 
 // ── the hold that waited for this answer (obj 901277) ──
@@ -375,4 +489,32 @@ function liftDecisionHold(db: Database.Database, objectiveId: number, decision: 
       JSON.stringify({ kind: 'decision_hold_lifted', decision_id: decision.id, previous_queue_hold: row.queue_hold }),
     )
   } catch { /* activity_log is a record, not a gate */ }
+}
+
+/**
+ * obj 902783: when a person answers a decision on a card and the card resumes
+ * (or moves back to chat), clear stale `has_blockers` / `stalled_at` flags that
+ * were set before the decision was answered so loop card counts and bot-status
+ * badges do not stay stuck on `needs_you: 1` with `open_decisions: 0`.
+ */
+function clearDecisionBlocker(db: Database.Database, objectiveId: number): void {
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(objectives)').all() as Array<{ name: string }>).map(c => c.name),
+  )
+  const sets: string[] = []
+  const conds: string[] = []
+  if (cols.has('has_blockers')) {
+    sets.push('has_blockers = 0')
+    conds.push('COALESCE(has_blockers, 0) != 0')
+  }
+  if (cols.has('stalled_at')) {
+    sets.push('stalled_at = NULL')
+    conds.push('stalled_at IS NOT NULL')
+  }
+  if (cols.has('stall_reason')) {
+    sets.push('stall_reason = NULL')
+  }
+  if (sets.length === 0 || conds.length === 0) return
+  if (cols.has('updated_at')) sets.push("updated_at = datetime('now')")
+  db.prepare(`UPDATE objectives SET ${sets.join(', ')} WHERE id = ? AND (${conds.join(' OR ')})`).run(objectiveId)
 }

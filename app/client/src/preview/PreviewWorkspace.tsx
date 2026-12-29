@@ -10,12 +10,15 @@ import { filesFromIntel, mergeAttachments, type TouchedFile } from '../lib/touch
 import { SessionViewer } from '../components/SessionViewer'
 import { ObjectiveModal } from '../components/ObjectiveModal'
 import { FileRail } from './FileRail'
+import { FilePreviewModal } from './FilePreviewModal'
 import { SubCardsDisclosure, SubObjectiveRail } from './SubObjectiveRail'
 import { SubCardPopup } from './SubCardPopup'
 import { FileQuestion, TriangleAlert } from 'lucide-react'
 import { Button } from '../components/ui/Button'
 import { EmptyState } from '../components/ui/EmptyState'
 import { Skeleton, SkeletonText } from '../components/ui/Skeleton'
+import { BOARD_ROUTE } from '../lib/routes'
+import { CardBreadcrumb } from './CardBreadcrumb'
 
 function idFromPath(pathname: string, param?: string): number {
   if (param && Number.isFinite(Number(param))) return Number(param)
@@ -36,6 +39,7 @@ export function PreviewWorkspace({ workspaces }: { workspaces: Workspace[] }) {
   const [error, setError] = useState<{ message: string; notFound: boolean } | null>(null)
   const [designMode, setDesignMode] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [previewFile, setPreviewFile] = useState<TouchedFile | null>(null)
   // obj 901083: the sub-card open in a pop-up over this card (null = none).
   // Kept as an id so the pop-up follows live updates to the sub-card's row.
   const [peekId, setPeekId] = useState<number | null>(null)
@@ -57,6 +61,7 @@ export function PreviewWorkspace({ workspaces }: { workspaces: Workspace[] }) {
     setDetail(null)
     setDesignMode(false)
     setPeekId(null)
+    setPreviewFile(null)
     api.get<Objective>(`/objectives/${objectiveId}`)
       .then(row => { if (!cancelled) setDetail(row) })
       .catch(err => {
@@ -94,7 +99,7 @@ export function PreviewWorkspace({ workspaces }: { workspaces: Workspace[] }) {
   )
 
   const backToBoard = (
-    <Button variant="primary" onClick={() => navigate('/')}>Back to the board</Button>
+    <Button variant="primary" onClick={() => navigate(BOARD_ROUTE)}>Back to the board</Button>
   )
 
   if (!Number.isFinite(objectiveId)) {
@@ -127,11 +132,28 @@ export function PreviewWorkspace({ workspaces }: { workspaces: Workspace[] }) {
     )
   }
 
+  // obj 904935: the Back link and the trail sit above the card at every width.
+  const breadcrumb = (
+    <CardBreadcrumb
+      objectiveId={objectiveId}
+      objective={objective}
+      onNavigate={href => navigate(href)}
+      onBack={() => navigate(-1)}
+    />
+  )
+
   if (!objective) {
-    return <ObjectiveSkeleton />
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {breadcrumb}
+        <ObjectiveSkeleton />
+      </div>
+    )
   }
 
   return (
+    <div className="flex min-h-0 flex-1 flex-col">
+    {breadcrumb}
     <div className="flex min-h-0 flex-1 flex-col md:flex-row">
       {!designMode && (
         <SubObjectiveRail
@@ -152,13 +174,14 @@ export function PreviewWorkspace({ workspaces }: { workspaces: Workspace[] }) {
         <SessionViewer
           objective={objective}
           chrome="page"
-          onClose={() => navigate('/')}
+          onClose={() => navigate(BOARD_ROUTE)}
           onChangeStatus={(oid, status) => { void changeStatus(oid, status) }}
           onDesignModeChange={setDesignMode}
           onEdit={() => setEditing(true)}
         />
       </div>
-      {!designMode && <FileRail files={files} />}
+      {!designMode && <FileRail files={files} onOpen={setPreviewFile} />}
+      <FilePreviewModal objectiveId={objective.id} file={previewFile} onClose={() => setPreviewFile(null)} />
       {peek && (
         <SubCardPopup
           objective={peek}
@@ -180,10 +203,11 @@ export function PreviewWorkspace({ workspaces }: { workspaces: Workspace[] }) {
           }}
           onDelete={async (id) => {
             await deleteObjective(id)
-            navigate('/')
+            navigate(BOARD_ROUTE)
           }}
         />
       )}
+    </div>
     </div>
   )
 }

@@ -281,3 +281,46 @@ describe('AlertBell polls /api/alerts once (obj 902477)', () => {
     expect(visible.querySelectorAll('[data-testid="notification"]')).toHaveLength(2)
   })
 })
+
+/* obj 904952 — Notifications shows the ONE shared Needs-you total + three
+ * parts (GET /api/needs-you/count), the same number the sidebar, the Board
+ * header and the Goals page show. This is separate from the alerts list
+ * above (failed jobs, drift, low disk): it must not be confused with
+ * `unacked_count`. */
+describe('AlertBell shows the shared Needs-you total (obj 904952)', () => {
+  beforeEach(() => { (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true })
+  afterEach(() => { (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false })
+  beforeEach(() => {
+    apiMock.get.mockReset(); apiMock.post.mockReset()
+    apiMock.get.mockImplementation((url: string) => Promise.resolve(
+      url.startsWith('/needs-you/count')
+        ? { total: 6, parts: { decisions: 2, cards: 3, goals: 1 } }
+        : { alerts: [], unacked_count: 0 },
+    ))
+  })
+  afterEach(cleanup)
+
+  it('the panel shows the shared total and its three parts in plain words', async () => {
+    await render(<AlertBell />)
+    await flush()
+    await click(document.querySelector('button[aria-haspopup="dialog"]') as HTMLElement)
+    await flush()
+    expect(document.querySelector('[data-testid="notifications-needs-you-total"]')?.textContent).toBe('6')
+    expect(document.querySelector('[data-testid="notifications-needs-you-part-decisions"]')?.textContent).toContain('2')
+    expect(document.querySelector('[data-testid="notifications-needs-you-part-cards"]')?.textContent).toContain('3')
+    expect(document.querySelector('[data-testid="notifications-needs-you-part-goals"]')?.textContent).toContain('1')
+  })
+
+  it('"Nothing needs you" when the shared total is zero', async () => {
+    apiMock.get.mockImplementation((url: string) => Promise.resolve(
+      url.startsWith('/needs-you/count')
+        ? { total: 0, parts: { decisions: 0, cards: 0, goals: 0 } }
+        : { alerts: [], unacked_count: 0 },
+    ))
+    await render(<AlertBell />)
+    await flush()
+    await click(document.querySelector('button[aria-haspopup="dialog"]') as HTMLElement)
+    await flush()
+    expect(document.querySelector('[data-testid="notifications-needs-you-empty"]')?.textContent).toBe('Nothing needs you')
+  })
+})

@@ -13,6 +13,7 @@
  */
 import type { Database } from 'better-sqlite3'
 import type { ExecFn } from './ci-green-gate-decide.js'
+import { reviewVerdictShown, runStopOf } from '../../../shared/run-stop.js'
 import {
   ciFromRollup,
   findStatusClaims,
@@ -29,21 +30,27 @@ export const MAX_PRS_PER_TEXT = 8
 
 const PR_URL_RE = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/i
 
-interface CardRow { id: number; workspace: string | null; pr_url: string | null; ai_review_verdict: string | null }
+interface CardRow { id: number; workspace: string | null; pr_url: string | null; status?: string | null; ai_review_verdict: string | null; ai_review_findings?: string | null; blocked_reason?: string | null; stop_detail?: string | null }
 
 function parsePr(url: string | null | undefined): { repo: string; number: number } | null {
   const m = url ? PR_URL_RE.exec(url) : null
   return m ? { repo: m[1], number: Number(m[2]) } : null
 }
 
-function aiOf(v: string | null | undefined): StatusFacts['ai'] {
-  return v === 'pass' || v === 'fail' || v === 'blocked' ? v : null
+/** obj 904958: the verdict to show, through the shared stop rule (a runner stop is never `blocked`). */
+function aiOf(card: CardRow | undefined): StatusFacts['ai'] {
+  return reviewVerdictShown(card)
+}
+
+/** obj 904958: the runner stop on the card in plain words, or null. */
+function stopOf(card: CardRow | undefined): string | null {
+  return runStopOf(card)?.text ?? null
 }
 
 /** The newest card that carries this PR, for its AI verdict. */
 function cardForPr(db: Database, repo: string, n: number): CardRow | undefined {
   return db.prepare(
-    `SELECT id, workspace, pr_url, ai_review_verdict FROM objectives
+    `SELECT * FROM objectives
       WHERE pr_url IS NOT NULL AND lower(pr_url) LIKE ? ORDER BY id DESC LIMIT 1`,
   ).get(`%github.com/${repo.toLowerCase()}/pull/${n}`) as CardRow | undefined
 }
@@ -97,7 +104,7 @@ export async function checkStatusClaims(db: Database, text: string, ctx: GuardCo
   if (!text || !text.trim()) return unchanged
   try {
     const own = ctx.objectiveId != null
-      ? db.prepare('SELECT id, workspace, pr_url, ai_review_verdict FROM objectives WHERE id = ?').get(ctx.objectiveId) as CardRow | undefined
+      ? db.prepare('SELECT * FROM objectives WHERE id = ?').get(ctx.objectiveId) as CardRow | undefined
       : undefined
     const ownPr = parsePr(own?.pr_url)
     const refs = statusRefsIn(text)
@@ -105,29 +112,30 @@ export async function checkStatusClaims(db: Database, text: string, ctx: GuardCo
     if (!claims.length && !refs.length) return unchanged
 
     // ref key → (repo, n, label, ai)
-    type Target = { repo: string; n: number; label: string; ai: StatusFacts['ai'] }
+    type Target = { repo: string; n: number; label: string; ai: StatusFacts['ai']; stop: string | null }
     const targets = new Map<string, Target>()
     const byPr = new Map<string, Target>()
-    const add = (key: string, repo: string, n: number, label: string, ai: StatusFacts['ai'] | undefined) => {
+    const add = (key: string, repo: string, n: number, label: string, card: CardRow | undefined) => {
       const prKey = `${repo.toLowerCase()}#${n}`
       let t = byPr.get(prKey)
       if (!t) {
         if (byPr.size >= MAX_PRS_PER_TEXT) return
-        t = { repo, n, label, ai: ai ?? aiOf(cardForPr(db, repo, n)?.ai_review_verdict) }
+        const c = card ?? cardForPr(db, repo, n)
+        t = { repo, n, label, ai: aiOf(c), stop: stopOf(c) }
         byPr.set(prKey, t)
       }
       targets.set(key, t)
     }
-    if (ownPr) add('own', ownPr.repo, ownPr.number, `PR #${ownPr.number}`, aiOf(own?.ai_review_verdict))
+    if (ownPr) add('own', ownPr.repo, ownPr.number, `PR #${ownPr.number}`, own)
     for (const ref of refs as StatusRef[]) {
       if (ref.kind === 'pr_url') add(refKey(ref), ref.repo, ref.number, `PR #${ref.number}`, undefined)
       else if (ref.kind === 'pr') {
         const repo = repoForBarePr(db, ref.number, own?.workspace ?? null, ownPr?.repo ?? null)
         if (repo) add(refKey(ref), repo, ref.number, `PR #${ref.number}`, undefined)
       } else {
-        const card = db.prepare('SELECT id, workspace, pr_url, ai_review_verdict FROM objectives WHERE id = ?').get(ref.id) as CardRow | undefined
+        const card = db.prepare('SELECT * FROM objectives WHERE id = ?').get(ref.id) as CardRow | undefined
         const pr = parsePr(card?.pr_url)
-        if (card && pr) add(refKey(ref), pr.repo, pr.number, `#${card.id} (PR #${pr.number})`, aiOf(card.ai_review_verdict))
+        if (card && pr) add(refKey(ref), pr.repo, pr.number, `#${card.id} (PR #${pr.number})`, card)
       }
     }
     if (!claims.length && byPr.size === 0) return unchanged
@@ -139,7 +147,7 @@ export async function checkStatusClaims(db: Database, text: string, ctx: GuardCo
       ctx.exec ?? cardGithubExec!(db, ctx.objectiveId ?? cardForPr(db, t.repo, t.n)?.id ?? null, t.repo).exec
     const read = new Map<Target, StatusFacts>()
     await Promise.all([...byPr.values()].map(async t => {
-      read.set(t, { label: t.label, ai: t.ai, ...(await readPrFacts(execFor(t), t.repo, t.n)) })
+      read.set(t, { label: t.label, ai: t.ai, stop: t.stop, ...(await readPrFacts(execFor(t), t.repo, t.n)) })
     }))
     const facts = new Map<string, StatusFacts>()
     let ownFacts: StatusFacts | null = null

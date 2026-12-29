@@ -33,15 +33,15 @@ describe('app map: the committed file is current', () => {
 })
 
 describe('app map: what it says', () => {
-  it('puts Queue auto-start under Workflows > Runs, admin only, with the job time limit field', () => {
+  it('puts Queue auto-start under Automations > System, admin only, with the job time limit field', () => {
     const jobs = page(live, '/jobs')!
-    expect(jobs.click_path).toEqual(['Workflows'])
+    expect(jobs.click_path).toEqual(['Automations'])
     expect(jobs.audience).toBe('admin')
     const panel = jobs.panels.find(p => p.name === 'Queue auto-start')!
-    expect(panel.trail).toEqual(['Runs'])
+    expect(panel.trail).toEqual(['System'])
     expect(panel.audience).toBe('admin')
     expect(panel.settings).toContain('Job time limit (minutes)')
-    expect(jobs.tabs.find(t => t.label === 'Runs')?.url).toBe('?view=runs')
+    expect(jobs.tabs.find(t => t.label === 'Scheduled tasks')?.url).toBe('?view=tasks')
   })
 
   it('has no Settings > Platform page: the old URL is a redirect to Workflows', () => {
@@ -50,16 +50,20 @@ describe('app map: what it says', () => {
     for (const p of live.pages) expect(p.click_path.join(' > ')).not.toMatch(/Platform/)
   })
 
-  it('reads the Settings tabs and who sees them from SettingsPage', () => {
+  it('reads the Settings tabs, their section and who sees them from the Settings section map', () => {
     // obj 902311: Settings is in the Calm sidebar now, so its tabs no longer start at the avatar menu.
-    expect(page(live, '/settings/secrets')).toMatchObject({ click_path: ['Settings', 'Secrets'], audience: 'everyone' })
-    expect(page(live, '/settings/branding')).toMatchObject({ click_path: ['Settings', 'Branding'], audience: 'admin' })
+    // obj 904936: the tabs are grouped into sections, so the click path goes through the section.
+    expect(page(live, '/settings/secrets')).toMatchObject({ click_path: ['Settings', 'Connections', 'Secrets'], audience: 'everyone' })
+    expect(page(live, '/settings/branding')).toMatchObject({ click_path: ['Settings', 'Appearance', 'Branding'], audience: 'admin' })
+    expect(page(live, '/settings/phone-app')).toMatchObject({ click_path: ['Settings', 'Appearance', 'Phone app'], audience: 'everyone' })
+    expect(page(live, '/settings/workspaces')).toMatchObject({ click_path: ['Settings', 'Team', 'Workspaces'], audience: 'admin' })
+    expect(page(live, '/settings/full-auto')).toMatchObject({ click_path: ['Settings', 'Automation', 'Full Auto'], audience: 'admin' })
     const secrets = page(live, '/settings/secrets')!
     expect(secrets.tabs.map(t => `${t.label}:${t.audience}`)).toEqual(['Mine:everyone', 'Shared:admin', 'Test credentials:admin'])
   })
 
   it('reads the sidebar from Layout, admin rows included (obj 902359: no avatar menu)', () => {
-    expect(page(live, '/')!.click_path).toEqual(['Board'])
+    expect(page(live, '/board')!.click_path).toEqual(['Board'])
     expect(page(live, '/chat')!.click_path).toEqual(['Agents'])
     expect(page(live, '/knowledge')!.click_path).toEqual(['Memory'])
     expect(page(live, '/needs-you')!.click_path).toEqual(['Needs you'])
@@ -142,10 +146,10 @@ describe('app map: the generator catches a change', () => {
   })
 
   it('a panel moved to another tab', { timeout: GENERATOR_TIMEOUT }, () => {
-    // Queue auto-start out of the Runs branch, above the Workflows | Runs switch.
+    // Queue auto-start out of the System branch, above the Scheduled tasks | Workflows | System switch.
     const undo = edit('components/JobsBoard.tsx', t =>
-      t.replace("{kindFilter !== 'flow' && isAdmin && <QueueAutostartPanel />}", '')
-        .replace("{view === 'workflows' ? (", "{isAdmin && <QueueAutostartPanel />}\n      {view === 'workflows' ? ("))
+      t.replace('{isAdmin && <QueueAutostartPanel />}', '')
+        .replace("{view === 'workflows' ? (<>", "{isAdmin && <QueueAutostartPanel />}\n      {view === 'workflows' ? (<>"))
     const map = generateAppMap({ srcDir: copy })
     const panel = page(map, '/jobs')!.panels.find(p => p.name === 'Queue auto-start')!
     expect(panel.trail).toEqual([])
@@ -154,16 +158,16 @@ describe('app map: the generator catches a change', () => {
   })
 
   it('a removed panel', { timeout: GENERATOR_TIMEOUT }, () => {
-    const undo = edit('components/JobsBoard.tsx', t => t.replace("{kindFilter !== 'flow' && isAdmin && <QueueAutostartPanel />}", ''))
+    const undo = edit('components/JobsBoard.tsx', t => t.replace('{isAdmin && <QueueAutostartPanel />}', ''))
     expect(page(generateAppMap({ srcDir: copy }), '/jobs')!.panels.find(p => p.name === 'Queue auto-start')).toBeUndefined()
     undo()
   })
 
   it('a renamed panel, a renamed setting and a renamed menu entry', { timeout: GENERATOR_TIMEOUT }, () => {
     const undo1 = edit('components/settings/QueueAutostartPanel.tsx', t => t.replace('>Queue auto-start</h3>', '>Auto-start</h3>').replace('>Job time limit (minutes)</label>', '>Time limit</label>'))
-    const undo2 = edit('components/Layout.tsx', t => t.replace("label: 'Workflows',", "label: 'Automations',"))
+    const undo2 = edit('components/Layout.tsx', t => t.replace("label: 'Automations',", "label: 'Jobs & Automations',"))
     const jobs = page(generateAppMap({ srcDir: copy }), '/jobs')!
-    expect(jobs.click_path).toEqual(['Automations'])
+    expect(jobs.click_path).toEqual(['Jobs & Automations'])
     expect(jobs.panels.find(p => p.name === 'Auto-start')?.settings).toContain('Time limit')
     undo1(); undo2()
     expect(regenerated()).toBe(committed)
@@ -171,8 +175,8 @@ describe('app map: the generator catches a change', () => {
 
   it('a new Settings tab', { timeout: GENERATOR_TIMEOUT }, () => {
     const undo1 = edit('App.tsx', t => t.replace('<Route path="email" element={<SettingsEmail />} />', '<Route path="email" element={<SettingsEmail />} />\n            <Route path="billing" element={<SettingsEmail />} />'))
-    const undo2 = edit('components/settings/SettingsPage.tsx', t => t.replace("{ key: EMAIL, label: 'Email' },", "{ key: EMAIL, label: 'Email' },\n          { key: 'billing', label: 'Billing' },"))
-    expect(page(generateAppMap({ srcDir: copy }), '/settings/billing')).toMatchObject({ click_path: ['Settings', 'Billing'], audience: 'admin' })
+    const undo2 = edit('components/settings/settingsSections.ts', t => t.replace("      { key: 'workspaces', label: 'Workspaces',", "      { key: 'billing', label: 'Billing', copy: 'Invoices.', adminOnly: true },\n      { key: 'workspaces', label: 'Workspaces',"))
+    expect(page(generateAppMap({ srcDir: copy }), '/settings/billing')).toMatchObject({ click_path: ['Settings', 'Team', 'Billing'], audience: 'admin' })
     undo1(); undo2()
   })
 })

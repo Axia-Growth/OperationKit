@@ -20,6 +20,9 @@ const preload = vi.hoisted(() => ({
   tab: vi.fn((_key: string) => Promise.resolve()),
   idle: vi.fn((_keys: string[]) => () => {}),
 }))
+// The Overview's status requests are not what these tests are about.
+vi.mock('../../lib/api', () => ({ api: { get: vi.fn(() => Promise.reject(new Error('no status'))) } }))
+vi.mock('../../lib/email', () => ({ emailApi: { get: vi.fn(() => Promise.reject(new Error('no status'))) } }))
 vi.mock('./settingsTabPreload', () => ({
   preloadSettingsTab: preload.tab,
   preloadSettingsTabsWhenIdle: preload.idle,
@@ -55,6 +58,7 @@ describe('Settings tabs: no vertical scrollbar, instant first switch (obj 902550
             <Route path="/settings" element={<SettingsPage />}>
               <Route path="api-mcp" element={<div>api-mcp-pane</div>} />
               <Route path="email" element={<div>email-pane</div>} />
+              <Route path="notifications" element={<NeverLoads />} />
               <Route path="branding" element={<NeverLoads />} />
             </Route>
           </Routes>
@@ -82,18 +86,18 @@ describe('Settings tabs: no vertical scrollbar, instant first switch (obj 902550
     mount('/settings/api-mcp')
     expect(preload.idle).toHaveBeenCalledTimes(1)
     expect(preload.idle.mock.calls[0][0]).toEqual([
-      'models', 'api-mcp', 'integrations', 'secrets', 'phone-app', 'workspaces', 'branding', 'email', 'knowledge-search', 'full-auto',
+      'api-mcp', 'integrations', 'secrets', 'email', 'notifications', 'workspaces', 'models', 'full-auto', 'browser', 'knowledge-search', 'branding', 'phone-app',
     ])
   })
 
   it('preloads a tab as soon as it is hovered or focused', () => {
     mount('/settings/api-mcp')
     // jsdom has no PointerEvent; React derives onPointerEnter from a bubbling pointerover.
-    flushSync(() => tab('Branding').dispatchEvent(new MouseEvent('pointerover', { bubbles: true, relatedTarget: document.body })))
-    expect(preload.tab.mock.calls.map(c => c[0])).toContain('branding')
+    flushSync(() => tab('Notifications').dispatchEvent(new MouseEvent('pointerover', { bubbles: true, relatedTarget: document.body })))
+    expect(preload.tab.mock.calls.map(c => c[0])).toContain('notifications')
     flushSync(() => tab('Email').focus())
     const keys = preload.tab.mock.calls.map(c => c[0])
-    expect(keys).toContain('branding')
+    expect(keys).toContain('notifications')
     expect(keys).toContain('email')
   })
 
@@ -107,13 +111,13 @@ describe('Settings tabs: no vertical scrollbar, instant first switch (obj 902550
 
   it('selects a tab whose code is still loading at once, with a skeleton under the tabs, never a frozen page', () => {
     mount('/settings/api-mcp')
-    flushSync(() => tab('Branding').click())
+    flushSync(() => tab('Notifications').click())
     // Selected and skeleton drawn in the same frame, while the router still waits on the code.
-    expect(tab('Branding').getAttribute('aria-selected')).toBe('true')
-    expect(preload.tab).toHaveBeenCalledWith('branding')
+    expect(tab('Notifications').getAttribute('aria-selected')).toBe('true')
+    expect(preload.tab).toHaveBeenCalledWith('notifications')
     expect(container.querySelector('[data-testid="settings-tab-skeleton"]')).not.toBeNull()
     // The header and the tab row stay on screen.
-    expect(container.textContent).toContain('Logo, colors, and name shown across the app.')
+    expect(container.textContent).toContain('Phone alerts when a card needs a person')
     expect(container.querySelector('[role="tablist"]')).not.toBeNull()
     expect(container.textContent).not.toContain('api-mcp-pane')
   })
@@ -128,11 +132,23 @@ describe('Settings tabs: no vertical scrollbar, instant first switch (obj 902550
 
   it('drops the pending tab when the URL moves somewhere else before its code lands (e.g. Back)', async () => {
     mount('/settings/api-mcp')
-    flushSync(() => tab('Branding').click())
+    flushSync(() => tab('Notifications').click())
     expect(container.querySelector('[data-testid="settings-tab-skeleton"]')).not.toBeNull()
     flushSync(() => tab('Email').click())
     await vi.waitFor(() => expect(container.textContent).toContain('email-pane'))
     expect(tab('Email').getAttribute('aria-selected')).toBe('true')
     expect(container.querySelector('[data-testid="settings-tab-skeleton"]')).toBeNull()
+  })
+
+  it('a section link to a tab whose code is still loading selects the section at once, with a skeleton (obj 904936)', () => {
+    mount('/settings/api-mcp')
+    const link = container.querySelector<HTMLElement>('[data-testid="settings-section-appearance"]')!
+    flushSync(() => link.dispatchEvent(new MouseEvent('pointerover', { bubbles: true, relatedTarget: document.body })))
+    expect(preload.tab.mock.calls.map(c => c[0])).toContain('branding')
+    flushSync(() => link.click())
+    expect(link.getAttribute('aria-current')).toBe('page')
+    expect(tab('Branding').getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelector('[data-testid="settings-tab-skeleton"]')).not.toBeNull()
+    expect(container.textContent).not.toContain('api-mcp-pane')
   })
 })

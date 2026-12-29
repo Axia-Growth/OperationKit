@@ -2,6 +2,8 @@
 
 *Obj 901766. Builds on the workflow engine cards B1–B10 (`docs/design/WORKFLOWS.md`); it rebuilds none of them.*
 
+*The workflow file itself is described field by field in [Workflow file format (`okflow/1`)](../api/WORKFLOW-FORMAT.md).*
+
 A workflow is not something you write by hand. You say **what you want done** and **how you will know it
 worked**. The engine does the rest: a builder agent writes the steps, the engine self-tests them, you confirm
 the checks and approve anything that sends or spends, and from then on it runs on its own. If a run fails, a

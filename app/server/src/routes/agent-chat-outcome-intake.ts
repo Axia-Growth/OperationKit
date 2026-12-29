@@ -6,8 +6,13 @@
  *   PUT    /outcome-proposals/:id           save the person's edits {proposal}
  *   POST   /outcome-proposals/:id/approve   {proposal?, file_anyway?} → file the cards and start the outcome card
  *   POST   /outcome-proposals/:id/discard
+ *   PUT    /outcome-proposals/:id/filed     {proposal} → (obj 904926) change the cards a file-and-start breakdown already filed
+ *   POST   /outcome-proposals/:id/stop      (obj 904926) cancel the cards a file-and-start breakdown started
+ *   (obj 902671: a REPLY to a pending proposal is an ordinary chat message, POST /agents/:slug/messages
+ *   with `proposal_reply: {id, proposal}`; the bot revises the same row with revise_proposed_outcome.)
  *   GET    /outcome-rules?workspace=        standing outcome rules for a workspace
  *   POST   /outcome-rules                   {workspace, text, applies_to, why, revisit?} → save one (why required for a new rule, obj 902361)
+ *   POST   /outcome-rules/:id/renew         a person renews a rule that ends (obj 904956)
  *   DELETE /outcome-rules/:id               remove one (soft delete)
  *
  * A proposal belongs to the person who was chatting; only they see or change
@@ -21,19 +26,29 @@ import { isBrowserPerson, type AuthRequest } from '../middleware/auth.js'
 import { getDb } from '../db/index.js'
 import { userHasWorkspace } from '../middleware/workspace.js'
 import {
+  activeRules,
   addRule,
   approveProposal,
   discardProposal,
+  editFiledProposal,
+  EDITABLE_FILED_STATUSES,
   getProposal,
   getRule,
   listRules,
   removeRule,
+  renewOutcomeRule,
+  stopFiledProposal,
   updateProposal,
   type ProposalRow,
 } from '../services/outcome-intake.js'
 import { findAgent } from '../services/agent-chat/engine.js'
 import { agentHasTool, createCard, ToolUseError, type ToolContext } from '../services/agent-chat/tools.js'
 import { runStatusChange } from '../services/objectives-status-service.js'
+import type { AgentLevel } from '../services/agent-chat/agent-access.js'
+import { callerMayUseAgent } from './agent-chat-access.js'
+import { FILE_AND_START_MODE } from '../../../shared/outcome-intake.js'
+import { hostFullAccessHost } from '../services/agent-chat/full-access-tools.js'
+import { logActivity } from '../services/activity-log.js'
 
 const router: Router = Router()
 
@@ -45,11 +60,16 @@ function idParam(req: AuthRequest): number | null {
   return Number.isInteger(n) && n > 0 ? n : null
 }
 
-/** The caller's own proposal, or the response is already sent. Someone else's reads exactly like a missing one. */
-function ownProposal(req: AuthRequest, res: Response): ProposalRow | null {
+/**
+ * The caller's own proposal, or the response is already sent. Someone else's reads exactly like a missing one.
+ * Multiplayer agents (card #903033): the caller must also still hold `min` on the proposal's agent (viewer to
+ * read, member to edit / discard / approve), so a removed member, a non-member or a viewer gets the same 404.
+ * Switch off: agentLevel is 'owner' for everyone, so this is the old own-row check.
+ */
+function ownProposal(req: AuthRequest, res: Response, min: AgentLevel = 'member'): ProposalRow | null {
   const id = idParam(req)
   const row = id ? getProposal(db(), id) : null
-  if (!row || row.user_id !== req.user?.id) {
+  if (!row || row.user_id !== req.user?.id || !callerMayUseAgent(req, row.agent_slug, min)) {
     res.status(404).json({ error: 'Proposal not found' })
     return null
   }
@@ -69,6 +89,7 @@ function view(req: AuthRequest, row: ProposalRow) {
     : []
   const order = new Map(ids.map((id, i) => [id, i]))
   cards.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
+  const filedOpen = row.status === 'approved' && row.start_mode === FILE_AND_START_MODE && cards.some(c => EDITABLE_FILED_STATUSES.includes(c.status))
   return {
     id: row.id,
     status: row.status,
@@ -80,14 +101,28 @@ function view(req: AuthRequest, row: ProposalRow) {
     start_note: row.start_note,
     created_at: row.created_at,
     decided_at: row.decided_at,
+    // obj 902671: the chat lane it lives in (a reply goes there) and whether the bot revised it after a reply.
+    thread_id: row.thread_id,
+    revised: row.revised_at ? { at: row.revised_at, count: row.revision_count ?? 1, note: row.revision_note } : null,
     cards,
-    rules: listRules(db(), row.workspace),
+    // Only rules that still apply can be frozen into these cards (an ended rule is on the rule list, not here).
+    rules: activeRules(db(), row.workspace),
+    // obj 904956: ended rules are shown separately, never hidden; only a person in the browser may renew.
+    ended_rules: listRules(db(), row.workspace).filter(r => r.ended),
+    can_renew: isBrowserPerson(req),
     can_edit: row.status === 'pending' && isBrowserPerson(req),
+    can_reply: row.status === 'pending' && isBrowserPerson(req),
+    // obj 904926: filed and started from the first message, with no click. The person may still edit or stop it.
+    start_mode: row.start_mode,
+    edited: row.edited_at ? { at: row.edited_at, count: row.edit_count ?? 1 } : null,
+    stopped: row.stopped_at ? { at: row.stopped_at } : null,
+    can_change_filed: filedOpen && !row.stopped_at && isBrowserPerson(req),
+    can_stop: filedOpen && isBrowserPerson(req),
   }
 }
 
 router.get('/outcome-proposals/:id', (req: AuthRequest, res) => {
-  const row = ownProposal(req, res)
+  const row = ownProposal(req, res, 'viewer')
   if (!row) return
   res.json(view(req, row))
 })
@@ -153,11 +188,14 @@ router.post('/outcome-proposals/:id/approve', async (req: AuthRequest, res) => {
     {
       approvedBy: user.username,
       fileCard: input => {
+        // obj 902704: outcome-intake decides the loop for these cards itself
+        // (approveProposal / linkProposalLoop), so createCard must not also auto-open one.
         const r = createCard(ctx, input.title, input.description, row.workspace, input.parentId ?? undefined, {
           idempotencyKey: input.idempotencyKey,
           fileAnyway: input.fileAnyway,
           doneWhen: input.doneWhen,
           stopConditions: input.stopConditions,
+          skipAutoLoop: true,
         })
         return r.filed ? { filed: true, id: r.id, reused: r.reused } : { filed: false, duplicate: r.duplicate }
       },
@@ -180,20 +218,139 @@ router.post('/outcome-proposals/:id/approve', async (req: AuthRequest, res) => {
   // scrolling back) sees what was filed. A plain assistant line, never a turn.
   try {
     const ids = [out.cardId, ...out.childIds].map(n => `#${n}`).join(', ')
+    const loopLine = out.loopRef ? ` Linked to loop ${out.loopRef}.` : ''
     getDb()
       .prepare('INSERT INTO agent_chat_messages (user_id, agent_slug, role, content, meta, thread_id) VALUES (?, ?, \'assistant\', ?, ?, ?)')
       .run(
         user.id,
         row.agent_slug,
-        `You approved the breakdown "${row.proposal.card.title}". Filed ${ids}. ${out.startNote}`,
-        JSON.stringify({ kind: 'outcome_approved', outcome_proposal_id: row.id, objective_id: out.cardId }),
+        `You approved the breakdown "${row.proposal.card.title}". Filed ${ids}. ${out.startNote}${loopLine}`,
+        JSON.stringify({ kind: 'outcome_approved', outcome_proposal_id: row.id, objective_id: out.cardId, loop_id: out.loopId }),
         row.thread_id,
       )
   } catch (err) {
     console.warn('[outcome-intake] could not post the approval line:', err instanceof Error ? err.message : String(err))
   }
-  res.json({ ...view(req, out.row), started: out.started })
+  res.json({ ...view(req, out.row), started: out.started, loop_id: out.loopId, loop_ref: out.loopRef })
 })
+
+// ── after file-and-start: edit and stop (obj 904926) ──
+
+/** Tell a card that is already running that its brief changed. Tests replace it; a failure never undoes the edit. */
+export const filedCardHost = { messageCard: hostFullAccessHost.messageCard }
+
+router.put('/outcome-proposals/:id/filed', async (req: AuthRequest, res) => {
+  if (!isBrowserPerson(req)) {
+    res.status(403).json({ error: 'Only the person, signed in to the app, can change this filed work' })
+    return
+  }
+  const row = ownProposal(req, res)
+  if (!row) return
+  const user = req.user!
+  const before = new Map((view(req, row).cards).map(c => [c.id, c.status]))
+  const out = editFiledProposal(db(), row.id, (req.body ?? {}).proposal, { userId: user.id, username: user.username })
+  if (!out.ok) {
+    res.status(out.code === 'invalid' ? 400 : out.code === 'not_found' ? 404 : 409).json({ error: out.error, code: out.code, errors: out.errors })
+    return
+  }
+  // A card whose session is already running read the old brief at its start: tell it, the way a person's card message does.
+  const told: number[] = []
+  for (const id of out.changed) {
+    if (before.get(id) !== 'working') continue
+    try {
+      const r = await filedCardHost.messageCard(id, editedCardMessage(user.username, out.row, id))
+      if (r.ok) told.push(id)
+    } catch (err) {
+      console.warn('[outcome-intake] could not tell card', id, 'about the edit:', err instanceof Error ? err.message : String(err))
+    }
+  }
+  const ids = out.changed.map(n => `#${n}`).join(', ')
+  const skipped = out.skipped.length ? ` Not changed: ${out.skipped.map(c => `#${c.id} (${c.status})`).join(', ')}.` : ''
+  try {
+    logActivity({
+      project: 'operationkit',
+      workspace: row.workspace,
+      objective_id: row.card_id,
+      event_type: 'decision',
+      title: `${user.username} edited ${ids} from the chat breakdown after it was filed and started`,
+      metadata: { kind: 'outcome_filed_edit', outcome_proposal_id: row.id, changed: out.changed, skipped: out.skipped, actor_user_id: user.id },
+    })
+  } catch { /* the feed never decides the edit */ }
+  postLine(user.id, row, `You edited the filed work "${out.row.proposal.card.title}". Updated ${ids}.${skipped}`, { kind: 'outcome_filed_edited', outcome_proposal_id: row.id, objective_id: row.card_id })
+  res.json({ ...view(req, out.row), changed: out.changed, skipped: out.skipped, told })
+})
+
+router.post('/outcome-proposals/:id/stop', async (req: AuthRequest, res) => {
+  if (!isBrowserPerson(req)) {
+    res.status(403).json({ error: 'Only the person, signed in to the app, can stop this work' })
+    return
+  }
+  const row = ownProposal(req, res)
+  if (!row) return
+  const user = req.user!
+  const out = await stopFiledProposal(db(), row.id, { userId: user.id }, {
+    // The board's own cancel: session teardown, the child cascade and the audit row (actor: the person).
+    stopCard: async id => {
+      const r = await runStatusChange(req, id, 'cancelled', { actor: `user:${user.username}`, pathway: 'outcome-intake-stop', humanTerminal: true })
+      const b = (r.body ?? {}) as { status?: string; error?: string }
+      if (r.code === 200) return { ok: true, status: b.status }
+      return { ok: false, reason: b.error ?? `cancel refused (${r.code})` }
+    },
+  })
+  if (!out.ok) {
+    res.status(out.code === 'not_found' ? 404 : 409).json({ error: out.error, code: out.code })
+    return
+  }
+  const stopped = out.stopped.map(n => `#${n}`).join(', ')
+  const left = out.left.length ? ` Left as they are: ${out.left.map(c => `#${c.id} (${c.status})`).join(', ')}.` : ''
+  const failed = out.failed.length ? ` Could not stop: ${out.failed.map(c => `#${c.id} (${c.reason})`).join('; ')}.` : ''
+  if (out.stopped.length > 0) {
+    try {
+      logActivity({
+        project: 'operationkit',
+        workspace: row.workspace,
+        objective_id: row.card_id,
+        event_type: 'decision',
+        title: `${user.username} stopped ${stopped} from the chat breakdown`,
+        metadata: { kind: 'outcome_filed_stop', outcome_proposal_id: row.id, stopped: out.stopped, left: out.left, failed: out.failed, actor_user_id: user.id },
+      })
+    } catch { /* the feed never decides the stop */ }
+  }
+  postLine(
+    user.id,
+    row,
+    out.stopped.length > 0 ? `You stopped "${row.proposal.card.title}". Cancelled ${stopped}.${left}${failed}` : `Nothing was stopped for "${row.proposal.card.title}".${left}${failed}`,
+    { kind: 'outcome_filed_stopped', outcome_proposal_id: row.id, objective_id: row.card_id },
+  )
+  res.status(out.failed.length > 0 ? 207 : 200).json({ ...view(req, out.row), stopped_ids: out.stopped, left: out.left, failed: out.failed })
+})
+
+/** What a running card is told after the person edited it from the chat: the current bar, so it need not guess what changed. */
+function editedCardMessage(username: string, row: ProposalRow, cardId: number): string {
+  const i = row.child_ids.indexOf(cardId)
+  const c = i >= 0 ? row.proposal.children[i] : row.proposal.card
+  return [
+    `${username} edited this card from the chat after it started. Work to the current version below; where it differs from what you were given at the start, this wins.`,
+    `Title: ${c.title}`,
+    `Brief: ${c.brief}`,
+    `Done when: ${c.done_when}`,
+    'Acceptance criteria:',
+    ...c.criteria.map(x => `- ${x.criterion}`),
+    ...(c.stop_conditions.length ? ['Stop and report if:', ...c.stop_conditions.map(x => `- ${x}`)] : []),
+    'Standing rules already on this card still apply. This edit changes the brief only: it approves no merge, deploy or decision.',
+  ].join('\n')
+}
+
+/** One plain assistant line in the chat lane the proposal came from, so the bot and the person scrolling back see what happened. Never a turn. */
+function postLine(userId: number, row: ProposalRow, content: string, meta: Record<string, unknown>): void {
+  try {
+    getDb()
+      .prepare('INSERT INTO agent_chat_messages (user_id, agent_slug, role, content, meta, thread_id) VALUES (?, ?, \'assistant\', ?, ?, ?)')
+      .run(userId, row.agent_slug, content, JSON.stringify(meta), row.thread_id)
+  } catch (err) {
+    console.warn('[outcome-intake] could not post the chat line:', err instanceof Error ? err.message : String(err))
+  }
+}
 
 // ── standing rules ──
 
@@ -228,6 +385,30 @@ router.post('/outcome-rules', (req: AuthRequest, res) => {
     return
   }
   res.status(out.existing ? 200 : 201).json({ rule: out.rule, existing: out.existing, rules: listRules(db(), ws) })
+})
+
+/**
+ * obj 904956: renew a rule that ends (one no person saved). Only a person signed in
+ * to the app can: an agent key, a session token or a relayed message is refused here,
+ * for its own rule or anyone's. The rule keeps its author; the renewer is recorded.
+ */
+router.post('/outcome-rules/:id/renew', (req: AuthRequest, res) => {
+  if (!isBrowserPerson(req)) {
+    res.status(403).json({ error: 'Only a person, signed in to the app, can renew a rule' })
+    return
+  }
+  const id = Number(req.params.id)
+  const rule = id ? getRule(db(), id) : null
+  if (!rule || rule.deleted_at || !canReadWorkspace(req, rule.workspace)) {
+    res.status(404).json({ error: 'Rule not found' })
+    return
+  }
+  const out = renewOutcomeRule(db(), { id: rule.id, userId: req.user!.id })
+  if (!out.ok) {
+    res.status(out.code === 'not_found' ? 404 : 400).json({ error: out.error, code: out.code })
+    return
+  }
+  res.json({ ok: true, rule: out.rule, rules: listRules(db(), rule.workspace) })
 })
 
 router.delete('/outcome-rules/:id', (req: AuthRequest, res) => {

@@ -36,13 +36,13 @@ process.env.AGENT_CHAT_BUILTINS = '0'
 
 const { initDb, getDb } = await import('../../db/index.js')
 const wh = await import('../agent-webhooks.js')
-const { findAgent, listMessages } = await import('./engine.js')
+const { findAgent, listMessages, whenLaneIdle } = await import('./engine.js')
 const { runChatTool, ToolUseError } = await import('./tools.js')
 const { resolveConnectors } = await import('./connectors.js')
 const { grantBotWorkspace } = await import('./bot-workspaces.js')
 const { clearInstalledChatBotCache } = await import('../bots/card-owner.js')
 const routing = await import('./card-wake-routing.js')
-const { deliverCardWake, drainCardWakes } = await import('./card-wakes.js')
+const { deliverCardWake, drainCardWakes, ensureCardWakesThread } = await import('./card-wakes.js')
 
 const OPERATOR = 1
 const ENV = { ...process.env, ANTHROPIC_API_KEY: 'k', AGENT_CHAT_PROVIDER: 'anthropic' } as NodeJS.ProcessEnv
@@ -142,11 +142,13 @@ beforeEach(() => {
      DELETE FROM agent_chat_messages;
      DELETE FROM agent_chat_threads;
      DELETE FROM bot_card_wake_self_actions;
-     DELETE FROM settings WHERE key IN ('${wh.CURSOR_SETTING}', '${routing.CARD_WAKES_ENABLED_SETTING}', '${routing.CARD_WAKE_DEBOUNCE_SETTING}', '${routing.CARD_WAKE_TOOLS_SETTING}');`,
+     DELETE FROM settings WHERE key IN ('${wh.CURSOR_SETTING}', '${routing.CARD_WAKES_ENABLED_SETTING}', '${routing.CARD_WAKE_DEBOUNCE_SETTING}', '${routing.CARD_WAKE_TOOLS_SETTING}', '${routing.CARD_WAKE_POST_TO_CHAT_SETTING}');`,
   )
   // obj 901394 added a debounce and widened the tool scope (card-wakes-closeout.test.ts).
   // This file keeps proving the obj 901328 scope: no wait, own-card tools only.
-  getDb().prepare("INSERT INTO settings (key, value) VALUES (?, '0'), (?, 'own_cards')").run(routing.CARD_WAKE_DEBOUNCE_SETTING, routing.CARD_WAKE_TOOLS_SETTING)
+  // obj 902818 defaulted post-to-chat OFF; this file is about routing/tool scope, not
+  // that default, so it pins the row on to keep testing the main-chat answer path.
+  getDb().prepare("INSERT INTO settings (key, value) VALUES (?, '0'), (?, 'own_cards'), (?, '1')").run(routing.CARD_WAKE_DEBOUNCE_SETTING, routing.CARD_WAKE_TOOLS_SETTING, routing.CARD_WAKE_POST_TO_CHAT_SETTING)
   hostCalls.length = 0
   enqueue() // anchor the cursor at head
 })
@@ -212,6 +214,36 @@ describe('1. routing match — an owned card wakes its chat bot in the Card wake
     expect(JSON.stringify(seen[0].body.messages)).toContain(`Card #${id} needs you`)
     // The message really went to the card, named as the bot.
     expect(hostCalls).toEqual([{ kind: 'message', id, arg: expect.stringContaining('[From the bot Example CTO (@example-cto)') }])
+  })
+
+  it('obj 904928: a message the person typed in the Card wakes thread runs before a wake that is due; the wake then runs once', async () => {
+    const id = card({ ownerBot: 'Example CTO' })
+    setStatus(id, 'review')
+    enqueue()
+    const wakeId = wakesFor(id)[0].id
+    // The person's message is waiting in the Card wakes thread (what a restart mid-turn leaves behind).
+    const threadId = ensureCardWakesThread(OPERATOR, 'example-cto')
+    getDb().prepare(`INSERT INTO agent_chat_messages (user_id, agent_slug, role, content, meta, thread_id) VALUES (?, 'example-cto', 'user', 'hold off on that card', '{"queued":true}', ?)`).run(OPERATOR, threadId)
+
+    const first: Seen[] = []
+    expect(await deliverCardWake(wakeId, { env: ENV, host: stubHost, deps: { fetch: scripted(first, [textReply('Holding off.')]) } })).toBe('busy')
+    await whenLaneIdle(OPERATOR, 'example-cto', { kind: 'thread', id: threadId })
+    // The one turn that ran is the person's own: no wake line was written and no wake tool was offered.
+    expect(first).toHaveLength(1)
+    expect(JSON.stringify(first[0].body.messages)).toContain('hold off on that card')
+    expect(JSON.stringify(first[0].body.system)).not.toContain('This turn is a CARD WAKE')
+    expect(rows("SELECT * FROM agent_chat_messages WHERE tool_name = 'card_wake'")).toHaveLength(0)
+    expect(wakesFor(id)[0]).toMatchObject({ status: 'pending', attempts: 0 })
+
+    // Its next try: the wake runs, once.
+    getDb().prepare('UPDATE bot_card_wakes SET next_attempt_at = NULL WHERE id = ?').run(wakeId)
+    const second: Seen[] = []
+    expect(await deliverCardWake(wakeId, { env: ENV, host: stubHost, deps: { fetch: scripted(second, [textReply('Looked at the card.')]) } })).toBe('done')
+    expect(await deliverCardWake(wakeId, { env: ENV, host: stubHost, deps: { fetch: scripted(second, [textReply('x')]) } })).toBe('skipped')
+    expect(second).toHaveLength(1)
+    const lane = rows('SELECT role, content, tool_name FROM agent_chat_messages WHERE thread_id = ? ORDER BY id', threadId)
+    expect(lane.filter(m => m.tool_name === 'card_wake')).toHaveLength(1)
+    expect(lane.findIndex(m => m.content === 'Holding off.')).toBeLessThan(lane.findIndex(m => m.tool_name === 'card_wake'))
   })
 
   it('the scope is the own-card gate: another bot\'s card, another workspace and every non-wake tool are refused', async () => {
@@ -343,19 +375,32 @@ describe('4. Grok-external fallback — the webhook path is unchanged', () => {
     expect(JSON.parse(deliveriesFor(ext)[0].payload).owner_bot).toBe('Buy-Side Client Success')
   })
 
-  it('same folding as the own-card gate: with no install slug map, "Example CTO" is the Grok CTO (no chat slug) and stays on the webhook', async () => {
+  it('same folding as the own-card gate: with no install slug map, "Example CTO" is the installed example-cto agent (obj 902860), and with the automatic match off it stays on the webhook', async () => {
     const { botMayActOnOwnCard } = await import('../../lib/high-agency-wake-scope.js')
     const saved = one("SELECT value FROM settings WHERE key = 'bot_agent_slugs'").value
     getDb().prepare("DELETE FROM settings WHERE key = 'bot_agent_slugs'").run()
     try {
+      // Automatic match off: exactly the old behaviour. The role has no chat agent, so the webhook gets it.
+      getDb().prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('bot_registry_auto_roles', '0')").run()
+      const off = card({ ownerBot: 'Example CTO' })
+      expect(botMayActOnOwnCard({ slug: 'example-cto', workspace: 'operationkit' }, off, getDb())).toEqual({ ok: false, reason: 'not_owned' })
+      setStatus(off, 'review')
+      enqueue()
+      expect(wakesFor(off)).toHaveLength(0)
+      expect(deliveriesFor(off).map(d => d.key_id)).toEqual([cosKey])
+
+      // On (the default): the one installed agent whose slug ends in -cto IS the CTO, so routing and the own-card gate agree.
+      getDb().prepare("DELETE FROM settings WHERE key = 'bot_registry_auto_roles'").run()
       const id = card({ ownerBot: 'Example CTO' })
-      // The 860 gate would not let example-cto act on it either: routing and scope agree.
-      expect(botMayActOnOwnCard({ slug: 'example-cto', workspace: 'operationkit' }, id, getDb())).toEqual({ ok: false, reason: 'not_owned' })
+      expect(botMayActOnOwnCard({ slug: 'example-cto', workspace: 'operationkit' }, id, getDb())).toEqual({ ok: true })
+      // ...but never for an approval: a merge check does not count an automatically matched role.
+      expect(botMayActOnOwnCard({ slug: 'example-cto', workspace: 'operationkit' }, id, getDb(), { approval: true })).toEqual({ ok: false, reason: 'not_owned' })
       setStatus(id, 'review')
       enqueue()
-      expect(wakesFor(id)).toHaveLength(0)
-      expect(deliveriesFor(id).map(d => d.key_id)).toEqual([cosKey])
+      expect(wakesFor(id)).toHaveLength(1)
+      expect(deliveriesFor(id)).toHaveLength(0)
     } finally {
+      getDb().prepare("DELETE FROM settings WHERE key = 'bot_registry_auto_roles'").run()
       getDb().prepare("INSERT INTO settings (key, value) VALUES ('bot_agent_slugs', ?)").run(saved)
     }
   })

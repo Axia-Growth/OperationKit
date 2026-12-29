@@ -99,6 +99,9 @@ const GOOD = {
 
 const cards = () => getDb().prepare('SELECT id, title, status, parent_id, acceptance_criteria, approved_plan, plan_approved_at, completion_goal, description FROM objectives ORDER BY id').all() as Loose[]
 
+const setLoops = (v: '0' | '1') =>
+  getDb().prepare("INSERT INTO settings (key, value) VALUES ('loops_enabled', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(v)
+
 async function propose(args: Loose = GOOD, userId = ALICE) {
   const r = (await runChatTool(ctx(userId) as Loose, 'propose_outcome', args)) as Loose
   return r
@@ -141,6 +144,7 @@ beforeEach(() => {
   }
   db.prepare('DELETE FROM objectives').run()
   starts.length = 0
+  setLoops('1')
 })
 
 describe('propose_outcome is a tool every card-filing bot has', () => {
@@ -362,5 +366,123 @@ describe('a standing rule carries its why, revisit and last-confirmed date (obj 
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM outcome_proposals').get()).toEqual({ n: 0 })
     const { outcome_proposal_id: id } = await propose({ ...GOOD, standing_rules: [{ text: 'Screenshots on every PR', save: false }] })
     expect(id).toBeGreaterThan(0)
+  })
+})
+
+describe('an approved outcome belongs to an open loop (obj 902704)', () => {
+  it('approve with no loop_id opens a new loop owned by the bot and links the parent AND children', async () => {
+    const { outcome_proposal_id: id } = await propose({ ...GOOD, standing_rules: [] })
+    const { json } = await call('GET', `/outcome-proposals/${id}`, { as: ALICE })
+    const edited = {
+      ...json.proposal,
+      children: [
+        { title: 'Contact form page', brief: 'Build the form page.', done_when: 'The page renders on the preview.', criteria: [{ criterion: 'The form validates the email field' }], stop_conditions: [] },
+        { title: 'Sales email delivery', brief: 'Send submissions to sales.', done_when: 'A test submission reaches the sales inbox.', criteria: [{ criterion: 'One email per submission' }], stop_conditions: [] },
+      ],
+    }
+    const r = await call('POST', `/outcome-proposals/${id}/approve`, { as: ALICE, body: { proposal: edited } })
+    expect(r.status).toBe(200)
+    expect(r.json.loop_id).toBeGreaterThan(0)
+    expect(r.json.loop_ref).toBe(`L-${r.json.loop_id}`)
+
+    const loop = getDb().prepare('SELECT * FROM loops WHERE id = ?').get(r.json.loop_id) as Loose
+    expect(loop.owner_bot).toBe('operator')
+    expect(loop.workspace).toBe(WS)
+    expect(loop.origin_kind).toBe('chat')
+
+    const [parent, c1, c2] = cards()
+    const links = getDb().prepare('SELECT objective_id, loop_id, inherited_from FROM loop_cards WHERE loop_id = ? ORDER BY objective_id').all(loop.id) as Loose[]
+    expect(links).toEqual([
+      { objective_id: parent.id, loop_id: loop.id, inherited_from: null },
+      { objective_id: c1.id, loop_id: loop.id, inherited_from: parent.id },
+      { objective_id: c2.id, loop_id: loop.id, inherited_from: parent.id },
+    ])
+
+    const line = getDb().prepare("SELECT content, meta FROM agent_chat_messages WHERE agent_slug = 'operator' AND user_id = ?").get(ALICE) as Loose
+    expect(line.content).toContain(`Linked to loop L-${loop.id}`)
+    expect(JSON.parse(line.meta)).toMatchObject({ loop_id: loop.id })
+  })
+
+  it('propose_outcome with a valid loop_id attaches approval to that existing loop instead of opening a new one', async () => {
+    const started = await runChatTool(ctx() as Loose, 'start_loop', { title: 'Website growth', goal: 'Grow signups', workspace: WS }) as Loose
+    const loopId = started.result.loop.id
+    const before = (getDb().prepare('SELECT COUNT(*) AS n FROM loops').get() as Loose).n
+    const { outcome_proposal_id: id } = await propose({ ...GOOD, standing_rules: [], loop_id: loopId })
+    const view = await call('GET', `/outcome-proposals/${id}`, { as: ALICE })
+    expect(view.json.proposal.loop_id).toBe(loopId)
+
+    const r = await call('POST', `/outcome-proposals/${id}/approve`, { as: ALICE })
+    expect(r.status).toBe(200)
+    expect(r.json.loop_id).toBe(loopId)
+    expect((getDb().prepare('SELECT COUNT(*) AS n FROM loops').get() as Loose).n).toBe(before) // no new loop was opened
+    const [parent] = cards()
+    expect(getDb().prepare('SELECT loop_id FROM loop_cards WHERE objective_id = ?').get(parent.id)).toEqual({ loop_id: loopId })
+  })
+
+  it('propose_outcome refuses a loop_id for a loop the bot neither owns nor helps on, or in another workspace', async () => {
+    const otherWs = 'otherws'
+    createWorkspace({ slug: otherWs, name: 'Other', default_agent_pool: ['general'] })
+    grantBotWorkspace('operator', otherWs, 'user1')
+    getDb().prepare(`INSERT INTO user_workspaces (user_id, workspace, role, objective_visibility) VALUES (?, ?, 'member', 'all')`).run(ALICE, otherWs)
+    const elsewhere = await runChatTool({ ...ctx(), workspace: otherWs } as Loose, 'start_loop', { title: 'Elsewhere', goal: 'g', workspace: otherWs }) as Loose
+    await expect(propose({ ...GOOD, standing_rules: [], loop_id: elsewhere.result.loop.id })).rejects.toBeInstanceOf(ToolUseError)
+    await expect(propose({ ...GOOD, standing_rules: [], loop_id: elsewhere.result.loop.id })).rejects.toThrow(/is in otherws/)
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM outcome_proposals').get()).toEqual({ n: 0 })
+
+    getDb().prepare("INSERT INTO loops (workspace, title, goal, owner_bot, origin_kind) VALUES (?, 'Not mine', 'g', 'someone-else', 'manual')").run(WS)
+    const notOwned = getDb().prepare('SELECT id FROM loops WHERE owner_bot = ?').get('someone-else') as Loose
+    await expect(propose({ ...GOOD, standing_rules: [], loop_id: notOwned.id })).rejects.toThrow(/not one you work on/)
+  })
+
+  it('loops switched off: approve opens no loop, and propose_outcome refuses a loop_id', async () => {
+    setLoops('0')
+    const loopsBefore = (getDb().prepare('SELECT COUNT(*) AS n FROM loops').get() as Loose).n
+    const linksBefore = (getDb().prepare('SELECT COUNT(*) AS n FROM loop_cards').get() as Loose).n
+    const { outcome_proposal_id: id } = await propose({ ...GOOD, standing_rules: [] })
+    const r = await call('POST', `/outcome-proposals/${id}/approve`, { as: ALICE })
+    expect(r.status).toBe(200)
+    expect(r.json.loop_id).toBeNull()
+    expect(r.json.loop_ref).toBeNull()
+    expect((getDb().prepare('SELECT COUNT(*) AS n FROM loops').get() as Loose).n).toBe(loopsBefore)
+    expect((getDb().prepare('SELECT COUNT(*) AS n FROM loop_cards').get() as Loose).n).toBe(linksBefore)
+
+    await expect(propose({ ...GOOD, standing_rules: [], loop_id: 1 })).rejects.toThrow(/switched off/)
+  })
+})
+
+describe('renewing a rule that ends: a person in the browser only (obj 904956)', () => {
+  const systemRule = () => Number(getDb()
+    .prepare("INSERT INTO outcome_rules (workspace, text, applies_to, created_by, why, ends_at) VALUES (?, 'Retry flaky deploys once', 'all', NULL, 'The registry times out.', '2026-01-01T00:00:00.000Z')")
+    .run(WS).lastInsertRowid)
+
+  it('an ended rule is listed (marked ended) and kept out of a new proposal; a bearer token cannot renew it; a signed-in person can', async () => {
+    const id = systemRule()
+    const listed = (await call('GET', `/outcome-rules?workspace=${WS}`, { as: ALICE })).json.rules
+    expect(listed).toEqual([expect.objectContaining({ id, ended: true, author: 'system', why: 'The registry times out.', ends_at: '2026-01-01T00:00:00.000Z' })])
+    const p = await propose()
+    const before = (await call('GET', `/outcome-proposals/${p.result.proposal_id}`, { as: ALICE })).json
+    expect(before.rules).toEqual([])
+    expect(before.ended_rules).toEqual([expect.objectContaining({ id, ended: true })])
+    expect(p.result.standing_rules_in_force).toEqual([])
+
+    // An agent key / session token style caller is refused, and nothing changes.
+    expect((await call('POST', `/outcome-rules/${id}/renew`, { as: ADMIN, bearer: true })).status).toBe(403)
+    expect(getDb().prepare('SELECT ends_at, renewed_by FROM outcome_rules WHERE id = ?').get(id)).toEqual({ ends_at: '2026-01-01T00:00:00.000Z', renewed_by: null })
+
+    const renewed = await call('POST', `/outcome-rules/${id}/renew`, { as: ALICE })
+    expect(renewed.status).toBe(200)
+    expect(renewed.json.rule).toMatchObject({ id, ended: false, author: 'system', created_by: null, renewed_by: ALICE, renewed_by_name: 'user2' })
+    expect(Date.parse(renewed.json.rule.ends_at)).toBeGreaterThan(Date.now() + 29 * 86_400_000)
+    const after = (await call('GET', `/outcome-proposals/${p.result.proposal_id}`, { as: ALICE })).json
+    expect(after.rules).toEqual([expect.objectContaining({ id })])
+    expect(after.ended_rules).toEqual([])
+  })
+
+  it("a person's own rule does not end, so renewing it is refused with a plain reason", async () => {
+    const saved = await call('POST', '/outcome-rules', { as: ALICE, body: { workspace: WS, text: 'Changelog line on every PR', why: 'Clients read the changelog.' } })
+    expect(saved.json.rule).toMatchObject({ author: 'person', author_name: 'user2', ends_at: null, ended: false })
+    const out = await call('POST', `/outcome-rules/${saved.json.rule.id}/renew`, { as: ALICE })
+    expect(out.status).toBe(400)
+    expect(out.json.code).toBe('does_not_end')
   })
 })

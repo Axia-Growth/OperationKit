@@ -21,6 +21,7 @@
 import { isUnverifiableReviewHandoff } from './ownership.js'
 
 import type { BotsHandlingKind } from './person-ask.js'
+import { isLimitStop, runStopOf } from './run-stop.js'
 
 /** Work-tab groups, in display order. */
 export const WORK_GROUPS = ['running', 'review', 'queued', 'done'] as const
@@ -95,8 +96,11 @@ export function workGroupOf(status: string): WorkGroup | null {
  *  - no_ai_review:        AI review does not apply (no pull request, or the
  *                         card opted out with skip_ai_review), so the person
  *                         is the only gate.
+ *  - limit_stopped:       obj 904958: the runner stopped the card at its time or
+ *                         cost limit (shared `runStopOf`). No review took place.
+ *                         The bots pick it up; never an ask to the person.
  */
-export type ReviewStage = 'not_review' | 'agent_running' | 'awaiting_ai_review' | 'sign_off' | 'review_escalated' | 'bot_review' | 'no_ai_review'
+export type ReviewStage = 'not_review' | 'agent_running' | 'awaiting_ai_review' | 'sign_off' | 'review_escalated' | 'bot_review' | 'limit_stopped' | 'no_ai_review'
 
 export const REVIEW_STAGE_LABELS: Record<Exclude<ReviewStage, 'not_review'>, string> = {
   agent_running: 'Agent still working',
@@ -104,6 +108,7 @@ export const REVIEW_STAGE_LABELS: Record<Exclude<ReviewStage, 'not_review'>, str
   sign_off: 'Ready for your sign-off',
   review_escalated: 'AI review needs your call',
   bot_review: 'Owner bot is checking it',
+  limit_stopped: 'Stopped at its limit, not reviewed',
   no_ai_review: 'Ready for you to accept',
 }
 
@@ -118,6 +123,10 @@ export interface ReviewStageInput {
   skip_ai_review?: boolean | number | null
   /** objectives.blocked_reason — tells a reviewer-unverifiable handoff (obj 902430) apart. */
   blocked_reason?: string | null
+  /** obj 904958: read by `runStopOf` to tell an OLD limit-stop row (runner text in the findings) from a real `blocked`. */
+  ai_review_findings?: string | null
+  /** obj 904958: objectives.stop_detail, the runner's own text for a non-review stop. */
+  stop_detail?: string | null
 }
 
 const truthy = (v: boolean | number | null | undefined): boolean => v === true || Number(v) > 0
@@ -126,6 +135,11 @@ export function reviewStageOf(c: ReviewStageInput): ReviewStage {
   if (c.status === 'ai_review') return 'awaiting_ai_review'
   if (c.status !== 'review') return 'not_review'
   if (c.session_id != null && c.session_id !== '') return 'agent_running'
+  // obj 904958: a runner stop is not a review. A limit stop is its own stage
+  // (bots handle it); any other runner stop keeps what it always was, an
+  // escalated review, and a `pass` under a stop never reads as sign-off.
+  const stop = runStopOf(c)
+  if (stop) return stop.kind === 'other' ? 'review_escalated' : 'limit_stopped'
   if (c.ai_review_verdict === 'pass') return 'sign_off'
   if (isUnverifiableReviewHandoff(c)) return 'bot_review'
   if (c.ai_review_verdict === 'fail' || c.ai_review_verdict === 'blocked') return 'review_escalated'
@@ -177,6 +191,8 @@ export interface BotsHandlingInput extends ReviewStageInput {
 export function reviewHandledByBots(c: BotsHandlingInput): BotsHandlingKind | null {
   const stage = reviewStageOf(c)
   if (stage === 'bot_review') return 'reviewer_unverifiable'
+  // obj 904958: a time- or cost-limit stop is the bots' on ANY card: nothing was reviewed and nothing is asked.
+  if (stage === 'limit_stopped') return 'limit_stop'
   if (stage !== 'review_escalated' && stage !== 'sign_off' && stage !== 'no_ai_review') return null
   if (!c.bot_owned) return null
   // obj 902452: any other `blocked` (preview infra, a spend-style park, no
@@ -261,7 +277,11 @@ export function needsYouReasons(c: NeedsYouInput): NeedsYouReason[] {
   // none is the owner bot's to brief (`briefing_pending`).
   const jobAsks = c.job_disposition === 'needs_review' && !c.bot_owned && !(c.open_bots_ask && !c.open_decision)
   if (reviewAsksPerson(c) || jobAsks || c.open_decision) out.push('decision')
-  if (c.has_blockers === true || Number(c.has_blockers) > 0 || (c.needs_secret_count ?? 0) > 0 || c.stalled) out.push('blocker')
+  // obj 904958: the runner sets has_blockers when it stops a card at a limit.
+  // That flag alone is not an ask (the stop is bots handling); a secret or a
+  // stall on the same card still is.
+  const blockerFlag = (c.has_blockers === true || Number(c.has_blockers) > 0) && !isLimitStop(c)
+  if (blockerFlag || (c.needs_secret_count ?? 0) > 0 || c.stalled) out.push('blocker')
   return out
 }
 

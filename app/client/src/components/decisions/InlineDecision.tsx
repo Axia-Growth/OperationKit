@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { MessageSquareText } from 'lucide-react'
-import { OWN_ANSWER_CHOICE, chosenLabel, isAnswerableDecision, type DecisionView } from '@operationkit/shared'
+import { DENY_CHOICE, OWN_ANSWER_CHOICE, chosenLabel, isAnswerableDecision, type DecisionView } from '@operationkit/shared'
 import { ApiError, api } from '../../lib/api'
 import { needsYouDecisionRoute } from '../../lib/routes'
 import { Button, cn } from '../ui'
 import { toast } from '../ui/Toaster'
 import { postDecision, type DecideBody } from './DecisionBriefing'
-import { notifyNeedsYouChanged } from './DecisionQA'
+import { clipToastTitle } from './answerToastText'
+import { DecisionQA, notifyNeedsYouChanged } from './DecisionQA'
+import { DecisionSecretSection } from './DecisionSecretForm'
 import { OwnAnswerForm } from './DecisionLinks'
 
 /* Inline decision (obj 902452).
@@ -39,6 +41,12 @@ function announceAnswered(id: number): void {
   notifyNeedsYouChanged()
 }
 
+/** The compact confirmation: "Answered: <option>", never the question or the outcome prose. */
+export function inlineAnswerToast(d: DecisionView): string {
+  const choice = d.chosen === OWN_ANSWER_CHOICE ? 'your own words' : d.chosen === DENY_CHOICE ? 'None of these' : d.briefing.options.find(o => o.key === d.chosen)?.label?.trim() || d.chosen
+  return clipToastTitle(choice ? `Answered: ${choice}` : 'Answered')
+}
+
 export function InlineDecision({
   decision,
   onAnswered,
@@ -58,12 +66,19 @@ export function InlineDecision({
   onOpenFull?: () => void
   className?: string
 }) {
+  const [current, setCurrent] = useState<DecisionView>(decision)
+  const [hadSecretId, setHadSecretId] = useState<number | null>((decision.secret_needs?.length ?? 0) > 0 ? decision.id : null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [replyOpen, setReplyOpen] = useState(false)
   const [done, setDone] = useState<DecisionView | null>(null)
-  const b = decision.briefing
-  const who = from ?? decision.agent_slug ?? 'the bot'
+  useEffect(() => {
+    setCurrent(decision)
+    if ((decision.secret_needs?.length ?? 0) > 0) setHadSecretId(decision.id)
+  }, [decision])
+  const b = current.briefing
+  const who = from ?? current.agent_slug ?? 'the bot'
+  const hasSecretNeeds = (current.secret_needs?.length ?? 0) > 0 || hadSecretId === current.id
 
   const decide = async (body: DecideBody): Promise<boolean> => {
     setBusy(body.choice)
@@ -72,7 +87,8 @@ export function InlineDecision({
       const r = await postDecision(decision.id, body)
       setDone(r.decision)
       announceAnswered(decision.id)
-      toast.success('Answer sent', { description: r.outcome_text || undefined })
+      // obj 904886: one short line naming the choice; the outcome text stays on the row.
+      toast.success(inlineAnswerToast(r.decision))
       onAnswered?.(r.decision)
       return true
     } catch (e) {
@@ -118,6 +134,17 @@ export function InlineDecision({
           <p className="truncate text-body-sm text-secondary" title={context} data-testid="inline-decision-context">{context}</p>
         )}
       </div>
+      {hasSecretNeeds && (
+        <DecisionSecretSection decision={current} onDecisionChange={setCurrent} compact />
+      )}
+      {hasSecretNeeds && (
+        <DecisionQA
+          decision={current}
+          onChange={setCurrent}
+          who={who}
+          placeholder={`Ask ${who} (e.g. "how do I get this?")…`}
+        />
+      )}
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Answer">
         {b.options.map(o => {
           const rec = o.key === b.recommended
@@ -181,6 +208,8 @@ export function useOpenDecisions(ids: readonly number[]) {
   const key = useMemo(() => [...new Set(ids)].sort((a, b) => a - b).join(','), [ids])
   const [byId, setById] = useState<Map<number, DecisionView>>(new Map())
   const [gone, setGone] = useState<Set<number>>(new Set())
+  // The id list whose read has finished, whether or not any of them could be read (obj 904944).
+  const [readKey, setReadKey] = useState<string | null>(null)
   const alive = useRef(true)
   useEffect(() => () => { alive.current = false }, [])
   useEffect(() => {
@@ -195,6 +224,7 @@ export function useOpenDecisions(ids: readonly number[]) {
       const next = new Map<number, DecisionView>()
       for (const d of rows) if (d) next.set(d.id, d)
       setById(next)
+      setReadKey(key)
     })
     return () => { cancelled = true }
   }, [key])
@@ -214,7 +244,9 @@ export function useOpenDecisions(ids: readonly number[]) {
       .map(id => byId.get(id))
       .filter((d): d is DecisionView => !!d && !gone.has(d.id) && isAnswerableDecision({ state: d.state, incomplete: d.incomplete, question: d.briefing.question, options: d.briefing.options }))
   }, [key, byId, gone])
-  return { decisions, remove, loaded: byId.size > 0 || !key }
+  // `loaded` = the read of THIS id list is over. It is true even when no decision could be read, so a
+  // caller that waits for it (the goal page's card rows) is never left waiting on a failed read.
+  return { decisions, remove, loaded: !key || readKey === key }
 }
 
 /** A list of inline decisions by id; each one leaves as soon as it is answered. */

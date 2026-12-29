@@ -291,6 +291,9 @@ export function FullAccessSection({
       <p className="text-xs text-fg-2">
         Merge and deploy approvals are not part of Full access. They still need you, or a grant under Approve on my behalf.
       </p>
+      <p className="text-xs text-fg-2" data-testid="full-access-secrets-note">
+        Workspace secrets have their own switch under Autonomy. Switching Full access on or off never changes it.
+      </p>
 
       {error && <Alert tone="alarm">{error}</Alert>}
       {notice && <p role="status" className="text-xs text-fg-2">{notice}</p>}

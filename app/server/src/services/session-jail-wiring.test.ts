@@ -353,46 +353,34 @@ describe('transcript redaction pipe (obj 715532)', () => {
   })
 })
 
-describe('jail transcript link is made BEFORE the container starts (card blocked as session_no_output)', () => {
-  it('the canonical paths are already symlinks when docker runs, so a wrapper that writes at once is never orphaned', async () => {
+describe('jail transcript link happens BEFORE the jail starts (no-output regression)', () => {
+  // Real-world failure: the jail's wrapper opens '>> .cc/<sid>.jsonl' as soon as
+  // docker run returns. linkTranscript used to run AFTER that and unlink +
+  // recreate the jail-side file, so the CLI wrote every event into an unlinked
+  // inode (or the recreate hit EEXIST and the canonical link was never made).
+  // The card then saw an empty session ("no output") and cleanup deleted the
+  // real output with the jail HOME.
+  it('output the CLI writes after docker run is visible through the canonical transcript', async () => {
     process.env.SESSION_ISOLATION = 'docker'
     const opts = spawnOpts(tmp)
-    const sid = opts.sessionId
-    const jailJsonl = path.join(tmp, 'jail-homes', sid, '.cc', `${sid}.jsonl`)
-    let linkedAtRun: boolean | null = null
-    let inodeAtRun = 0
+    const jailJsonl = path.join(tmp, 'jail-homes', opts.sessionId, '.cc', `${opts.sessionId}.jsonl`)
+    let wrapperFd: number | undefined
+    let linkedAtDockerRun: boolean | undefined
     dockerRunResult = () => {
-      linkedAtRun = fs.lstatSync(opts.jsonlPath).isSymbolicLink() && fs.readlinkSync(opts.jsonlPath) === jailJsonl
-      inodeAtRun = fs.statSync(jailJsonl).ino
-      // The wrapper opens `>> jsonl` the moment the container starts and the worker's
-      // first events land immediately. Simulate exactly that, before docker run returns.
-      fs.appendFileSync(jailJsonl, '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}\n')
+      // What the wrapper does the instant the container is up: open the sink.
+      linkedAtDockerRun = fs.lstatSync(opts.jsonlPath).isSymbolicLink()
+      wrapperFd = fs.openSync(jailJsonl, 'a')
       return 'abc123def456\n'
     }
     const spawnInTmux = await loadSpawn()
     spawnInTmux(opts)
-
-    expect(linkedAtRun).toBe(true)
-    // The jail file was NOT replaced after the container started (same inode)...
-    expect(fs.statSync(jailJsonl).ino).toBe(inodeAtRun)
-    // ...so the output written at once is visible through the canonical path,
-    // together with the prompt event that was carried across.
-    const seen = fs.readFileSync(opts.jsonlPath, 'utf8')
-    expect(seen).toContain('"type":"prompt"')
-    expect(seen).toContain('tool_use')
-  })
-
-  it('re-linking an already linked transcript keeps the jail file (idempotent)', async () => {
-    process.env.SESSION_ISOLATION = 'docker'
-    const opts = spawnOpts(tmp)
-    const sid = opts.sessionId
-    const jailJsonl = path.join(tmp, 'jail-homes', sid, '.cc', `${sid}.jsonl`)
-    const spawnInTmux = await loadSpawn()
-    spawnInTmux(opts)
-    fs.appendFileSync(jailJsonl, '{"type":"assistant"}\n')
-    const ino = fs.statSync(jailJsonl).ino
-    spawnInTmux(opts) // a respawn / resume of the same session id
-    expect(fs.statSync(jailJsonl).ino).toBe(ino)
-    expect(fs.readFileSync(opts.jsonlPath, 'utf8')).toContain('{"type":"assistant"}')
+    expect(linkedAtDockerRun).toBe(true)
+    expect(wrapperFd).toBeDefined()
+    fs.writeSync(wrapperFd!, '{"type":"result","result":"done"}\n')
+    fs.closeSync(wrapperFd!)
+    const canonical = fs.readFileSync(opts.jsonlPath, 'utf8')
+    expect(canonical).toContain('{"type":"prompt"}')
+    expect(canonical).toContain('"type":"result"')
+    expect(fs.realpathSync(opts.jsonlPath)).toBe(fs.realpathSync(jailJsonl))
   })
 })

@@ -79,7 +79,8 @@ export function registerInternalFullAccessRoutes(router: Router): void {
       expires_at: a.expires_at,
       billing_switched_on: a.allow.billing,
       never_allowed: ['secret_values', 'keys', 'dns_access'],
-      note: 'Full access covers this workspace only. Secrets, keys and DNS / Cloudflare Access are never part of it; billing only when switched on. A card that carries a protected pull request is out of reach. It never approves a merge, a prod migration or a deploy.',
+      workspace_secrets: 'not part of Full access: they follow this bot\'s own Secrets switch in the workspace',
+      note: 'Full access covers this workspace only. Shared secrets, secret stores, keys and DNS / Cloudflare Access are never part of it; billing only when switched on. Workspace secrets are a separate switch an admin sets. A card that carries a protected pull request is out of reach. It never approves a merge, a prod migration or a deploy.',
     })
   })
 

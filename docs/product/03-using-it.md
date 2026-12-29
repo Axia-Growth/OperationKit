@@ -26,7 +26,7 @@ When the agent chat page is installed, **Chat** is the first item in the top bar
 
 OperationKit has a remote HTTP API so a Project, custom GPT, or any bot can sit *beside* the board and project-manage: brief, create cards, follow up, mark done. It does not replace the coding agent on the card.
 
-Paste [the portable prompt](../api/AGENT-PROMPT.md), give it an API key from **Settings → You** as `Authorization: Bearer cc_live_…`. The same key unlocks board management plus vault docs search (`GET /api/docs/search`, `GET/PUT /api/docs/file`). Spec: `GET /api/openapi.json`. Human doc: [API](../api/README.md).
+Paste [the portable prompt](../api/AGENT-PROMPT.md), give it an API key from **Settings → API & MCP** as `Authorization: Bearer cc_live_…`. The same key unlocks board management plus vault docs search (`GET /api/docs/search`, `GET/PUT /api/docs/file`). Spec: `GET /api/openapi.json`. Human doc: [API](../api/README.md).
 
 Not to be confused with the **LLM gateway** (`/api/llm/v1`), which lets other apps such as Twenty CRM borrow a Claude seat for plain chat completions and never touches cards — see [How it works](./02-how-it-works.md#llm-gateway-for-other-apps-not-for-cards).
 

@@ -7,6 +7,9 @@
  *   title (3-line clamp) · meta row (pill, #id, owner as plain text) ·
  *   footer row (PR … sub-card count … time) · the lane's actions only
  *
+ * obj 904934 (Operator, Dec 22): Mark done and Send back are NOT on the card face.
+ * They are in the card's "…" menu and wait behind Undo.
+ *
  * This renders every status variant the board can show and asserts each one has
  * exactly that structure, so the lanes cannot drift apart again.
  */
@@ -38,15 +41,16 @@ function card(status: Objective['status'], extra: Record<string, unknown> = {}):
 const sub = (status: Objective['status']) => ({ ...card(status), id: 1, parent_id: 901745, title: 'worker: sub-task' }) as Objective
 
 /** Every variant a board lane can hold, with the moves the card must show. */
-const VARIANTS: { name: string; o: Objective; lane: BoardLane | null; actions: string[] }[] = [
+const VARIANTS: { name: string; o: Objective; lane: BoardLane | null; actions: string[]; menu?: boolean }[] = [
   { name: 'planning', o: card('planning'), lane: 'planning', actions: [] },
   { name: 'queued', o: card('queue'), lane: 'planning', actions: [] },
   { name: 'working (live)', o: card('working', { session_id: 'sess-1' }), lane: 'working', actions: [] },
   { name: 'AI review', o: card('ai_review'), lane: 'working', actions: [] },
   { name: 'review with an agent on it', o: card('review', { session_id: 'sess-2' }), lane: 'working', actions: [] },
-  { name: 'needs you (failed review)', o: card('review', { ai_review_verdict: 'fail' }), lane: 'needs', actions: ['Send back', 'Mark done'] },
-  { name: 'needs you (blocker)', o: card('review', { has_blockers: 1, assigned_usernames: ['admin'] }), lane: 'needs', actions: ['Send back', 'Mark done'] },
-  { name: 'ready for review', o: card('review', { ai_review_verdict: 'pass' }), lane: 'ready', actions: ['Send back', 'Mark done'] },
+  { name: 'needs you (failed review)', o: card('review', { ai_review_verdict: 'fail', owner_bot: null, bot_owner: null, bot_owner_name: null, assigned_usernames: ['admin'] }), lane: 'needs', actions: [], menu: true },
+  { name: 'needs you (open decision)', o: card('review', { ai_review_verdict: 'pass', has_open_decision: true }), lane: 'needs', actions: [], menu: true },
+  { name: 'needs you (blocker)', o: card('review', { has_blockers: 1, assigned_usernames: ['admin'] }), lane: 'needs', actions: [], menu: true },
+  { name: 'ready for review', o: card('review', { ai_review_verdict: 'pass' }), lane: 'ready', actions: [], menu: true },
   { name: 'done', o: card('done', { pr_url: null, pr_number: null }), lane: 'done', actions: ['Reopen'] },
 ]
 
@@ -86,7 +90,7 @@ describe('one board card layout for every lane (obj 902553)', () => {
     }
   }
 
-  it.each(VARIANTS)('$name: same rows, same meta row, lane actions only', ({ o, lane, actions }) => {
+  it.each(VARIANTS)('$name: same rows, same meta row, lane actions only', ({ o, lane, actions, menu }) => {
     expect(boardLaneOf(o)).toBe(lane)
     const article = renderCard(o, lane)
     expect(shapeOf(article)).toEqual({ rows: [...BOARD_CARD_ROWS], meta: [true, true, true], footerTime: true })
@@ -111,6 +115,18 @@ describe('one board card layout for every lane (obj 902553)', () => {
     const row = article.querySelector('[data-testid="card-actions"]')
     const labels = Array.from(row?.querySelectorAll('button') ?? []).map(b => b.textContent)
     expect(labels).toEqual(actions)
+    // obj 904934: Mark done and Send back are never buttons on the face.
+    const faceButtons = Array.from(article.querySelectorAll('button')).map(b => b.textContent?.trim())
+    expect(faceButtons).not.toContain('Mark done')
+    expect(faceButtons).not.toContain('Send back')
+    // A card waiting on a person has the "…" menu instead; no other card does.
+    const trigger = article.querySelector('[data-testid="card-menu"]')
+    expect(!!trigger).toBe(!!menu)
+    if (trigger) {
+      expect(trigger.getAttribute('aria-haspopup')).toBe('menu')
+      expect(trigger.getAttribute('aria-label')).toBe(`Actions for card #${o.id}`)
+      expect(trigger.closest('[data-testid="card-row-title"]')).not.toBeNull()
+    }
     if (row) {
       expect(row.parentElement!.lastElementChild).toBe(row)
       const sizes = new Set(Array.from(row.querySelectorAll('button')).map(b => b.className.match(/\bh-\S+/)?.[0]))
@@ -163,12 +179,35 @@ describe('one board card layout for every lane (obj 902553)', () => {
     expect(footer.lastElementChild!.textContent).toBe('12m')
   })
 
-  it('the actions call back with the right move', () => {
+  it('the face action (Reopen on a done card) calls back with the right move', () => {
     const moves: string[] = []
     flushSync(() => root.render(
-      <PreviewCard objective={card('review', { ai_review_verdict: 'pass' })} lane="ready" onOpen={() => {}} onChangeStatus={(_, s) => moves.push(s)} />,
+      <PreviewCard objective={card('done')} lane="done" onOpen={() => {}} onChangeStatus={(_, s) => moves.push(s)} />,
     ))
     for (const b of Array.from(container.querySelectorAll('[data-testid="card-actions"] button'))) (b as HTMLButtonElement).click()
-    expect(moves).toEqual(['working', 'done'])
+    expect(moves).toEqual(['working'])
+  })
+
+  it('detail text is 13px and never the faint tertiary grey (obj 904934)', () => {
+    const article = renderCard(card('review', { ai_review_verdict: 'pass' }), 'ready', [sub('done'), sub('working')])
+    const sized = [
+      article.querySelector('[data-tone]'),
+      article.querySelector('[data-testid="card-number"]'),
+      article.querySelector('[data-testid="owner-tag"]'),
+      article.querySelector('[data-testid="card-row-footer"]'),
+    ]
+    for (const el of sized) {
+      expect(el!.className).toMatch(/\btext-body-sm\b/)
+      expect(el!.className).not.toMatch(/\btext-caption\b/)
+    }
+    // Every element that holds text of its own is primary, secondary, or a signal colour.
+    for (const el of Array.from(article.querySelectorAll('*'))) {
+      const ownText = Array.from(el.childNodes).some(n => n.nodeType === 3 && n.textContent!.trim())
+      if (ownText) expect(el.getAttribute('class') ?? '').not.toMatch(/\btext-tertiary\b/)
+    }
+    // The title wraps (up to three lines) instead of being cut at one.
+    const title = article.querySelector('[data-testid="card-title"]')!
+    expect(title.className).toMatch(/\btext-body-strong\b/)
+    expect(title.className).not.toMatch(/\btruncate\b|\bwhitespace-nowrap\b/)
   })
 })

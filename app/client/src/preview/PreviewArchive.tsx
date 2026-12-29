@@ -1,3 +1,4 @@
+import { CardTitleText } from '../components/CardTitle'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Archive, Pencil, Search, SearchX } from 'lucide-react'
 import { EmptyState } from '../components/ui/EmptyState'
@@ -6,6 +7,7 @@ import type { Objective, ObjectiveStatus, UpdateObjectiveRequest, Workspace } fr
 import { useArchiveLibrary } from '../hooks/useArchiveLibrary'
 import { useSlashSearch } from '../hooks/useSlashSearch'
 import { useNavigate } from '../context/nav'
+import { BOARD_ROUTE } from '../lib/routes'
 import { useWorkspaces } from '../hooks/useWorkspaces'
 import { useAuth } from '../context/AuthContext'
 import { groupObjectives } from '../lib/groupObjectives'
@@ -100,7 +102,7 @@ export function PreviewArchive({ workspaces }: { workspaces: Workspace[] }) {
     applyUpdate(updated)
     setSessionObjective(null)
     setEditingObjective(null)
-    if (status !== 'done' && status !== 'cancelled') navigate('/')
+    if (status !== 'done' && status !== 'cancelled') navigate(BOARD_ROUTE)
   }, [navigate, applyUpdate])
 
   const handleReopen = useCallback((obj: Objective) => {
@@ -152,7 +154,7 @@ export function PreviewArchive({ workspaces }: { workspaces: Workspace[] }) {
           <span className="hidden md:inline">Search cards</span>
           <kbd className="hidden font-mono text-xs text-fg-3 md:inline">/</kbd>
         </Button>
-        <Button size="sm" variant="ghost" onClick={() => navigate('/')}>
+        <Button size="sm" variant="ghost" onClick={() => navigate(BOARD_ROUTE)}>
           Back to board
         </Button>
       </div>
@@ -177,7 +179,7 @@ export function PreviewArchive({ workspaces }: { workspaces: Workspace[] }) {
               description={tab === 'done'
                 ? 'Cards you mark done move here, so the board stays about what is still open.'
                 : 'Cards you retire from the board are kept here, and you can reopen them any time.'}
-              action={<Button onClick={() => navigate('/')}>Back to board</Button>}
+              action={<Button onClick={() => navigate(BOARD_ROUTE)}>Back to board</Button>}
             />
           )
         ) : (
@@ -194,7 +196,7 @@ export function PreviewArchive({ workspaces }: { workspaces: Workspace[] }) {
                     >
                       <AgentMonogram agent={obj.agent_context} size="sm" />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-base font-medium text-fg-0">{obj.title || 'Untitled'}</div>
+                        <div className="truncate text-base font-medium text-fg-0"><CardTitleText title={obj.title} fallback="Untitled" /></div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-2">
                           <span className={meta.tone}>{meta.label}</span>
                           {obj.project && <span>{obj.project}</span>}

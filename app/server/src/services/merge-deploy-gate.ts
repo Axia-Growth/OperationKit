@@ -27,6 +27,7 @@
  */
 import type { Database } from 'better-sqlite3'
 import { findActiveGrant } from './delegated-approvals.js'
+import { isQuietPolicyMerge } from './decision-policy-audit.js'
 
 /** Who / what merged a PR under a grant. */
 export interface GrantMergeRecord {
@@ -124,6 +125,7 @@ export type MergeDeployDecision =
   | { deploy: true; reason: 'deploy_grant'; grantMerge: GrantMergeRecord; deployGrantId: number }
   | { deploy: false; reason: 'grant_merge_without_deploy_grant'; grantMerge: GrantMergeRecord }
   | { deploy: false; reason: 'production_issue_fix'; objectiveId: number }
+  | { deploy: false; reason: 'quiet_policy_merge' }
   | { deploy: false; reason: 'lookup_error'; detail: string }
 
 /**
@@ -171,7 +173,15 @@ export function decideMergeAutoDeploy(db: Database, repo: string, prNumber: numb
   } catch (err) {
     return { deploy: false, reason: 'lookup_error', detail: why('grant-merge lookup failed', err) }
   }
-  if (!gm) return { deploy: true, reason: 'not_grant_merge' }
+  if (!gm) {
+    // obj 904838: a quiet safe-PR merge (Decision inbox Phase 2) is PR only: never a deploy.
+    try {
+      if (isQuietPolicyMerge(db, repo, prNumber)) return { deploy: false, reason: 'quiet_policy_merge' }
+    } catch (err) {
+      return { deploy: false, reason: 'lookup_error', detail: why('quiet-merge lookup failed', err) }
+    }
+    return { deploy: true, reason: 'not_grant_merge' }
+  }
   if (gm.grantorUserId > 0 && gm.workspace) {
     try {
       const dg = findActiveGrant(db, { botName: gm.bot, workspace: gm.workspace, action: 'deploy', grantorUserId: gm.grantorUserId, now })

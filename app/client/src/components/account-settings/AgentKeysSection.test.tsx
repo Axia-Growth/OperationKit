@@ -109,7 +109,10 @@ describe('AgentKeysSection', () => {
     const text = container.textContent ?? ''
     expect(text).toContain('Grok: Example')
     expect(text).toContain('cc_live_••••AbCd')
-    expect(text).toContain('board:write')
+    // obj 904933: the plain name is on the face; the raw scope stays on hover.
+    expect(text).toContain('Create and edit cards')
+    expect(text).not.toContain('board:write')
+    expect(container.querySelector('[data-scope="board:write"]')?.getAttribute('title')).toBe('Scope: board:write')
     expect(text).toMatch(/Last used (?!never)/)
   })
 
@@ -119,7 +122,7 @@ describe('AgentKeysSection', () => {
     await flush()
     button(container, 'New agent key').click()
     await flush()
-    const box = Array.from(container.querySelectorAll('label')).find(l => l.textContent?.startsWith('agents:admin'))!
+    const box = Array.from(container.querySelectorAll('label')).find(l => l.querySelector('[data-scope="agents:admin"]'))!
       .querySelector('input') as HTMLInputElement
     expect(box.checked).toBe(false)
     expect(container.textContent).not.toMatch(/lets this key turn bots' self-directed wakes on, off and change their level/)
@@ -146,7 +149,7 @@ describe('AgentKeysSection', () => {
     await flush()
 
     setInput(container.querySelector('#agent-key-label') as HTMLInputElement, 'Grok: Inbox')
-    const doneBox = Array.from(container.querySelectorAll('label')).find(l => l.textContent?.startsWith('board:done'))!
+    const doneBox = Array.from(container.querySelectorAll('label')).find(l => l.querySelector('[data-scope="board:done"]'))!
       .querySelector('input') as HTMLInputElement
     expect(doneBox.checked).toBe(false) // human signature off by default
     doneBox.click()
@@ -179,7 +182,7 @@ describe('AgentKeysSection', () => {
     await flush()
     button(container, 'New agent key').click()
     await flush()
-    const decideLabel = Array.from(container.querySelectorAll('label')).find(l => l.textContent?.startsWith('board:decide'))!
+    const decideLabel = Array.from(container.querySelectorAll('label')).find(l => l.querySelector('[data-scope="board:decide"]'))!
     const decideBox = decideLabel.querySelector('input') as HTMLInputElement
     expect(decideBox.checked).toBe(false)
     expect(decideLabel.textContent).toContain('human')

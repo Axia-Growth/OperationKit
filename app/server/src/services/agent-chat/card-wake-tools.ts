@@ -21,6 +21,7 @@
 // PR card closes as done only on a passing review or with a stated reason — the
 // rule the internal route applies to a High Agency wake. A card carrying a
 // protected PR (645) is refused.
+import { reviewStateLabel, reviewVerdictShown, runStopOf } from '../../../../shared/run-stop.js'
 import { getDb } from '../../db/index.js'
 import { internalApiHeaders } from '../../lib/internal-api-headers.js'
 import { botMayActOnOwnCard, WAKE_CARD_STATUSES } from '../../lib/high-agency-wake-scope.js'
@@ -60,6 +61,11 @@ export interface CardWakeScope {
    * about the loop as a whole has `objectiveId = 0` and no cards.
    */
   loopId?: number | null
+  /**
+   * obj 902669: this turn is an UNSTICK wake (a `loop_stuck` wake is in the batch).
+   * `runChatTool` then refuses the merge / deploy tools (lib/unstick-wake.ts).
+   */
+  unstick?: boolean
   host?: CardWakeHost
 }
 
@@ -138,6 +144,8 @@ interface CardRow {
   pr_number: number | null
   has_blockers: number | null
   ai_review_verdict: string | null
+  ai_review_findings?: string | null
+  stop_detail?: string | null
   blocked_reason: string | null
   needs_secret: string | null
   deleted_at: string | null
@@ -147,7 +155,7 @@ interface CardRow {
 }
 
 const CARD_COLS = `id, title, status, workspace, owner_bot, agent_context, description, last_session_summary, pr_url, pr_number,
-  has_blockers, ai_review_verdict, blocked_reason, needs_secret, deleted_at, stalled_at, stall_reason, updated_at`
+  has_blockers, ai_review_verdict, ai_review_findings, blocked_reason, needs_secret, deleted_at, stalled_at, stall_reason, updated_at`
 
 function cut(v: string | null | undefined, n: number): string | null {
   if (v == null) return null
@@ -237,7 +245,10 @@ export async function runCardWakeTool(ctx: ToolContext, fnName: string, args: Re
       return {
         result: {
           id: c.id, title: c.title, status: c.status, workspace: c.workspace, url: publicCardUrl(c.id),
-          pr_url: c.pr_url, ai_review_verdict: c.ai_review_verdict, has_blockers: Number(c.has_blockers) > 0, blocked_reason: cut(c.blocked_reason, 500),
+          pr_url: c.pr_url,
+          // obj 904958: a runner stop (time or cost limit) is never returned as a review verdict.
+          ai_review_verdict: reviewVerdictShown(c), review_state: reviewStateLabel(c), stopped: runStopOf(c)?.text ?? null,
+          has_blockers: Number(c.has_blockers) > 0, blocked_reason: cut(c.blocked_reason, 500),
           needs: need ? { kind: need.kind, why: need.why } : null,
           description: cut(c.description, 4000), last_session_summary: cut(c.last_session_summary, 4000), updated_at: c.updated_at,
         },

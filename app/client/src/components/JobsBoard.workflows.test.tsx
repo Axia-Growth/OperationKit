@@ -3,6 +3,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import type { RoutineSummary } from '../hooks/useRoutines'
 import type { FlowDetailResponse, FlowRunSummary, FlowSummary } from '../../../shared/flow/api'
+import type { AutomationFolder, AutomationItem } from '../../../shared/automations'
 
 /**
  * obj 900640 (card B4) — Jobs → Workflows: the kind filter, workflow runs in the
@@ -57,6 +58,25 @@ const DETAIL: FlowDetailResponse = {
 let routinesFixture: RoutineSummary[] = []
 let runsFixture: FlowRunSummary[] = []
 let flowsFixture: FlowSummary[] = []
+let automationsFixture: AutomationItem[] = []
+let foldersFixture: AutomationFolder[] = []
+
+function automation(over: Partial<AutomationItem> & Pick<AutomationItem, 'id' | 'name'>): AutomationItem {
+  return {
+    kind: 'scheduled-task', description: 'Files a card.', workspace: 'acme',
+    schedule: { cron: '0 8 * * *', cron_tz: 'UTC', interval_ms: null, text: '0 8 * * *', next_fire_at: '2026-12-08T08:00:00.000Z' },
+    next_run_at: null, status: 'paused', status_reason: 'paused by an admin', last_run: null, in_flight: 0, source: 'routines',
+    folder_id: null, action: { type: 'card', detail: null }, routine_id: null, flow_id: null, ...over,
+  }
+}
+
+vi.mock('../hooks/useAutomations', () => ({
+  useAutomations: () => ({
+    items: automationsFixture, folders: foldersFixture, sources: [], routineClockTz: 'UTC', loading: false, error: null,
+    refresh: async () => {}, createFolder: async () => ({ ok: true }), renameFolder: async () => ({ ok: true }),
+    deleteFolder: async () => ({ ok: true }), moveToFolder: async () => ({ ok: true }),
+  }),
+}))
 
 vi.mock('../hooks/useRoutines', async importOriginal => {
   const actual = await importOriginal<typeof import('../hooks/useRoutines')>()
@@ -69,9 +89,11 @@ vi.mock('../hooks/useRoutines', async importOriginal => {
     }),
   }
 })
+const AGENT_JOB = { id: 300, title: 'Nightly agent job', status: 'working', routine_id: 5, workspace: 'acme', created_at: '2026-11-12T07:00:00Z' }
+let objectivesFixture: Array<typeof AGENT_JOB> = [AGENT_JOB]
 vi.mock('../hooks/useObjectives', () => ({
   useObjectives: () => ({
-    objectives: [{ id: 300, title: 'Nightly agent job', status: 'working', routine_id: 5, workspace: 'acme', created_at: '2026-11-12T07:00:00Z' }],
+    objectives: objectivesFixture,
     loading: false, error: null, changeStatus: async () => {}, connectionState: 'open',
   }),
 }))
@@ -109,6 +131,9 @@ let root: Root
 beforeEach(() => {
   flowRunNow.mockClear()
   flowsFixture = [FLOW]
+  automationsFixture = []
+  foldersFixture = []
+  objectivesFixture = [AGENT_JOB]
   window.history.replaceState(null, '', '/jobs')
   routinesFixture = [
     routine({ id: 5, title: 'Nightly agent job', kind: 'ai' }),
@@ -141,26 +166,139 @@ function clickTab(label: string) {
   btn.click()
 }
 
+/* obj 904937: calmer default. The page opens on what a person or a bot set up;
+   the server's own jobs are the Advanced tab; System and its address are unchanged. */
+describe('JobsBoard: default list vs. Advanced (obj 904937)', () => {
+  const SERVER_SCHEDULE = { cron: null, cron_tz: null, interval_ms: 2000, text: 'every 2 s', next_fire_at: null }
+  const MIXED = (): AutomationItem[] => [
+    automation({ id: 'routine:5', name: 'Nightly agent job', kind: 'scheduled-task', status: 'active', routine_id: 5 }),
+    automation({ id: 'routine:6', name: 'Weekly export script', kind: 'script-task', routine_id: 6 }),
+    automation({ id: 'routine:900553', name: 'High Agency wake', kind: 'scheduled-task', workspace: 'operationkit', routine_id: 900553 }),
+    automation({ id: 'flow:12', name: 'Booking triage', kind: 'workflow', source: 'flow_definitions', flow_id: 12 }),
+    automation({ id: 'service:flow-engine', name: 'Workflow engine', kind: 'background-service', workspace: null, source: 'registry', status: 'active', schedule: SERVER_SCHEDULE }),
+    automation({ id: 'service:cpu-sampler', name: 'CPU sampler', kind: 'background-service', workspace: null, source: 'registry', status: 'active', schedule: SERVER_SCHEDULE }),
+    automation({ id: 'host-cron:operationkit-backup', name: 'Nightly backup', kind: 'host-cron', workspace: null, source: '/etc/cron.d/operationkit-backup', status: 'active' }),
+    automation({ id: 'systemd:b2-backup', name: 'B2 backup', kind: 'systemd-timer', workspace: null, source: 'systemd', status: 'disabled' }),
+  ]
+  const INTERNAL_IDS = ['host-cron:operationkit-backup', 'service:cpu-sampler', 'service:flow-engine', 'systemd:b2-backup']
+  const SCHEDULED_IDS = ['flow:12', 'routine:5', 'routine:6', 'routine:900553']
+  const rowIds = () => Array.from(container.querySelectorAll('[data-testid^="automation-row-"]')).map(r => r.getAttribute('data-testid')!.replace('automation-row-', '')).sort()
+  const tabCount = (label: string) => {
+    const btn = Array.from(container.querySelectorAll('[role="tab"], button')).find(b => b.textContent?.trim().startsWith(label))
+    return Number(btn?.textContent?.trim().slice(label.length).trim())
+  }
+
+  it('bare /jobs lists only what a person or a bot set up: no server-internal item', async () => {
+    automationsFixture = MIXED()
+    await mount()
+    expect(window.location.search).toBe('')
+    expect(container.querySelector('[data-testid="automations-panel"]')!.getAttribute('data-variant')).toBe('scheduled')
+    expect(rowIds()).toEqual(SCHEDULED_IDS)
+    for (const id of INTERNAL_IDS) expect(container.querySelector(`[data-testid="automation-row-${id}"]`)).toBeNull()
+    expect(container.textContent).not.toContain('CPU sampler')
+    // The header counts what is listed, not the full list.
+    expect(container.textContent).toContain('4 automations')
+  })
+
+  it('Advanced lists every server-internal item, and the two views together are the full list', async () => {
+    automationsFixture = MIXED()
+    await mount()
+    const onDefault = rowIds()
+    clickTab('Advanced')
+    await settle()
+    expect(window.location.search).toContain('view=advanced')
+    expect(container.querySelector('[data-testid="automations-panel"]')!.getAttribute('data-variant')).toBe('advanced')
+    const onAdvanced = rowIds()
+    expect(onAdvanced).toEqual(INTERNAL_IDS)
+    expect([...onDefault, ...onAdvanced].sort()).toEqual(automationsFixture.map(a => a.id).sort())
+    expect(onDefault.filter(id => onAdvanced.includes(id))).toEqual([])
+  })
+
+  it('shows a count on each list view', async () => {
+    automationsFixture = MIXED()
+    await mount()
+    expect(tabCount('Workflows')).toBe(4)
+    expect(tabCount('Advanced')).toBe(4)
+    expect(tabCount('Scheduled tasks')).toBe(2)
+    expect(tabCount('Workflows') + tabCount('Advanced')).toBe(automationsFixture.length)
+  })
+
+  it('/jobs?view=advanced opens Advanced directly; it ignores the workspace filter', async () => {
+    automationsFixture = MIXED()
+    window.history.replaceState(null, '', '/jobs?view=advanced')
+    await mount()
+    expect(rowIds()).toEqual(INTERNAL_IDS)
+    expect(container.querySelector('select[aria-label="Workspace"], [aria-label="Workspace"]')).toBeNull()
+    expect(container.textContent).toContain('run by the server itself')
+  })
+
+  it('the default list points at Advanced, and Advanced points at System for the switches', async () => {
+    automationsFixture = MIXED()
+    await mount()
+    const pointer = container.querySelector('[data-testid="advanced-pointer"]') as HTMLElement
+    expect(pointer.textContent).toContain('4 server background jobs are not listed here')
+    pointer.querySelector('button')!.click()
+    await settle()
+    expect(window.location.search).toContain('view=advanced')
+    ;(container.querySelector('[data-testid="advanced-open-system"]') as HTMLElement).click()
+    await settle()
+    expect(window.location.search).toContain('view=system')
+  })
+
+  it.each([['/jobs?view=system'], ['/jobs#queue-auto-start'], ['/jobs#host-cron']])('%s still opens the System view, with no automations list', async url => {
+    automationsFixture = MIXED()
+    window.history.replaceState(null, '', url)
+    await mount()
+    expect(container.querySelector('[data-testid="automations-panel"]')).toBeNull()
+    expect(container.querySelector('[data-testid="workflows-panel"]')).toBeNull()
+    const active = Array.from(container.querySelectorAll('[role="tab"]')).find(t => t.getAttribute('aria-selected') === 'true')
+    expect(active?.textContent).toContain('System')
+  })
+
+  it('a folder of server jobs shows under Advanced only; a mixed or truly empty folder stays on the default list', async () => {
+    const folder = (id: number, name: string): AutomationFolder => ({ id, workspace: null, name, sort_order: id, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z' })
+    foldersFixture = [folder(1, 'Server upkeep'), folder(2, 'Mixed'), folder(3, 'Brand new'), folder(4, 'Reports')]
+    automationsFixture = MIXED().map(a =>
+      a.id === 'host-cron:operationkit-backup' ? { ...a, folder_id: 1 }
+      : a.id === 'service:flow-engine' || a.id === 'routine:6' ? { ...a, folder_id: 2 }
+      : a.id === 'routine:5' ? { ...a, folder_id: 4 }
+      : a)
+    const folderIds = () => Array.from(container.querySelectorAll('[data-testid^="folder-"]')).map(e => e.getAttribute('data-testid')!).filter(t => /^folder-(\d+|unfiled)$/.test(t))
+    await mount()
+    expect(folderIds()).toEqual(['folder-2', 'folder-3', 'folder-4', 'folder-unfiled'])
+    clickTab('Advanced')
+    await settle()
+    expect(folderIds()).toEqual(['folder-1', 'folder-2', 'folder-unfiled'])
+  })
+
+  it('a workspace with no server jobs shows no Advanced pointer', async () => {
+    automationsFixture = MIXED().filter(a => a.workspace != null)
+    await mount()
+    expect(container.querySelector('[data-testid="advanced-pointer"]')).toBeNull()
+    expect(tabCount('Advanced')).toBe(0)
+  })
+})
+
 describe('JobsBoard — opens on the flow-chart view (obj 900675)', () => {
-  it('bare /jobs opens the Workflows tab, titled Workflows', async () => {
+  it('bare /jobs opens the Workflows tab, titled Automations', async () => {
     await mount()
     expect(container.querySelector('[data-testid="workflows-panel"]')).not.toBeNull()
-    expect(container.querySelector('h1, h2')?.textContent).toContain('Workflows')
+    expect(container.querySelector('h1, h2')?.textContent).toContain('Automations')
     expect(window.location.search).toBe('')
   })
 
-  it('the Runs tab shows the lanes and writes ?view=runs', async () => {
+  it('the Scheduled tasks tab shows the lanes and writes ?view=tasks', async () => {
     await mount()
-    clickTab('Runs')
+    clickTab('Scheduled tasks')
     await settle()
     expect(container.querySelector('[data-testid="workflows-panel"]')).toBeNull()
     expect(container.textContent).toContain('Nightly agent job')
-    expect(window.location.search).toContain('view=runs')
+    expect(window.location.search).toContain('view=tasks')
   })
 
   it('names strategy, scheduled task and workflow apart (one word each, glossary)', async () => {
     await mount()
-    expect(container.textContent).toContain('A workflow is a chain of steps')
+    expect(container.textContent).toContain('The tasks and workflows a person or a bot set up to run on their own')
     // The rarer create sits in the menu beside "New workflow" (obj 900807).
     const more = container.querySelector('[data-testid="workflows-create-menu"]') as HTMLElement
     more.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
@@ -168,18 +306,26 @@ describe('JobsBoard — opens on the flow-chart view (obj 900675)', () => {
     await settle()
     expect(document.body.textContent).toContain('New scheduled task')
     expect(document.body.textContent).not.toContain('New strategy job')
-    clickTab('Runs')
+    clickTab('Scheduled tasks')
     await settle()
     expect(container.textContent).toContain('Scheduled tasks')
-    expect(container.textContent).toContain('A task can belong to a strategy')
+    // obj 902559: scheduled tasks no longer belong to strategies.
+    expect(container.textContent).not.toContain('A task can belong to a strategy')
     expect(container.textContent).not.toMatch(/strategy workflow/i)
   })
 
-  it.each([['/jobs?view=jobs'], ['/jobs?kind=agent'], ['/jobs#host-cron'], ['/jobs#queue-auto-start']])('%s still lands on the lanes', async url => {
+  it.each([['/jobs?view=jobs'], ['/jobs?kind=agent']])('%s still lands on the lanes', async url => {
     window.history.replaceState(null, '', url)
     await mount()
     expect(container.querySelector('[data-testid="workflows-panel"]')).toBeNull()
     expect(container.textContent).toContain('Nightly agent job')
+  })
+
+  it.each([['/jobs#host-cron'], ['/jobs#queue-auto-start']])('%s still lands on the System tab', async url => {
+    window.history.replaceState(null, '', url)
+    await mount()
+    expect(container.querySelector('[data-testid="workflows-panel"]')).toBeNull()
+    expect(container.textContent).not.toContain('Nightly agent job')
   })
 })
 
@@ -325,25 +471,95 @@ describe('JobsBoard — workspace counts match the list shown (obj 900868)', () 
     return n
   }
 
-  it('Workflows view with no workflows says All 0, not the run count', async () => {
+  it('Workflows view with no automations says All 0, not the run count', async () => {
     flowsFixture = []
     runsFixture = Array.from({ length: 9 }, (_, i) => run({ id: 100 + i }))
     await mount()
-    expect(container.querySelector('[data-testid="workflows-panel"]')).not.toBeNull()
-    expect(container.textContent).toContain('No workflows yet')
+    expect(container.querySelector('[data-testid="automations-panel"]')).not.toBeNull()
+    expect(container.textContent).toContain('No automations here')
     expect(await wsCount('All')).toBe(0)
     expect(await wsCount('acme')).toBe(0)
   })
 
-  it('Workflows view counts workflow definitions per workspace', async () => {
-    flowsFixture = [FLOW, { ...FLOW, id: 13, slug: 'other', name: 'Other', workspace: 'beta' }]
+  // obj 902559: the Workflows tab lists every automation; each count is the rows shown.
+  const rowsShown = () => container.querySelectorAll('[data-testid^="automation-row-"]').length
+  async function pickWorkspace(label: string) {
+    const trigger = container.querySelector<HTMLElement>('[role="combobox"][aria-label="Workspace"]')!
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      const Ctor = type.startsWith('pointer') ? (globalThis.PointerEvent ?? MouseEvent) : MouseEvent
+      trigger.dispatchEvent(new Ctor(type, { bubbles: true, cancelable: true, button: 0 }))
+    }
+    await settle()
+    const want = label === 'All' ? 'All workspaces' : label
+    ;(Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(o => o.textContent?.trim().startsWith(`${want} (`)))!.click()
+    await settle()
+  }
+
+  it('Workflows view counts automations per workspace and each count equals the rows shown', async () => {
+    automationsFixture = [
+      automation({ id: 'routine:1', name: 'Acme task', status: 'active', next_run_at: '2026-12-08T08:00:00.000Z' }),
+      automation({ id: 'routine:2', name: 'Acme paused' }),
+      automation({ id: 'flow:13', name: 'Beta workflow', kind: 'workflow', workspace: 'beta' }),
+      automation({ id: 'host-cron:operationkit-backup', name: 'Nightly backup', kind: 'host-cron', workspace: null, status: 'active' }),
+    ]
     await mount()
-    expect(await wsCount('All')).toBe(2)
-    expect(await wsCount('acme')).toBe(1)
+    // obj 904937: the server's own job is under Advanced, so it is in no workspace count here.
+    expect(await wsCount('All')).toBe(3)
+    expect(rowsShown()).toBe(3)
+    expect(await wsCount('acme')).toBe(2)
     expect(await wsCount('beta')).toBe(1)
+    for (const [ws, n] of [['acme', 2], ['beta', 1], ['All', 3]] as const) {
+      await pickWorkspace(ws)
+      expect(rowsShown(), ws).toBe(n)
+      expect(await wsCount(ws)).toBe(n)
+    }
   })
 
-  it('Runs view counts the runs of the picked kind only', async () => {
+  it('one header for the page: "X automations · Y active · Z paused", from the same list', async () => {
+    automationsFixture = [
+      automation({ id: 'routine:1', name: 'A', status: 'active' }),
+      automation({ id: 'routine:2', name: 'B' }),
+      automation({ id: 'routine:3', name: 'C', status: 'auto-paused' }),
+    ]
+    await mount()
+    expect(container.textContent).toContain('3 automations · 1 active · 2 paused')
+    // The Scheduled tasks tab says runs, as runs, and keeps the same automation count.
+    clickTab('Scheduled tasks')
+    await settle()
+    expect(container.textContent).toContain('3 automations · 1 active · 2 paused · 3 runs listed below')
+    expect(container.textContent).not.toContain('automated runs')
+    expect(await wsCount('All')).toBe(3)
+  })
+
+  it('the closed filter shows the current count after the lists load (was a stale "(0)" over 6 runs)', async () => {
+    window.history.replaceState(null, '', '/jobs?view=runs')
+    objectivesFixture = []
+    runsFixture = []
+    await mount()
+    const trigger = () => container.querySelector<HTMLElement>('[role="combobox"][aria-label="Workspace"]')!.textContent?.trim()
+    expect(trigger()).toBe('All workspaces (0)')
+    objectivesFixture = [AGENT_JOB, { ...AGENT_JOB, id: 301 }]
+    await mount()
+    expect(container.textContent).toContain('2 runs listed below')
+    expect(trigger()).toBe('All workspaces (2)')
+  })
+
+  it('says "paused or off" when switched-off services are in the list', async () => {
+    automationsFixture = [
+      automation({ id: 'routine:1', name: 'A', status: 'active' }),
+      automation({ id: 'routine:2', name: 'B' }),
+      automation({ id: 'service:kitchen-loop', name: 'Kitchen Loop', kind: 'background-service', workspace: null, status: 'disabled' }),
+    ]
+    // obj 904937: a switched-off service is under Advanced; the default header counts tasks only.
+    await mount()
+    expect(container.textContent).toContain('2 automations · 1 active · 1 paused')
+    expect(container.textContent).not.toContain('paused or off')
+    clickTab('Advanced')
+    await settle()
+    expect(container.textContent).toContain('1 automation · 0 active · 1 paused or off · run by the server itself')
+  })
+
+  it('Scheduled tasks view counts the runs of the picked kind only', async () => {
     window.history.replaceState(null, '', '/jobs?view=runs')
     await mount()
     // 1 agent job + 2 workflow runs

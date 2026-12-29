@@ -38,6 +38,13 @@ vi.mock('./session-intel-pipeline.js', () => ({ queueExtraction: vi.fn() }))
 // recorded by exact name so "cancel stops only the card's own worker" is a
 // checkable assertion rather than a hope.
 const killedTmux: string[] = []
+// obj 902840: the dead branch now retries a first no-output death once with the
+// same session. Record that resume instead of spawning a CLI.
+const resumedSessions: string[] = []
+vi.mock('./session-followup.js', async (orig) => ({
+  ...(await (orig() as Promise<Record<string, unknown>>)),
+  sendFollowUpHeld: (sessionId: string) => { resumedSessions.push(sessionId); return sessionId },
+}))
 vi.mock('./session-control.js', async (orig) => {
   const actual = await (orig() as Promise<Record<string, unknown>>)
   return {
@@ -84,7 +91,7 @@ function seedWorking(opts: { sessionId?: string; workspace?: string } = {}) {
 function cardOf(id: number) {
   return getDb().prepare('SELECT * FROM objectives WHERE id = ?').get(id) as {
     status: string; session_id: string | null; ai_review_verdict: string | null
-    ai_review_findings: string | null; has_blockers: number
+    ai_review_findings: string | null; blocked_reason: string | null; stop_detail: string | null; has_blockers: number
   }
 }
 
@@ -137,12 +144,14 @@ describe('G12 — running wall-clock ceiling, enforced on the live poller branch
     const card = cardOf(id)
     // Human review semantics preserved: blocked for a person, NOT auto-done.
     expect(card.status).toBe('review')
-    expect(card.ai_review_verdict).toBe('blocked')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(card.ai_review_verdict).toBeNull()
+    expect(card.blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
     expect(card.has_blockers).toBe(1)
-    expect(card.ai_review_findings).toContain('Wall-clock ceiling reached')
-    expect(card.ai_review_findings).toContain('1500s')   // the measured number
-    expect(card.ai_review_findings).toContain('600s')    // against the configured one
-    expect(card.ai_review_findings).toContain('ENFORCES')
+    expect(card.stop_detail).toContain('Wall-clock ceiling reached')
+    expect(card.stop_detail).toContain('1500s')   // the measured number
+    expect(card.stop_detail).toContain('600s')    // against the configured one
+    expect(card.stop_detail).toContain('ENFORCES')
 
     // It tore down only what this card owns, exactly once, and said so.
     expect(killedTmux).toEqual([sessionId])
@@ -273,7 +282,7 @@ describe('the dollar guarantee is separated from the time guarantee', () => {
     // It fires only once something explicitly records an estimate.
     recordSpend(getDb(), id, { usd: 2 })
     expect(await enforceRunningCeiling(cardRow(id))).toBe(true)
-    expect(cardOf(id).ai_review_findings).toContain('Cost ceiling reached')
+    expect(cardOf(id).stop_detail).toContain('Cost ceiling reached')
   })
 })
 
@@ -381,9 +390,10 @@ describe('dead-branch recovery teardown releases only owned resources, exactly o
     writeNoOutputTranscript(own.sessionId)
     writeNoOutputTranscript(neighbour.sessionId)
 
-    // Death 1 is below the bound: the existing respawn machinery owns it, so
-    // there must be NO teardown and NO kill yet.
-    expect(await handleDeadSessionOutcome(cardRow(own.id))).toBe(false)
+    // Death 1 is below the bound: one automatic retry with the same session
+    // (obj 902840), so there must be NO teardown and NO kill yet.
+    expect(await handleDeadSessionOutcome(cardRow(own.id))).toBe(true)
+    expect(resumedSessions).toContain(own.sessionId)
     expect(killedTmux).toEqual([])
     expect(teardownRows(own.id)).toHaveLength(0)
     expect(getAttempts(getDb(), own.id, 'noop_respawn')).toBe(1)
@@ -415,7 +425,9 @@ describe('dead-branch recovery teardown releases only owned resources, exactly o
     // Human review semantics preserved: blocked for a person, not silently done.
     const card = cardOf(own.id)
     expect(card.status).toBe('review')
-    expect(card.ai_review_verdict).toBe('blocked')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(card.ai_review_verdict).toBeNull()
+    expect(card.blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
     expect(card.has_blockers).toBe(1)
     expect(card.session_id).toBeNull()
   })
@@ -425,7 +437,7 @@ describe('dead-branch recovery teardown releases only owned resources, exactly o
     const neighbour = seedLeasedWorker()
     writeNoOutputTranscript(own.sessionId)
 
-    expect(await handleDeadSessionOutcome(cardRow(own.id))).toBe(false) // attempt 1
+    expect(await handleDeadSessionOutcome(cardRow(own.id))).toBe(true) // attempt 1: retried
 
     // The restart, as it really happens: every module-level Map is reconstructed
     // empty by a redeploy. Nothing that follows may depend on one.
@@ -458,13 +470,15 @@ describe('dead-branch recovery teardown releases only owned resources, exactly o
     }
     expect(teardownRows(own.id).filter(r => r.reason === `dead-no-output:${own.sessionId}`)).toHaveLength(1)
     expect(killedTmux).toEqual([own.sessionId]) // still exactly one kill in total
-    expect(cardOf(own.id).ai_review_verdict).toBe('blocked')
+    // obj 904958: never an AI review verdict. (The test's own re-arm to `working` spends the stop reason, as any restart does.)
+    expect(cardOf(own.id).ai_review_verdict).toBeNull()
+    expect(cardOf(own.id).blocked_reason ?? null).toBeNull()
   })
 
   it('retry accounting stays BOUNDED: a respawned session never refills the budget', async () => {
     const own = seedLeasedWorker()
     writeNoOutputTranscript(own.sessionId)
-    expect(await handleDeadSessionOutcome(cardRow(own.id))).toBe(false) // attempt 1
+    expect(await handleDeadSessionOutcome(cardRow(own.id))).toBe(true) // attempt 1: retried
     expect(await handleDeadSessionOutcome(cardRow(own.id))).toBe(true)  // attempt 2 → bound
 
     // A respawn gives the card a NEW session id. The attempt counter is keyed on
@@ -479,7 +493,9 @@ describe('dead-branch recovery teardown releases only owned resources, exactly o
 
     expect(await handleDeadSessionOutcome(cardRow(own.id))).toBe(true)
     expect(getAttempts(getDb(), own.id, 'noop_respawn')).toBeGreaterThanOrEqual(MAX_NOOP_RESPAWNS)
-    expect(cardOf(own.id).ai_review_verdict).toBe('blocked')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(cardOf(own.id).ai_review_verdict).toBeNull()
+    expect(cardOf(own.id).blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
 
     // The new death gets its OWN ledger row (a distinct resource was released),
     // and that row killed the respawned tmux — not the original one twice.

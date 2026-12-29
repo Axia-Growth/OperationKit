@@ -83,6 +83,25 @@ describe('FilterDropdown on UI SDK Popover', () => {
     await vi.waitFor(() => expect(isOpen()).toBe(false))
   })
 
+  // obj 904935: one placement for every dropdown built on this.
+  it('opens directly under its trigger, lined up with its left edge, unless told otherwise', async () => {
+    await render(<Harness onPick={vi.fn()} />)
+    await click(trigger())
+    expect(panel()!.getAttribute('data-dropdown-side')).toBe('bottom')
+    expect(panel()!.getAttribute('data-dropdown-align')).toBe('start')
+    // The panel is the element right after its trigger (top layer, no portal elsewhere).
+    expect(trigger().parentElement!.contains(panel())).toBe(true)
+  })
+
+  it('a caller may still ask for another side or alignment', async () => {
+    await render(
+      <FilterDropdown label="Status" value="9 cards" side="right" align="right">{() => <div>rows</div>}</FilterDropdown>,
+    )
+    await click(trigger())
+    expect(panel()!.getAttribute('data-dropdown-side')).toBe('right')
+    expect(panel()!.getAttribute('data-dropdown-align')).toBe('end')
+  })
+
   it('options say which one is selected', async () => {
     await render(<Harness onPick={vi.fn()} />)
     await click(trigger())

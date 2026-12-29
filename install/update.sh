@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
 # install/update.sh — move an Operation Kit install to newer code, safely.
 #
-#   sudo bash install/update.sh --config client.conf [--ref main|<branch>|<tag>|<sha>]
+#   sudo bash install/update.sh [--config client.conf] [--ref main|<branch>|<tag>|<sha>]
 #        [--remote origin] [--skip-backup] [--dry-run] [-- <extra install.sh options>]
+#   sudo bash install/update.sh --check      # what is new? changes nothing
+#
+# --config defaults to client.conf in the code folder (/opt/operationkit-src/client.conf
+# on a standard install), so the whole update is: sudo bash install/update.sh
+# --check fetches and lists the newer changes waiting on --ref, and the command to
+# install them. It backs nothing up, builds nothing and restarts nothing.
 #
 # In order:
+#   0. checks there is room on the disk for the backup and the new images
+#      (DEPLOY_MIN_FREE_GB, default 10); with too little it stops before changing
+#      anything and says how much is free, how much is needed and what is using it
 #   1. backs up the database (SQLite online backup, integrity-checked), the seat
 #      logins (cc-accounts), secrets/stack.env and client.conf into
-#      INSTALL_DIR/backups/pre-update-<UTC time>/   (install/backup.sh)
+#      INSTALL_DIR/backups/pre-update-<UTC time>/   (install/backup.sh), then
+#      removes all but the newest BACKUP_KEEP_PRE_UPDATE (default 2) finished ones
 #   2. tags the running images operationkit-app:pre-update-<time>,
 #      ok-jail:pre-update-<time> and ok-jail-browser:pre-update-<time> (the card
 #      browser sandbox), so the old version can be started again
@@ -23,19 +33,30 @@
 #      brought into line here. Every step is idempotent and looks its object up
 #      before touching it, so an install that is already correct is unchanged.
 #   5. reports the PINNED Playwright/Chromium versions now running and how to
-#      move them on their own when a browser advisory lands between releases
+#      move them on their own when a browser advisory lands between releases,
+#      and runs the card browser smoke test (open a page, read its title). An
+#      install that had no card-browser container gets one from step 4 (plain
+#      `docker compose up -d`); its saved logins live in the app's data folder
+#      (card-browser/), which an update never touches
 #   6. shows which nightly backup this server really runs (install/backup.sh
 #      status): schedule, off-site target, how home is kept, the age of the
 #      newest nightly folder, and any hand-made backup job still beside it
+#   Holds the server's deploy lock for the whole run (install/lib.sh ok_deploy_lock),
+#   so it never overlaps Dev's deploy or the delivery loop's host deploy watcher;
+#   step 4 also (re)installs that watcher (ok-loop-deploy.*, obj 902638).
 #   7. prints the exact rollback steps (also on failure). Those cover the code,
 #      the images and the database. The Cloudflare side is rolled back with its
 #      own commands, which are printed at the end of the run.
-# Nothing in INSTALL_DIR is deleted. Re-running is safe.
+# Nothing in INSTALL_DIR is deleted except old pre-update / pre-restore folders in
+# INSTALL_DIR/backups beyond the kept count (never the newest finished one, never
+# the one this run took). Re-running is safe.
 set -euo pipefail
 # shellcheck source=install/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=install/card-browser-lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/card-browser-lib.sh"
 
-CONFIG=; REF=main; REMOTE=origin; SKIP_BACKUP=0
+CONFIG=; REF=main; REMOTE=origin; SKIP_BACKUP=0; CHECK_ONLY=0
 INSTALL_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,20 +64,23 @@ while [ $# -gt 0 ]; do
     --ref) shift; REF=${1:-} ;;
     --remote) shift; REMOTE=${1:-} ;;
     --skip-backup) SKIP_BACKUP=1 ;;
+    --check) CHECK_ONLY=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --) shift; INSTALL_ARGS=("$@"); break ;;
-    -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
   shift
 done
-[ -n "$CONFIG" ] || die "--config <file> is required"
-[ -f "$CONFIG" ] || die "config file not found: $CONFIG"
-CONFIG=$(cd "$(dirname "$CONFIG")" && pwd)/$(basename "$CONFIG")
-[[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || die "--ref looks wrong: '$REF'"
-export DRY_RUN
-conf_load "$CONFIG"; conf_validate; ok_paths
-require_root
+# Any stop from here on ends with a plain "where it stopped, what to do next" box
+# (install/lib.sh ok_fail_help, obj 904177).
+trap 'rc=$?; [ "$rc" -eq 0 ] || ok_fail_help update "$rc"' EXIT
+[[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || die "--ref looks wrong: '$REF' (use a branch, tag or commit, for example main or v1.4.0)"
+# The standard install keeps client.conf in the code folder (INSTALL.md step 4).
+if [ -z "$CONFIG" ] && [ -f "$OK_REPO_DIR/client.conf" ]; then
+  CONFIG=$OK_REPO_DIR/client.conf
+  [ "$CHECK_ONLY" -eq 1 ] || log "Using the config file $CONFIG"
+fi
 
 # git as the owner of the code folder (root-owned objects in a user's clone
 # would break that user's next `git pull`); safe.directory covers the rest.
@@ -69,8 +93,72 @@ g() {
   fi
 }
 
+# ── --check: what is new? (obj 904177) ────────────────────────────────────────
+# Read-only apart from git's own fetch: no backup, no build, no restart, no lock.
+if [ "$CHECK_ONLY" -eq 1 ]; then
+  step "Is a newer version of Operation Kit available?"
+  cur=$(g rev-parse HEAD 2>/dev/null) || die "the code folder $OK_REPO_DIR is not a git checkout, so there is nothing to compare. Re-clone it as INSTALL.md step 3 says."
+  g fetch --quiet --tags "$REMOTE" "$REF" 2>/dev/null \
+    || die "could not get '$REF' from $REMOTE ($(g remote get-url "$REMOTE" 2>/dev/null | sed -E 's#://[^/@]*@#://#' || echo 'no such remote')). Check the server can reach GitHub (curl -sI https://github.com), then try again."
+  new=$(g rev-parse 'FETCH_HEAD^{commit}')
+  n=$(g rev-list --count "$cur..$new")
+  log "  running now:  $(cut -c1-12 <<<"$cur") ($(g log -1 --format=%cs "$cur"))"
+  log "  newest $REF: $(cut -c1-12 <<<"$new") ($(g log -1 --format=%cs "$new"))"
+  if [ "$n" -eq 0 ]; then
+    log "  You are up to date. Nothing to do."
+    exit 0
+  fi
+  log "  $n newer change(s) are waiting. The newest ones:"
+  g log --no-merges --format='    %cs  %s' -n 15 "$cur..$new" | cut -c1-120
+  [ "$n" -le 15 ] || log "    … and $((n - 15)) more (the full list: CHANGELOG.md in the repository)"
+  log ""
+  log "  To install them (backs up first, then rebuilds; about 10 minutes; do it when no cards are running):"
+  log "    sudo bash $OK_LIB_DIR/update.sh$([ -n "$CONFIG" ] && [ "$CONFIG" != "$OK_REPO_DIR/client.conf" ] && echo " --config $CONFIG")$([ "$REF" = main ] || echo " --ref $REF")"
+  exit 0
+fi
+
+[ -n "$CONFIG" ] || die "no config file: pass --config <file>, or keep it at $OK_REPO_DIR/client.conf (where INSTALL.md step 4 puts it)"
+[ -f "$CONFIG" ] || die "config file not found: $CONFIG"
+CONFIG=$(cd "$(dirname "$CONFIG")" && pwd)/$(basename "$CONFIG")
+export DRY_RUN
+conf_load "$CONFIG"; conf_validate; ok_paths
+require_root
+# One code change at a time on this server (obj 902638): a person's update, Dev's
+# deploy and the delivery loop's host deploy watcher share this lock. Held for the
+# whole run; the deploy runners that call this file already hold it.
+[ "$DRY_RUN" -eq 1 ] || ok_deploy_lock 8
+
+# ── 0. Room on the disk (obj 902829) ──────────────────────────────────────────
+# Checked before anything is changed or read from git: an update that runs out of
+# disk fails late (at verify) and its rollback then needs room too. Needed: the
+# pre-update backup (about the size of the last one) plus DEPLOY_MIN_FREE_GB for the
+# images built beside the old ones. Too little = stop here, exit code 28, with what
+# is free and what is needed.
+step "Disk space"
+RESERVE_GB=$(conf DEPLOY_MIN_FREE_GB 10)
+if [ "$DRY_RUN" -eq 1 ]; then
+  log "  [dry-run] would check the free disk space (pre-update backup + ${RESERVE_GB} GB for new images)"
+else
+  need_backup=0
+  [ "$SKIP_BACKUP" -eq 1 ] || need_backup=$(ok_backup_estimate_bytes "$OK_DIR/backups" pre-update "$OK_STATE" none)
+  need_images=$((10#$RESERVE_GB * OK_GIB))
+  docker_root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || true); [ -d "${docker_root:-}" ] || docker_root=/var/lib/docker
+  what="to update safely ($(ok_human_bytes "$need_backup") for the pre-update backup + ${RESERVE_GB} GB for the new images)"
+  if [ -d "$docker_root" ] && [ "$(stat -c %d "$docker_root" 2>/dev/null)" != "$(stat -c %d "$OK_DIR" 2>/dev/null)" ]; then
+    # Docker keeps its images on another disk: each disk needs its own share.
+    ok_space_check "$OK_DIR" $((need_backup + OK_GIB)) "$what" "$OK_DIR"
+    ok_space_check "$docker_root" "$need_images" "$what" "$OK_DIR"
+  else
+    ok_space_check "$OK_DIR" $((need_backup + need_images)) "$what" "$OK_DIR"
+  fi
+  log "  disk: $(ok_human_bytes "$(ok_free_bytes "$OK_DIR")") free, enough for this update"
+fi
+
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 OLD_SHA=$(g rev-parse HEAD)
+# Checked before the backup so a blocked update stops before it does any work.
+[ -z "$(g status --porcelain --untracked-files=no)" ] \
+  || die "the code folder $OK_REPO_DIR has local edits to tracked files, so the new code cannot be put in place. Nothing was changed. See which files: git -C $OK_REPO_DIR status. Keep a copy of anything you need, then undo the edits (git -C $OK_REPO_DIR checkout -- <file>) and run the update again."
 BACKUP_DIR=$OK_DIR/backups/pre-update-$TS
 GIT_AS=""; [ "$REPO_OWNER" = root ] || GIT_AS="sudo -u $REPO_OWNER "
 
@@ -121,13 +209,11 @@ done
 
 # ── 3. Code ───────────────────────────────────────────────────────────────────
 step "Fetch $REF from $REMOTE"
-[ -z "$(g status --porcelain --untracked-files=no)" ] \
-  || die "the code folder $OK_REPO_DIR has local edits to tracked files — commit or discard them first (git status)"
 if [ "$DRY_RUN" -eq 1 ]; then
   log "  [dry-run] git fetch $REMOTE $REF && git checkout --detach FETCH_HEAD"
   NEW_SHA=$OLD_SHA
 else
-  g fetch --quiet --tags "$REMOTE" "$REF" || die "could not fetch '$REF' from $REMOTE ($(g remote get-url "$REMOTE" 2>/dev/null || echo 'no such remote'))"
+  g fetch --quiet --tags "$REMOTE" "$REF" || die "could not get '$REF' from $REMOTE ($(g remote get-url "$REMOTE" 2>/dev/null | sed -E 's#://[^/@]*@#://#' || echo 'no such remote')). Nothing was changed except the backup. Check the server can reach GitHub (curl -sI https://github.com) and that '$REF' exists, then run the update again."
   NEW_SHA=$(g rev-parse 'FETCH_HEAD^{commit}')
   g checkout --quiet --detach "$NEW_SHA"
   log "  now at $(cut -c1-12 <<<"$NEW_SHA")$([ "$NEW_SHA" = "$OLD_SHA" ] && echo ' (no change — re-installing anyway)')"
@@ -138,7 +224,8 @@ step "Re-run the installer (./install.sh at the repo root)"
 i_args=(--config "$CONFIG")
 local_mode && i_args+=(--skip-cloudflare)
 [ "$DRY_RUN" -eq 1 ] && i_args+=(--dry-run)
-if ! bash "$OK_REPO_DIR/install.sh" "${i_args[@]}" "${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}"; then
+# 8>&-: the deploy lock stays with this script, never with a process install.sh leaves running.
+if ! bash "$OK_REPO_DIR/install.sh" "${i_args[@]}" "${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}" 8>&-; then
   warn "the installer failed on the new code — the site may be down"
   rollback_help
   exit 1
@@ -156,10 +243,16 @@ if [ "$DRY_RUN" -eq 1 ]; then
 else
   if bstat=$(app_internal GET /api/internal/install/browser-status 2>/dev/null); then
     log "  now running Playwright $(jq -r '.pins.playwright' <<<"$bstat") / Chromium $(jq -r '.pins.chromium' <<<"$bstat") (@playwright/mcp $(jq -r '.pins.playwright_mcp' <<<"$bstat"))"
-    log "  sandbox: $(jq -r 'if .sandbox then "on" else "OFF" end' <<<"$bstat"); egress guard: $(jq -r 'if .egress_guard.running then "running" else "NOT RUNNING" end' <<<"$bstat")"
+    log "  sandbox: $(jq -r 'if .sandbox then "on" else "OFF" end' <<<"$bstat"); egress guard: $(jq -r 'if .mode == "container" then "in the card-browser container" elif .egress_guard.running then "running" else "NOT RUNNING" end' <<<"$bstat")"
     while IFS= read -r w; do [ -z "$w" ] || warn "  card browser: $w"; done < <(jq -r '.warnings[]?' <<<"$bstat")
   else
     log "  (could not read the browser status from the app — run install/verify.sh)"
+  fi
+  if smoke=$(app_internal POST /api/internal/install/browser-smoke 2>/dev/null); then
+    if line=$(ok_cb_smoke_report "$smoke"); then log "  $line"; else warn "  $line"; fi
+    if line=$(ok_cb_saved_logins_report "$smoke"); then log "  $line"; else warn "  $line"; fi
+  else
+    warn "  could not run the card browser smoke test — run install/verify.sh"
   fi
   log "  To check whether a newer browser has shipped:"
   log "    npm view playwright version && npm view @playwright/mcp version"

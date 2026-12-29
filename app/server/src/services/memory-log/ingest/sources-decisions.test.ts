@@ -237,6 +237,7 @@ describe('standing outcome rules → rule events', () => {
     rules.recordRule(db, 'alpha', {
       uid: 'bot-profile:1', occurred_at: new Date().toISOString(), text: 'Skip screenshots on backend PRs',
       subject: src.outcomeRuleSubject(saved.rule.id), raw_ref: 'kb:workspaces/alpha/bots/operation-kit-dev/profile.md',
+      why: 'Backend PRs have no screen to show.', // obj 904956: a bot rule must say why
     }, { kind: 'bot', slug: 'operation-kit-dev' })
     const r = rules.effectiveRules('alpha')
     expect(r.effective.map(v => [v.text, v.author])).toEqual([['Screenshots on every PR', 'owner']])

@@ -2,7 +2,7 @@
 
 > Placeholder business context. Replace this entire file with your own.
 
-**Acme** is a fictional demo company used to illustrate how a Command Center
+**Acme** is a fictional demo company used to illustrate how an Operation Kit
 workspace is organized. There is no real business behind it.
 
 ## What this workspace is for

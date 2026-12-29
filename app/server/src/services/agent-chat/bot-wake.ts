@@ -19,11 +19,16 @@
 //
 // Retry: no AI seat / a provider error → back to 'pending' with a backoff
 // (30s, 2m, 10m); after the last attempt → 'failed' and the sender's chat is
-// told. A reply never wakes anybody, so one message = at most one wake.
+// told. One message = at most one wake of its recipient. Since obj 902860 the
+// reply may then wake the bot that ASKED, once, in the chat lane the message was
+// sent from, under the guardrails in bot-reply-wakes.ts (opt-in at send, never
+// for a loop message, a chain cap and a rate guard). The wake runs in
+// bot-reply-wake.ts; this file only queues it.
 import { getDb } from '../../db/index.js'
 import { sqlTime } from '../../lib/sqlite-util.js'
 import { frameAndScan } from '../injection-telemetry.js'
 import { enqueueLoopWake } from './loop-wakes.js'
+import { enqueueReplyWake } from './bot-reply-wakes.js'
 import { frameLoopProse } from '../loops/prompt.js'
 import { activeHelpers, loopsEnabled, postLoopUpdate } from '../loops/index.js'
 import { formatLoopId, LOOP_UPDATE_MAX_CHARS, type LoopRow } from '../../../../shared/loops.js'
@@ -412,6 +417,8 @@ async function wake(msg: BotMessage, conversation: BotConversation, opts: DrainO
     bot_message_id: r.id,
   })
   noteReplyOnLoop(msg, conversation, recipient.slug, userId, r)
+  // obj 902860: outside a loop, the reply wakes the asking bot once so it carries on.
+  enqueueReplyWake(msg, r, { now: now(), aboutLoop: !!loopOfMessage(msg, conversation) })
   auditBotMessage('bot_message_delivered', `${recipient.name} answered ${sender} (bot conversation #${conversation.id})`, {
     workspace: conversation.workspace,
     conversation_id: conversation.id,

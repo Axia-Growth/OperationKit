@@ -27,10 +27,27 @@
  * `last_confirmed` is NULL = unknown — never back-filled with created_at or
  * today (a date we do not know is not invented).
  *
+ * obj 902671: a pending proposal can be REVISED in place by the bot that made
+ * it, after the person replies to it in the chat. Three additive, nullable
+ * columns on `outcome_proposals` record that: `revised_at` (when the bot last
+ * replaced the content), `revision_count` and `revision_note` (the bot's one
+ * line on what changed). NULL = never revised. A revision never changes
+ * `status`: only the person's Approve click files anything.
+ *
+ * obj 904926: a clear, specific request is FILED AND STARTED from the person's
+ * first message (`propose_outcome` with `start_now`), with no approval click.
+ * Five additive, nullable columns on `outcome_proposals` record that and what
+ * the person did afterwards: `start_mode` (`'file_and_start'`; NULL = filed by
+ * the person's Approve click, as before), `edited_at` / `edit_count` (the
+ * person edited the filed cards from the chat panel) and `stopped_at` /
+ * `stopped_by` (the person pressed Stop on the panel). `status` keeps its four
+ * values: a filed-and-started proposal is `approved`, exactly like a clicked one.
+ *
  * Both tables hold free text a bot or person typed, so they are in
  * SCRUBBED_TABLES (a secret-shaped value never lands in them).
  */
 import type Database from 'better-sqlite3'
+import { RULE_SUNSET_STARTED_SETTING } from '../../../../shared/memory-log.js'
 
 export function initOutcomeIntakeSchema(db: Database.Database): void {
   db.exec(`
@@ -69,7 +86,50 @@ export function initOutcomeIntakeSchema(db: Database.Database): void {
   for (const col of OUTCOME_RULE_REASON_COLUMNS) {
     if (!cols.has(col)) db.exec(`ALTER TABLE outcome_rules ADD COLUMN ${col} TEXT`)
   }
+  // obj 904956: additive, nullable. `ends_at` = when a rule no person saved stops applying
+  // (NULL on every rule a person saved: those do not end). `renewed_by` = the user who last
+  // renewed it. No existing row is changed here.
+  for (const [col, type] of OUTCOME_RULE_SUNSET_COLUMNS) {
+    if (!cols.has(col)) db.exec(`ALTER TABLE outcome_rules ADD COLUMN ${col} ${type}`)
+  }
+  // The moment this change was first deployed, written ONCE. A bot / worker / system rule
+  // saved before it has no end date of its own: its window is counted from here, never
+  // from an invented past date (services/memory-log/rules.ts `legacyRuleEndsAt`).
+  try {
+    db.prepare(`INSERT OR IGNORE INTO settings (key, value) VALUES ('${RULE_SUNSET_STARTED_SETTING}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`).run()
+  } catch { /* no settings table yet (a bare test database): such rules simply do not end */ }
+  // obj 902671: additive, nullable. Existing rows keep NULL (= never revised).
+  const pcols = new Set((db.prepare('PRAGMA table_info(outcome_proposals)').all() as { name: string }[]).map(c => c.name))
+  for (const [col, type] of OUTCOME_PROPOSAL_REVISION_COLUMNS) {
+    if (!pcols.has(col)) db.exec(`ALTER TABLE outcome_proposals ADD COLUMN ${col} ${type}`)
+  }
+  // obj 904926: additive, nullable. Existing rows keep NULL (= filed by an Approve click, never edited or stopped).
+  for (const [col, type] of OUTCOME_PROPOSAL_FILED_COLUMNS) {
+    if (!pcols.has(col)) db.exec(`ALTER TABLE outcome_proposals ADD COLUMN ${col} ${type}`)
+  }
 }
+
+/** The file-and-start columns obj 904926 added to `outcome_proposals` (all nullable). */
+export const OUTCOME_PROPOSAL_FILED_COLUMNS = [
+  ['start_mode', 'TEXT'],
+  ['edited_at', 'TEXT'],
+  ['edit_count', 'INTEGER'],
+  ['stopped_at', 'TEXT'],
+  ['stopped_by', 'INTEGER'],
+] as const
+
+/** The revision columns obj 902671 added to `outcome_proposals` (all nullable). */
+export const OUTCOME_PROPOSAL_REVISION_COLUMNS = [
+  ['revised_at', 'TEXT'],
+  ['revision_count', 'INTEGER'],
+  ['revision_note', 'TEXT'],
+] as const
+
+/** The end-date columns obj 904956 added to `outcome_rules` (all nullable). */
+export const OUTCOME_RULE_SUNSET_COLUMNS = [
+  ['ends_at', 'TEXT'],
+  ['renewed_by', 'INTEGER'],
+] as const
 
 /** The reason columns obj 902361 added to `outcome_rules` (all nullable TEXT). */
 export const OUTCOME_RULE_REASON_COLUMNS = ['why', 'revisit', 'last_confirmed'] as const

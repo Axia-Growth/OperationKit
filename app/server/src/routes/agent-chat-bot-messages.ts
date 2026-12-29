@@ -13,12 +13,20 @@
  *
  * A conversation outside the caller's workspaces is a 404 — identical to one
  * that does not exist, so the route is not an existence oracle.
+ *
+ * Multiplayer agents switch on (card #903033): on top of the workspace, the
+ * caller needs at least viewer level on ONE of the two bots. A Private agent's
+ * bot-to-bot threads are then its owner's (an install admin no longer reads
+ * them, spec §12.1), and a removed member loses them at once. Switch off:
+ * unchanged.
  */
 import { Router } from 'express'
 import type { AuthRequest } from '../middleware/auth.js'
 import { getUserWorkspaces } from '../middleware/workspace.js'
 import { getDb } from '../db/index.js'
 import type { BotConversationEntry } from '@operationkit/shared'
+import { multiplayerAgentsEnabled } from '../services/agent-chat/agent-access.js'
+import { callerMayUseAgent } from './agent-chat-access.js'
 import { conversationInScope, conversationMessages, listConversations, type BotMessage } from '../services/agent-chat/bot-messaging.js'
 
 const router: Router = Router()
@@ -37,6 +45,12 @@ function refuseApiKey(req: AuthRequest, res: import('express').Response): boolea
   return false
 }
 
+/** Switch on: the caller may read a conversation only through one of its two bots. */
+function mayReadConversation(req: AuthRequest, c: { initiator_slug: string; recipient_slug: string }): boolean {
+  if (!multiplayerAgentsEnabled()) return true
+  return callerMayUseAgent(req, c.initiator_slug, 'viewer') || callerMayUseAgent(req, c.recipient_slug, 'viewer')
+}
+
 const SLUG_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/i
 
 router.get('/bot-conversations', (req: AuthRequest, res) => {
@@ -46,7 +60,13 @@ router.get('/bot-conversations', (req: AuthRequest, res) => {
     res.status(400).json({ error: 'bot must be a bot slug' })
     return
   }
-  const conversations = listConversations({ workspaces: callerScope(req), bot, limit: Number(req.query.limit) || 50 })
+  const limit = Number(req.query.limit) || 50
+  if (!multiplayerAgentsEnabled()) {
+    res.json({ conversations: listConversations({ workspaces: callerScope(req), bot, limit }) })
+    return
+  }
+  const wanted = Math.min(200, Math.max(1, Math.trunc(limit)))
+  const conversations = listConversations({ workspaces: callerScope(req), bot, limit: 200 }).filter(c => mayReadConversation(req, c)).slice(0, wanted)
   res.json({ conversations })
 })
 
@@ -85,7 +105,7 @@ function publicEntry(m: BotMessage, names: Map<number, string>): BotConversation
 router.get('/bot-conversations/:id', (req: AuthRequest, res) => {
   if (refuseApiKey(req, res)) return
   const c = conversationInScope(Math.trunc(Number(req.params.id)), callerScope(req))
-  if (!c) {
+  if (!c || !mayReadConversation(req, c)) {
     res.status(404).json({ error: 'Bot conversation not found' })
     return
   }

@@ -6,7 +6,7 @@ This is a specific, secondary integration pattern built on top of the core board
 
 ## How it works
 
-1. Generate an API key from Settings → You (`cc_live_…` prefix). It is shown once.
+1. Generate an API key from Settings → API & MCP (`cc_live_…` prefix). It is shown once.
 2. Give the key to whichever assistant you want acting as a project-management layer, along with the portable prompt (`docs/api/AGENT-PROMPT.md` in the repo).
 3. Every call authenticates as `Authorization: Bearer <key>`.
 4. The machine-readable API spec is self-describing: `GET /api/openapi.json`.

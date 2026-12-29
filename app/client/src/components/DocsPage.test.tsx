@@ -51,6 +51,8 @@ let root: Root
 
 beforeEach(() => {
   calls.length = 0
+  window.localStorage.clear()
+  window.history.replaceState(null, '', '/knowledge')
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -80,15 +82,73 @@ describe('DocsPage — one knowledge base', () => {
   })
 })
 
-describe('Memory views (obj 902314; graph since obj 900674)', () => {
-  it('opens on the graph tab, viewing as the owner', async () => {
+describe('Memory views (obj 902314; graph since obj 900674; notes list first since obj 904937)', () => {
+  it('opens on the notes list, with the graph one click away', async () => {
     flushSync(() => { root.render(<DocsPage workspace="acme" />) })
     await settle()
     expect(container.querySelector('h1')?.textContent).toBe('Memory')
-    expect(container.querySelector('[data-testid="kb-graph"]')?.textContent).toBe('graph of acme as owner')
-    expect(tab('Graph')!.getAttribute('aria-selected')).toBe('true')
+    expect(tab('Notes')!.getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelector('[data-testid="kb-notes"]')?.textContent).toBe('notes of acme')
+    expect(container.querySelector('[data-testid="kb-graph"]')).toBeNull()
     expect([...container.querySelectorAll('[role="tab"]')].map(t => t.textContent?.trim())).toEqual(['Notes', 'Graph', 'Tags & access'])
     expect(container.textContent).not.toMatch(/No page open/)
+    // A bare visit leaves the address alone.
+    expect(window.location.search).toBe('')
+
+    flushSync(() => { tab('Graph')!.click() })
+    await settle()
+    expect(tab('Graph')!.getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelector('[data-testid="kb-graph"]')?.textContent).toBe('graph of acme as owner')
+    expect(container.querySelector('[data-testid="kb-notes"]')).toBeNull()
+    expect(window.location.search).toBe('?view=graph')
+  })
+
+  it('a direct link to the graph opens the graph, and does not change what is remembered', async () => {
+    window.history.replaceState(null, '', '/knowledge?view=graph')
+    flushSync(() => { root.render(<DocsPage workspace="acme" />) })
+    await settle()
+    expect(tab('Graph')!.getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelector('[data-testid="kb-graph"]')?.textContent).toBe('graph of acme as owner')
+    expect(container.querySelector('[data-testid="kb-notes"]')).toBeNull()
+    expect(window.localStorage.getItem('cc-memory-view')).toBeNull()
+  })
+
+  it('remembers the view picked last: the graph, then back to the list', async () => {
+    flushSync(() => { root.render(<DocsPage workspace="acme" />) })
+    await settle()
+    flushSync(() => { tab('Graph')!.click() })
+    await settle()
+    expect(window.localStorage.getItem('cc-memory-view')).toBe('graph')
+
+    // A later bare visit (new page load) opens the graph.
+    flushSync(() => { root.unmount() })
+    window.history.replaceState(null, '', '/knowledge')
+    root = createRoot(container)
+    flushSync(() => { root.render(<DocsPage workspace="acme" />) })
+    await settle()
+    expect(tab('Graph')!.getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelector('[data-testid="kb-graph"]')).not.toBeNull()
+
+    // Picking Notes is remembered the same way.
+    flushSync(() => { tab('Notes')!.click() })
+    await settle()
+    expect(window.localStorage.getItem('cc-memory-view')).toBe('notes')
+    flushSync(() => { root.unmount() })
+    window.history.replaceState(null, '', '/knowledge')
+    root = createRoot(container)
+    flushSync(() => { root.render(<DocsPage workspace="acme" />) })
+    await settle()
+    expect(tab('Notes')!.getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelector('[data-testid="kb-notes"]')).not.toBeNull()
+  })
+
+  it('a link to the notes list wins over a remembered graph', async () => {
+    window.localStorage.setItem('cc-memory-view', 'graph')
+    window.history.replaceState(null, '', '/knowledge?view=notes')
+    flushSync(() => { root.render(<DocsPage workspace="acme" />) })
+    await settle()
+    expect(tab('Notes')!.getAttribute('aria-selected')).toBe('true')
+    expect(container.querySelector('[data-testid="kb-graph"]')).toBeNull()
   })
 
   it('Tags & access shows who can see what; Notes shows the notes list beside the page tree', async () => {

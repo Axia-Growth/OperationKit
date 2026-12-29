@@ -121,7 +121,7 @@ change.
 | Remote MCP servers | DCR `/.well-known/oauth-authorization-server`, registration; MCP JSON-RPC | fetch (`fetchImpl`) | per connection URL | `connectors/dcr-client.ts`, `mcp-servers/mcp-client.ts` |
 | Cloudflare API | `/accounts`, `/accounts/{a}/access/apps`, `…/policies` | fetch (`fetchImpl`) | none in the server; **`CF_API_BASE`** in `install/cloudflare.sh` | `lib/cf-access-policy.ts`, `lib/cf-access.ts`, `dev-ops/host-runner.sh` |
 | Backblaze B2 / backups | `b2api/v2/b2_authorize_account`, then S3 through restic | curl / restic (install scripts, not the server) | **`OK_B2_API_BASE`** | `install/b2-setup.sh`, `install/backup.sh` |
-| Outbound Command Center webhooks | POST to a user URL with `X-CC-Signature` | `pinnedHttpsPost` (`setAgentWebhookFetch`) | per subscription | `agent-webhooks.ts` |
+| Outbound Operation Kit webhooks | POST to a user URL with `X-CC-Signature` | `pinnedHttpsPost` (`setAgentWebhookFetch`) | per subscription | `agent-webhooks.ts` |
 | Email | Resend `/emails`, Postmark `/email`, SMTP | fetch / raw `net`+`tls` | SMTP host from `email_config`; HTTP fixed (`setMailerFetchForTests`; `mailer/smtp-sink.testkit.ts` exists) | `mailer/*`, `notifier.ts` |
 | Telegram | `bot{t}/sendMessage` | fetch | none | `notifier.ts` |
 | Web search | Tavily, Brave, Firecrawl, Exa, Serper | fetch (`deps.fetch`) | none | `agent-chat/web-tools.ts` |
@@ -242,7 +242,7 @@ little today's tests see of it.
 | 4 | **Gmail + Calendar + Google OAuth** | Drafts-only promises (`drafts_only`, no send tool) are safety properties; refresh-failure UX. | A send path appearing, token-refresh handling, per-person connection scoping |
 | 5 | **Cloudflare API** (server-side Dev tools) | Owner-protected Access addresses, DNS walls; an install mock already exists to reuse. | Removing a protected address, DNS edit outside zone |
 | 6 | Email (Resend / Postmark / SMTP sink) | `smtp-sink.testkit.ts` already exists; needs a stateful HTTP twin. | Test-email flow, notifier |
-| 7 | Outbound Command Center webhooks (receiver twin) | Signature, retry and ordering for agent integrations | `X-CC-Signature`, retries, needs_agent routing |
+| 7 | Outbound Operation Kit webhooks (receiver twin) | Signature, retry and ordering for agent integrations | `X-CC-Signature`, retries, needs_agent routing |
 | 8 | Codex / Grok / Antigravity CLIs | Same worker twin with a different engine; the "no failover for Neon" rules | Engine failover rules, seat sign-in states |
 | 9 | Slack / other OAuth connectors, MCP servers | Generic OAuth flow; DCR | Connector access rules |
 | 10 | B2 / backups, Telegram, web search, PostHog, Granola | Low churn, already mocked at install level, or best-effort | — |

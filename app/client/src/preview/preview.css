@@ -11,7 +11,9 @@
 }
 
 .cc-ws-col {
-  min-width: min(256px, 100%);
+  /* obj 904934: a lane is never narrower than 288px (it was 256px). The strip
+     scrolls sideways instead of squeezing titles; a phone shows one lane. */
+  min-width: min(288px, 100%);
   /* obj 901131: a lane is exactly its own width — content never sizes it. */
   max-width: 100%;
   display: flex;

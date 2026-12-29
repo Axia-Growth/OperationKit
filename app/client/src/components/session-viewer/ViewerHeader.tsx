@@ -2,15 +2,17 @@
  * SessionViewer header — extracted from SessionViewer.tsx (behavior frozen).
  */
 import { Check, ExternalLink, X, GitPullRequest, Maximize2, Minimize2, Pencil } from 'lucide-react'
-import type { Objective, ObjectiveStatus } from '@operationkit/shared'
+import { displayCardTitle, type Objective, type ObjectiveStatus } from '@operationkit/shared'
 import { ConnStatusPill, type ConnState } from '../ConnStatusPill'
 import { STATUS_META, AgentMonogram, LiveBadge } from '../design/primitives'
 import { Badge, Button, CopyButton, IconButton } from '../ui'
 import { formatCost } from '../../lib/format'
 import { actionStatusOf, statusActionsFor } from '../../lib/statusActions'
+import { requestStatusMove, usePendingStatusMove } from '../../lib/undoableStatus'
 import { OwnerTag } from '../OwnerTag'
 import { CardNumber } from '../CardNumber'
 import { CardLoopChip } from '../loop-page/LoopChip'
+import { CardTitleTags } from '../CardTitle'
 
 export function ViewerHeader({
   objective,
@@ -68,6 +70,10 @@ export function ViewerHeader({
   // (obj 900669; one action map, polish F4).
   const shownStatus = actionStatusOf(objective)
   const statusMeta = STATUS_META[shownStatus]
+  // obj 904934: a Mark done / Send back press waits behind an Undo toast.
+  const pendingMove = usePendingStatusMove(objective.id)
+  // obj 904933: the plain title on the face; the stored one stays on hover and in Details.
+  const shownTitle = displayCardTitle(objective.title)
 
   // Header action buttons (Brief / Flag mistake / status actions / PR link).
   // Rendered in two places: the desktop top-right cluster, and — on mobile —
@@ -116,7 +122,9 @@ export function ViewerHeader({
           key={action.target}
           size="sm"
           variant={action.variant}
-          onClick={() => onChangeStatus(objective.id, action.target)}
+          disabled={pendingMove != null}
+          data-testid={`header-move-${action.target}`}
+          onClick={() => void requestStatusMove({ id: objective.id, action, commit: () => onChangeStatus(objective.id, action.target) })}
         >
           {action.label}
         </Button>
@@ -142,8 +150,8 @@ export function ViewerHeader({
         <div className="flex items-start gap-2.5">
           <AgentMonogram agent={objective.agent_context} size="md" />
           <div className="min-w-0 flex-1">
-            <h3 className="truncate text-base font-medium leading-tight text-fg-0">
-              {objective.title}
+            <h3 className="truncate text-base font-medium leading-tight text-fg-0" title={objective.title} data-testid="card-page-title">
+              {shownTitle.text}
             </h3>
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-fg-2">
               <CardNumber id={objective.id} />
@@ -154,6 +162,7 @@ export function ViewerHeader({
               <OwnerTag objective={objective} showHandoff />
               {/* obj 902223: "Part of loop L-12" when the card is in a loop (nothing while loops are off). */}
               <CardLoopChip cardId={objective.id} />
+              <CardTitleTags title={objective.title} cardId={objective.id} />
               {objective.project && <span>{objective.project}</span>}
               {Number(objective.session_count) > 0 && (
                 <span>{objective.session_count} session{objective.session_count !== 1 ? 's' : ''}</span>
@@ -163,10 +172,25 @@ export function ViewerHeader({
               )}
               {time && <span className="text-fg-3">{time}</span>}
             </div>
-            {objective.session_id && (
-              <div className="mt-1" title={`Session id: ${objective.session_id}`}>
-                <CopyButton value={objective.session_id} label="Copy session id" size="sm" />
-              </div>
+            {/* obj 904933: ids and codes live here, off the face of the card. */}
+            {(objective.session_id || shownTitle.stripped) && (
+              <details className="mt-1 text-xs text-fg-2" data-testid="card-page-details">
+                <summary className="w-fit cursor-pointer select-none rounded-sm py-0.5 text-fg-3 hover:text-fg-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus">
+                  Details
+                </summary>
+                <div className="mt-1 flex flex-col items-start gap-1">
+                  {shownTitle.stripped && (
+                    <p data-testid="card-page-stored-title" className="break-words [overflow-wrap:anywhere]">
+                      Stored title: {shownTitle.raw}
+                    </p>
+                  )}
+                  {objective.session_id && (
+                    <div title={`Session id: ${objective.session_id}`}>
+                      <CopyButton value={objective.session_id} label="Copy session id" size="sm" />
+                    </div>
+                  )}
+                </div>
+              </details>
             )}
             {/* Session activity (obj-2387): skills + sub-agent personas this
                 objective's sessions actually invoked, beside the agent badge. */}
@@ -206,8 +230,11 @@ export function ViewerHeader({
       </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {/* Action buttons stay inline on desktop; on mobile they drop to
-              the full-width row below so they don't crowd the title. */}
-          <div className="hidden flex-wrap items-center justify-end gap-1.5 sm:flex">
+              the full-width row below so they don't crowd the title.
+              obj 902678: "desktop" is from `lg` now. Between 640 and 1023px (an
+              unfolded foldable, a tablet upright) the inline buttons left the
+              title about 190px: "Bots do routi…". */}
+          <div className="hidden flex-wrap items-center justify-end gap-1.5 lg:flex">
             {actionButtons}
           </div>
           {/* Fullscreen ↔ half-screen toggle. Desktop: half-width drawer ↔ full-width.
@@ -230,8 +257,8 @@ export function ViewerHeader({
           </IconButton>
         </div>
       </div>
-      {/* Mobile-only action row — full width, wraps cleanly under the title. */}
-      <div className="mt-3 flex flex-wrap items-center gap-1.5 sm:hidden">
+      {/* Action row below `lg` — full width, wraps cleanly under the title. */}
+      <div className="mt-3 flex flex-wrap items-center gap-1.5 lg:hidden">
         {actionButtons}
       </div>
     </div>

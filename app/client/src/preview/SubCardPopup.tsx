@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState, type MouseEvent } from 'react'
+import { plainCardTitle } from '@operationkit/shared'
 import { Activity, ExternalLink, GitPullRequest, Maximize2, X } from 'lucide-react'
 import type { Objective } from '@operationkit/shared'
 import { api } from '../lib/api'
@@ -113,7 +114,7 @@ export function SubCardPopup({
   const summary = (objective.last_session_summary ?? '').trim()
   const activity = latestActivityOf(progress)
   const href = cardHref(objective.id)
-  const title = objective.title.replace(/^worker:\s*/i, '')
+  const title = plainCardTitle(objective.title.replace(/^worker:\s*/i, ''))
 
   return (
     <Modal
@@ -123,8 +124,8 @@ export function SubCardPopup({
       variant="center"
       panelClassName={cn(
         'flex flex-col overflow-hidden',
-        'inset-x-2 top-[4vh] bottom-auto m-0 h-[min(880px,92vh)] max-h-none w-auto max-w-none rounded-xl',
-        'sm:inset-x-auto sm:left-1/2 sm:top-[6vh] sm:h-[min(860px,88vh)] sm:w-[min(880px,calc(100vw-48px))] sm:-translate-x-1/2',
+        'inset-x-2 top-[4dvh] bottom-auto m-0 h-[min(880px,92dvh)] max-h-none w-auto max-w-none rounded-xl',
+        'sm:inset-x-auto sm:left-1/2 sm:top-[6dvh] sm:h-[min(860px,88dvh)] sm:w-[min(880px,calc(100vw-48px))] sm:-translate-x-1/2',
       )}
     >
       <div data-testid="sub-card-popup" className="flex min-h-0 flex-1 flex-col">

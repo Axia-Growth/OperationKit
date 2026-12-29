@@ -237,17 +237,19 @@ describe('the Needs You queue reads loop-only decisions too (LEFT JOIN)', () => 
     const l = loop({ requested_by: 2 })
     const out = raiseDecision(getDb(), { loop_id: l, workspace: 'ws', source: 'bot', agent_slug: 'dev', briefing })
     if (!out.ok) throw new Error('raise failed')
-    const q = await call('GET', '/api/decisions/queue', { cookie: admin })
+    // obj 905148: the goal was started by the asker, so it is theirs; an install admin finds it under All.
+    const q = await call('GET', '/api/decisions/queue?owner=all', { cookie: admin })
     const item = q.json.items.find((i: any) => i.decision.id === out.decision.id)
     expect(item).toMatchObject({ card: null, loop: { id: l, title: 'Knowledge base update', state: 'open', workspace: 'ws', owner_bot: 'dev' }, urgency: 'running' })
     const ids = async (c: string) => (await call('GET', '/api/decisions/queue', { cookie: c })).json.items.map((i: any) => i.decision.id)
     expect(await ids(asker)).toContain(out.decision.id) // the person who asked
-    expect(await ids(wsAdmin)).toContain(out.decision.id) // an admin of the loop's workspace
+    expect(await ids(admin)).not.toContain(out.decision.id) // not in the install admin's own (Mine) queue
+    expect(await ids(wsAdmin)).not.toContain(out.decision.id) // a workspace admin: someone else started this goal
     expect(await ids(outsider)).not.toContain(out.decision.id) // a plain member
     expect(await ids(stranger)).not.toContain(out.decision.id)
     expect((await call('GET', '/api/decisions/queue/count', { cookie: asker })).json.count).toBe(1)
-    expect((await call('GET', '/api/decisions/queue/count?workspace=ws', { cookie: admin })).json.count).toBe(1)
-    expect((await call('GET', '/api/decisions/queue/count?workspace=other', { cookie: admin })).json.count).toBe(0)
+    expect((await call('GET', '/api/decisions/queue/count?workspace=ws&owner=all', { cookie: admin })).json.count).toBe(1)
+    expect((await call('GET', '/api/decisions/queue/count?workspace=other&owner=all', { cookie: admin })).json.count).toBe(0)
   })
 
   it('a card decision in a loop carries the loop for the chip; card decisions outside loops are unchanged', async () => {

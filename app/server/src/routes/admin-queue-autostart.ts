@@ -6,6 +6,8 @@
  *   GET /api/admin/queue-autostart                     → per-workspace state + caps + time limits
  *   PUT /api/admin/queue-autostart/:workspace           { enabled: boolean }
  *   PUT /api/admin/queue-autostart/:workspace/time-limit { minutes: number | null }
+ *   PUT /api/admin/queue-autostart/:workspace/bot-time-limit-cap { minutes: number | null }
+ *   PUT /api/admin/queue-autostart-default/bot-time-limit-cap  { minutes: number | null }
  *
  * Turning a workspace ON stamps its `enabled_at` to now — only cards that enter
  * the queue after that (or that were explicitly start-requested) are started.
@@ -18,6 +20,17 @@
  * independent of the auto-start toggle above: a workspace can have a time limit
  * with auto-start off, and vice versa. `time_limits` in the GET response covers
  * every known workspace, not just ones with auto-start on.
+ *
+ * The bot cap (obj 902644) is `settings` key `job_bot_time_limit_cap_ms:<workspace>`:
+ * the most a bot may ask for with `time_limit_minutes` when it files a card
+ * (`services/bot-time-limit.ts`). Owner decision #405 (option C) adds the
+ * install-wide default cap, key `job_bot_time_limit_cap_ms` (no workspace),
+ * which every workspace without its own cap uses. Neither cap saved = the
+ * workspace's job time limit is the cap; nothing at all = a bot cannot set a
+ * limit there. Nothing seeds either cap. `bot_time_limit_caps` in the GET
+ * response gives the effective cap per workspace and where it came from;
+ * `default_bot_time_limit_cap` the install-wide one. The install-wide route
+ * sits under its own prefix so no workspace slug can shadow it.
  */
 import { Router } from 'express'
 import type { AuthRequest } from '../middleware/auth.js'
@@ -32,6 +45,15 @@ import {
   setQueueAutostartWorkspace,
 } from '../lib/queue-autostart.js'
 import { readSetting } from '../lib/settings.js'
+import { MAX_TIME_LIMIT_CONTINUES, TIME_LIMIT_AUTO_CONTINUE_KEY, resolveTimeLimitAutoContinue } from '../services/time-limit-continue.js'
+import { recordSettingChange } from '../lib/setting-changes.js'
+import {
+  botTimeLimitCapKey,
+  DEFAULT_BOT_TIME_LIMIT_CAP_KEY,
+  resolveBotTimeLimitCap,
+  resolveDefaultBotTimeLimitCap,
+  type BotTimeLimitCap,
+} from '../services/bot-time-limit.js'
 
 const router = Router()
 
@@ -59,7 +81,11 @@ function view() {
   const db = getDb()
   const max = queueAutostartMaxConcurrent(db)
   const timeLimits: Record<string, JobTimeLimit> = {}
-  for (const ws of listWorkspaces()) timeLimits[ws.slug] = resolveJobTimeLimit(ws.slug)
+  const botCaps: Record<string, BotTimeLimitCap> = {}
+  for (const ws of listWorkspaces()) {
+    timeLimits[ws.slug] = resolveJobTimeLimit(ws.slug)
+    botCaps[ws.slug] = resolveBotTimeLimitCap(db, ws.slug)
+  }
   return {
     workspaces: resolveEnabledWorkspaces(db).map(w => {
       const policy = resolveAutoStartPolicy(db, 'queue_autostart', w.workspace)
@@ -81,6 +107,10 @@ function view() {
     in_flight: countAutostartedInFlight(db),
     grace_minutes: queueAutostartGraceMinutes(),
     time_limits: timeLimits,
+    bot_time_limit_caps: botCaps,
+    default_bot_time_limit_cap: { minutes: resolveDefaultBotTimeLimitCap(db) },
+    // obj 904927: continue a card its time limit cut off, install-wide switch (off unless saved) and the fixed bound.
+    time_limit_auto_continue: { enabled: resolveTimeLimitAutoContinue(db, null).enabled, max_continues: MAX_TIME_LIMIT_CONTINUES },
   }
 }
 
@@ -150,6 +180,86 @@ router.put('/queue-autostart/:workspace/time-limit', (req: AuthRequest, res) => 
     )
   } catch { /* the write itself already landed */ }
   console.log(`[queue-autostart] job time limit for ${workspace} ${clearing ? 'CLEARED' : `set to ${raw}m`} by user ${req.user?.id ?? '?'}`)
+  res.json(view())
+})
+
+/**
+ * Save or clear one bot cap. `workspace` null = the install-wide default cap
+ * (decision #405); a string = that workspace's own cap, which overrides it.
+ */
+function saveBotCap(req: AuthRequest, res: import('express').Response, workspace: string | null, via: string): void {
+  const raw = (req.body as { minutes?: unknown } | undefined)?.minutes
+  const clearing = raw === null || raw === undefined
+  if (!clearing && (typeof raw !== 'number' || !Number.isInteger(raw) || raw < MIN_LIMIT_MINUTES || raw > MAX_LIMIT_MINUTES)) {
+    res.status(400).json({
+      error: `body must be { "minutes": null } to clear, or a whole number of minutes between ${MIN_LIMIT_MINUTES} and ${MAX_LIMIT_MINUTES}`,
+    })
+    return
+  }
+  const db = getDb()
+  const key = workspace ? botTimeLimitCapKey(workspace) : DEFAULT_BOT_TIME_LIMIT_CAP_KEY
+  const before = readSetting(db, key) ?? null
+  const after = clearing ? null : String((raw as number) * 60000)
+  if (clearing) {
+    db.prepare('DELETE FROM settings WHERE key = ?').run(key)
+  } else {
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, after)
+  }
+  const who = String(req.user?.username ?? req.user?.id ?? 'unknown')
+  const where = workspace ?? 'all workspaces (install-wide default)'
+  recordSettingChange(db, { key, oldValue: before, newValue: after, workspace, actor: `user:${req.user?.id ?? 'unknown'}`, actorUserId: req.user?.id ?? null, via })
+  // activity_log rows need a workspace; the install-wide cap is audited by setting_changes above.
+  if (workspace) try {
+    db.prepare(
+      `INSERT INTO activity_log (project, workspace, event_type, title, detail, metadata)
+       VALUES ('command-center', ?, 'decision', 'bot_time_limit_cap_updated', ?, ?)`,
+    ).run(
+      workspace,
+      clearing
+        ? `Longest time limit a bot may set cleared for ${where} by ${who}`
+        : `Longest time limit a bot may set is now ${raw} minute(s) for ${where} by ${who}`,
+      JSON.stringify({ kind: 'bot_time_limit_cap_updated', minutes: clearing ? null : raw, actor_user_id: req.user?.id ?? null }),
+    )
+  } catch { /* the write itself already landed */ }
+  console.log(`[queue-autostart] bot time limit cap for ${where} ${clearing ? 'CLEARED' : `set to ${raw}m`} by user ${req.user?.id ?? '?'}`)
+  res.json(view())
+}
+
+router.put('/queue-autostart/:workspace/bot-time-limit-cap', (req: AuthRequest, res) => {
+  const workspace = String(req.params.workspace || '')
+  if (!workspaceExists(workspace)) {
+    res.status(404).json({ error: `Unknown workspace '${workspace}'` })
+    return
+  }
+  saveBotCap(req, res, workspace, 'PUT /api/admin/queue-autostart/:workspace/bot-time-limit-cap')
+})
+
+router.put('/queue-autostart-default/bot-time-limit-cap', (req: AuthRequest, res) => {
+  saveBotCap(req, res, null, 'PUT /api/admin/queue-autostart-default/bot-time-limit-cap')
+})
+
+/**
+ * obj 904927 — the install-wide switch for continuing a card whose time limit
+ * ended a run with work on its branch. Off unless an admin saves it on: a
+ * continuation runs the card past its limit (one more allowance of the card's
+ * own limit each time, at most MAX_TIME_LIMIT_CONTINUES times).
+ */
+router.put('/queue-autostart-default/time-limit-auto-continue', (req: AuthRequest, res) => {
+  const enabled = (req.body as { enabled?: unknown } | undefined)?.enabled
+  if (typeof enabled !== 'boolean') {
+    res.status(400).json({ error: 'body must be { "enabled": true } or { "enabled": false }' })
+    return
+  }
+  const db = getDb()
+  const before = readSetting(db, TIME_LIMIT_AUTO_CONTINUE_KEY) ?? null
+  const after = enabled ? '1' : '0'
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(TIME_LIMIT_AUTO_CONTINUE_KEY, after)
+  recordSettingChange(db, {
+    key: TIME_LIMIT_AUTO_CONTINUE_KEY, oldValue: before, newValue: after, workspace: null,
+    actor: `user:${req.user?.id ?? 'unknown'}`, actorUserId: req.user?.id ?? null,
+    via: 'PUT /api/admin/queue-autostart-default/time-limit-auto-continue',
+  })
+  console.log(`[queue-autostart] time-limit auto-continue ${enabled ? 'ON' : 'off'} (all workspaces) by user ${req.user?.id ?? '?'}`)
   res.json(view())
 })
 

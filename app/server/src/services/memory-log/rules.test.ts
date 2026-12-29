@@ -74,6 +74,8 @@ function rule(ws: string, text: string, by: Parameters<typeof rules.recordRule>[
     occurred_at: extra.occurred_at ?? new Date(Date.UTC(2026, 11, 1, 9, 0, seq)).toISOString(),
     text,
     raw_ref: `test:fixture#${seq}`,
+    // obj 904956: a rule a bot, a worker or the system writes must say why (a person's may omit it).
+    ...(rules.ruleAuthorship(db, by).actor_type === 'person' || extra.action === 'retire' ? {} : { why: 'Fixture reason.' }),
     ...extra,
   }, by)
   expect(out.errors).toBe(0)

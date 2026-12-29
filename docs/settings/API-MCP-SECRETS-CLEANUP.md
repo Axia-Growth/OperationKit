@@ -36,7 +36,7 @@ Settings
 │   └─ API docs                 (OpenAPI, MCP JSON, curl)
 ├─ Integrations     accounts agents work IN (GitHub, Google Workspace, MCP servers, …)
 └─ Secrets          values agents USE
-    ├─ Shared            organization + Command Center + per-user rows (admins)
+    ├─ Shared            organization + install-wide + per-user rows (admins)
     ├─ Mine              your own secrets (everyone)
     └─ Test credentials  reviewer login bundles (admins)
 ```

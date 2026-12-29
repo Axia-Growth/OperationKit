@@ -169,4 +169,18 @@ describe('SettingsFullAuto', () => {
     expect(allOnButton('operationkit').disabled).toBe(true)
     expect(host.textContent).toContain('Only an admin signed in to the app in the browser')
   })
+
+  it('links to the other two places autonomy is set: the per-agent level and the per-workspace queue auto-start (obj 904936)', async () => {
+    store.state = stateWith([WS('operationkit', [BOT('dev')])])
+    flushSync(() => root.render(<SettingsFullAuto />))
+    await flush()
+    const links = host.querySelector('[data-testid="autonomy-links"]')!
+    expect(links.querySelector('[data-testid="autonomy-link-agent"]')?.getAttribute('href')).toBe('/agents')
+    expect(links.querySelector('[data-testid="autonomy-link-workspace"]')?.getAttribute('href')).toBe('/jobs#queue-auto-start')
+    // It is the Full Auto place itself, so it does not link to itself.
+    expect(links.querySelector('[data-testid="autonomy-link-full-auto"]')).toBeNull()
+    // Links only: showing them switches nothing.
+    expect(apiMock.put).not.toHaveBeenCalled()
+    expect(apiMock.post).not.toHaveBeenCalled()
+  })
 })

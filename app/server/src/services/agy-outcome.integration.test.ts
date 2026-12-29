@@ -60,6 +60,7 @@ vi.mock('./session-manager.js', async (orig) => {
       return `cc-review-${o.id}-1`
     }),
     sendFollowUp: vi.fn(async () => undefined),
+    sendFollowUpHeld: vi.fn(() => 'resumed'),
     sweepOrphanWorkerTmux: vi.fn(),
   }
 })
@@ -217,15 +218,17 @@ describe('handleDeadSessionOutcome — Antigravity (agy) produced-output vs no-o
     const { id, session_id } = seedNeonCard()
     writeTranscript(session_id, [AGY_INIT])
 
-    expect(await handleDeadSessionOutcome(cardOf(id))).toBe(false) // attempt 1/2
+    expect(await handleDeadSessionOutcome(cardOf(id))).toBe(true) // attempt 1/2 -> one retry, same session (obj 902840)
     expect(getAttempts(db, id, 'noop_respawn')).toBe(1)
 
     expect(await handleDeadSessionOutcome(cardOf(id))).toBe(true) // attempt 2/2 -> blocked
     expect(getAttempts(db, id, 'noop_respawn')).toBe(2)
     const card = cardOf(id)
     expect(card.status).toBe('review')
-    expect(card.ai_review_verdict).toBe('blocked')
-    expect(card.ai_review_findings).toContain('produced no output')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(card.ai_review_verdict).toBeNull()
+    expect(card.blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
+    expect(card.stop_detail).toContain('produced no output')
   })
 
   it('ERROR-only agy transcript (no tool steps, no SUCCESS result) -> still classifies no-output', async () => {
@@ -236,10 +239,12 @@ describe('handleDeadSessionOutcome — Antigravity (agy) produced-output vs no-o
       { event: 'result', result: { conversation_id: '', status: 'ERROR', response: '', error: 'internal error', usage: {} } },
     ])
 
-    expect(await handleDeadSessionOutcome(cardOf(id))).toBe(false)
+    expect(await handleDeadSessionOutcome(cardOf(id))).toBe(true) // retried (obj 902840)
     expect(await handleDeadSessionOutcome(cardOf(id))).toBe(true)
     expect(getAttempts(db, id, 'noop_respawn')).toBe(2)
-    expect(cardOf(id).ai_review_verdict).toBe('blocked')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(cardOf(id).ai_review_verdict).toBeNull()
+    expect(cardOf(id).blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
   })
 })
 

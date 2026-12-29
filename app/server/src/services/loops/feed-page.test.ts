@@ -247,15 +247,16 @@ describe('pinned: loops that need a decision', () => {
 
 describe('filters and visibility', () => {
   it('owner bot and requester narrow both the pinned and the paged list', () => {
-    const mine = loop('mine', 'open', 1, { owner: 'cto-bot', requester: 2 })
-    const asked = loop('mine asks', 'open', 2, { owner: 'cto-bot', requester: 2 })
+    // obj 905148: a goal is pinned for the person whose decision it holds (here the admin, user 1).
+    const mine = loop('mine', 'open', 1, { owner: 'cto-bot', requester: 1 })
+    const asked = loop('mine asks', 'open', 2, { owner: 'cto-bot', requester: 1 })
     decideOnLoop(asked)
-    loop('other', 'open', 3, { owner: 'dev-bot', requester: 1 })
-    decideOnLoop(loop('other asks', 'open', 4, { owner: 'dev-bot', requester: 1 }))
+    loop('other', 'open', 3, { owner: 'dev-bot', requester: 2 })
+    decideOnLoop(loop('other asks', 'open', 4, { owner: 'dev-bot', requester: 2 }))
     const byBot = listPagedLoopFeed(db, ADMIN, { workspace: WS, ownerBot: 'cto-bot' })
     expect(byBot.pinned!.map(l => l.id)).toEqual([asked])
     expect(byBot.loops.map(l => l.id)).toEqual([mine])
-    const byPerson = listPagedLoopFeed(db, ADMIN, { workspace: WS, requestedBy: 2 })
+    const byPerson = listPagedLoopFeed(db, ADMIN, { workspace: WS, requestedBy: 1 })
     expect(byPerson.pinned!.map(l => l.id)).toEqual([asked])
     expect(byPerson.loops.map(l => l.id)).toEqual([mine])
   })

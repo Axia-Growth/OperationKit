@@ -44,6 +44,7 @@ import { chatBotIdentity } from '../bots/register-chat-bot.js'
 import { botMayUseWorkspace } from './bot-workspaces.js'
 import { getBoardCard } from './board-read-tools.js'
 import { ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tool-types.js'
+import { readTrialRule, runTrialMerge, TRIAL_RULE_WORKSPACES } from '../trial-merge-rule.js'
 
 export const GRANT_MERGE_FN = 'merge_approved_pr'
 export const GRANT_MERGE_FNS: ReadonlySet<string> = new Set([GRANT_MERGE_FN])
@@ -53,9 +54,10 @@ const SPEC: ToolSpec = {
   function: {
     name: GRANT_MERGE_FN,
     description:
-      'Squash-merge the pull request of one of YOUR OWN cards, under the "Approve on my behalf" merge grant the person gave you. ' +
+      'Squash-merge the pull request of one of YOUR OWN cards, under the "Approve on my behalf" merge grant the person gave you, ' +
+      'or under the workspace\'s trial merge rule when an admin has switched that on (then you do not ask anyone first). ' +
       'Only works when the card is in review, its AI review passed, CI is green and the PR is open and cleanly mergeable; then the card is marked done. ' +
-      'Anything else is refused with a reason and nothing is merged. Some PRs are reserved and are never merged this way. Call it only when the person asks you to merge.',
+      'Anything else is refused with a reason and nothing is merged. Some PRs are reserved and are never merged this way. Without the trial merge rule, call it only when the person asks you to merge.',
     parameters: {
       type: 'object',
       properties: {
@@ -82,10 +84,23 @@ export function grantMergeToolSpecs(ctx: ToolContext): ToolSpec[] {
   // obj 901394: a card wake with the chat tool scope is a normal turn of this bot for
   // this person, so the same grant offers the same tool. A bot-to-bot wake never merges.
   if (ctx.botWake || (ctx.cardWake && ctx.cardWake.toolScope !== 'chat')) return []
+  // obj 903270: a turn that delivers an outside agent's message never merges.
+  if (ctx.outsideAgentTurn) return []
   const botName = chatBotGrantName(ctx.agent)
-  if (!botName) return []
-  if (!hasAnyActiveGrant(getDb(), { botName, action: 'merge', grantorUserId: ctx.userId, now: ctx.now?.() })) return []
+  const granted = !!botName && hasAnyActiveGrant(getDb(), { botName, action: 'merge', grantorUserId: ctx.userId, now: ctx.now?.() })
+  // obj 905106: also offered while the trial merge rule is active in a workspace this bot may use.
+  if (!granted && !trialRuleActiveForBot(ctx)) return []
   return [{ ...SPEC, function: { ...SPEC.function } }]
+}
+
+/** obj 905106: the trial merge rule is on and inside its window in a workspace this bot may use. */
+export function trialRuleActiveForBot(ctx: Pick<ToolContext, 'agent' | 'now'>): boolean {
+  try {
+    const db = getDb()
+    return TRIAL_RULE_WORKSPACES.some(ws => readTrialRule(db, ws, ctx.now?.()).active && botMayUseWorkspace(ctx.agent.slug, ws))
+  } catch {
+    return false
+  }
 }
 
 function refused(id: number, code: string, error: string): ToolOutcome {
@@ -96,6 +111,7 @@ export async function runGrantMergeTool(ctx: ToolContext, fnName: string, args: 
   if (fnName !== GRANT_MERGE_FN) throw new ToolUseError(`Unknown tool "${fnName}".`)
   // A wake turn never merges (runChatTool already routes wakes elsewhere; this is belt and braces).
   if (ctx.botWake || (ctx.cardWake && ctx.cardWake.toolScope !== 'chat')) throw new ToolUseError('Merging is not available in a wake turn.')
+  if (ctx.outsideAgentTurn) throw new ToolUseError('Merging is not available in a turn that delivers a message from an outside agent.')
   const id = Number(args.id)
   if (!Number.isInteger(id) || id <= 0) throw new ToolUseError('id must be a card number.')
   const note = typeof args.note === 'string' ? args.note.trim().slice(0, 500) : ''
@@ -112,7 +128,7 @@ export async function runGrantMergeTool(ctx: ToolContext, fnName: string, args: 
 
   // 2. Only this bot's OWN card, in a workspace the bot may use.
   const own = workspace && botMayUseWorkspace(ctx.agent.slug, workspace)
-    ? botMayActOnOwnCard({ slug: ctx.agent.slug, workspace }, id, db)
+    ? botMayActOnOwnCard({ slug: ctx.agent.slug, workspace }, id, db, { approval: true })
     : { ok: false as const, reason: 'other_workspace' as const }
   if (!own.ok) {
     try {
@@ -137,6 +153,14 @@ export async function runGrantMergeTool(ctx: ToolContext, fnName: string, args: 
     ctx.now?.(),
   )
   if (d.kind !== 'allowed') {
+    // obj 905106: no grant covers it. While the trial merge rule is on in the card's
+    // workspace, the server checks the rule's own conditions and merges, or refuses
+    // naming the one that failed. Rule off = the grant refusal below, as before.
+    if (readTrialRule(db, workspace, ctx.now?.()).on) {
+      const t = await runTrialMerge(db, { objectiveId: id, botSlug: ctx.agent.slug, via: `chat:${ctx.agent.slug}`, question: message })
+      if (t.outcome === 'merged') return { result: { merged: true, trial_merge_rule: true, pr_number: t.prNumber, head_sha: t.headSha, ci_read_at: t.ciReadAt, line: t.text }, summary: t.text, objective_id: id }
+      return { result: { merged: false, trial_merge_rule: true, code: t.code, waiting: t.waiting, error: t.text }, summary: `Did not merge card #${id}: ${t.reason}`, objective_id: id }
+    }
     const code = d.kind === 'denied' ? d.code : 'no_approval'
     const error = d.kind === 'denied' ? d.error : 'No approval was made.'
     return refused(id, code, error)

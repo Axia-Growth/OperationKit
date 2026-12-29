@@ -53,7 +53,7 @@ async function authenticatePassword(
 
   const db = getDb()
   const row = db
-    .prepare('SELECT id, username, password_hash, role, created_at, must_change_password, password_setup_expires_at FROM users WHERE username = ?')
+    .prepare('SELECT id, username, password_hash, role, created_at, must_change_password, password_setup_expires_at FROM users WHERE username = ? AND kind != \'agent\'')
     .get(username) as (Omit<User, 'must_change_password'> & { password_hash: string; must_change_password: number; password_setup_expires_at: string | null }) | undefined
 
   if (!row) {
@@ -232,7 +232,7 @@ router.post('/cloudflare-access', asyncHandler(async (req, res) => {
 
   const db = getDb()
   const rows = db
-    .prepare('SELECT id, username, role, created_at FROM users WHERE email IS NOT NULL AND lower(trim(email)) = ?')
+    .prepare('SELECT id, username, role, created_at FROM users WHERE email IS NOT NULL AND lower(trim(email)) = ? AND kind != \'agent\'')
     .all(result.email) as Array<Pick<User, 'id' | 'username' | 'role' | 'created_at'>>
   if (rows.length !== 1) {
     // No auto-created account, ever — and two accounts on one email is ambiguous, so neither wins.
@@ -447,7 +447,7 @@ router.get('/users', requireAuth, (req: AuthRequest, res) => {
     const users = db.prepare(
       `SELECT DISTINCT u.id, u.username, u.role FROM users u
        LEFT JOIN user_workspaces uw ON uw.user_id = u.id AND uw.workspace = ?
-       WHERE uw.user_id IS NOT NULL OR u.role = 'admin'
+       WHERE (uw.user_id IS NOT NULL OR u.role = 'admin') AND u.kind != 'agent'
        ORDER BY u.username`
     ).all(workspace)
     res.json(users)
@@ -455,7 +455,7 @@ router.get('/users', requireAuth, (req: AuthRequest, res) => {
   }
 
   if (user.role === 'admin') {
-    const users = db.prepare('SELECT id, username, role FROM users ORDER BY username').all()
+    const users = db.prepare("SELECT id, username, role FROM users WHERE kind != 'agent' ORDER BY username").all()
     res.json(users)
     return
   }
@@ -470,7 +470,7 @@ router.get('/users', requireAuth, (req: AuthRequest, res) => {
   const users = db.prepare(
     `SELECT DISTINCT u.id, u.username, u.role FROM users u
      JOIN user_workspaces uw ON uw.user_id = u.id
-     WHERE uw.workspace IN (${placeholders})
+     WHERE uw.workspace IN (${placeholders}) AND u.kind != 'agent'
      ORDER BY u.username`
   ).all(...myWorkspaces)
   res.json(users)

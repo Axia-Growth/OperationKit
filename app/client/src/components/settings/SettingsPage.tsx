@@ -1,7 +1,16 @@
 /**
- * One Settings app: Models | API & MCP | Integrations | Secrets | Workspaces |
- * Branding | Email | Knowledge search (admin: embedding provider + index status) |
- * Full Auto (admin: per-workspace switch, obj 901865) | Phone app (everyone, obj 902333).
+ * One Settings app, grouped into sections (obj 904936):
+ *
+ *   Overview     the landing page (/settings): one card per section
+ *   Connections  API & MCP | Integrations | Secrets | Email | Notifications
+ *   Team         Workspaces
+ *   Automation   Models | Full Auto | Browser | Knowledge search
+ *   Appearance   Branding | Phone app
+ *
+ * The section row sits above the tab row; the tab row shows only the tabs of
+ * the section in view. Grouping is navigation only: every tab keeps its content
+ * and its address (/settings/<key>), and admin-only tabs stay admin-only (see
+ * settingsSections.ts for the map).
  *
  * Agents & Skills is NOT a Settings tab (obj 900684): it was a second copy of
  * the registry that already lives on the Agents & Skills page (/agents). The old
@@ -17,12 +26,13 @@
  * Its last piece, the queue auto-start switch, now lives on the Jobs page.
  */
 import { Suspense, useEffect, useState, type ReactNode } from 'react'
-import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
-import { PageContainer, PageHeader, Skeleton, SkeletonText, Tabs } from '../ui'
-import type { TabItem } from '../ui'
+import { Button, PageContainer, PageHeader, Skeleton, SkeletonText, Tabs, cn } from '../ui'
 import { canManageSharedSecrets } from '../../lib/secretsAccess'
 import { isSettingsTabLoaded, preloadSettingsTab, preloadSettingsTabsWhenIdle } from './settingsTabPreload'
+import { LEGACY_SETTINGS_TABS, OVERVIEW, sectionOfTab, settingsTabRoute, visibleSettingsSections } from './settingsSections'
+import { SettingsOverview } from './SettingsOverview'
 
 /** Placeholder for a tab whose code is still loading: a section title and a
     couple of rows, in the page's own width, under the tabs that stay put. */
@@ -42,29 +52,8 @@ export function SettingsTabSkeleton() {
   )
 }
 
-const MODELS = 'models'
-const API_MCP = 'api-mcp'
-const INTEGRATIONS = 'integrations'
 const SECRETS = 'secrets'
-const WORKSPACES = 'workspaces'
-const BRANDING = 'branding'
-const EMAIL = 'email'
-const KNOWLEDGE_SEARCH = 'knowledge-search'
-const FULL_AUTO = 'full-auto'
-const PHONE_APP = 'phone-app'
-
-const TAB_COPY: Record<string, string> = {
-  [MODELS]: 'Subscription seats, API-key providers, and which model runs by default.',
-  [API_MCP]: 'Connect a coding agent, your API key, MCP agent keys, and webhooks.',
-  [INTEGRATIONS]: 'Accounts agents can work in for you, like GitHub and Google Workspace.',
-  [SECRETS]: 'Your own secrets, shared workspace secrets, and reviewer test credentials.',
-  [WORKSPACES]: 'Workspaces and users.',
-  [BRANDING]: 'Logo, colors, and name shown across the app.',
-  [EMAIL]: 'Outbound mail and onboarding notifications.',
-  [KNOWLEDGE_SEARCH]: 'How knowledge search matches pages by meaning, and the state of its index.',
-  [FULL_AUTO]: 'Stop everyday asks in a workspace. Off by default; hard stops always still ask.',
-  [PHONE_APP]: 'Put the app on your phone Home Screen so it opens as an app, not a browser tab.',
-}
+const OVERVIEW_COPY = 'Everything you can set up here, by section.'
 
 export function SettingsPage() {
   const { user } = useAuth()
@@ -73,30 +62,13 @@ export function SettingsPage() {
   const isGlobalAdmin = user?.role === 'admin'
   const canSharedSecrets = canManageSharedSecrets(user)
 
-  const tabs: TabItem[] = [
-    ...(isGlobalAdmin ? [{ key: MODELS, label: 'Models' }] : []),
-    { key: API_MCP, label: 'API & MCP' },
-    { key: INTEGRATIONS, label: 'Integrations' },
-    // Everyone gets Secrets since obj 900681: "Mine" (personal secrets, folded in
-    // from API & MCP) is for every user; the Shared / Test credentials sub-tabs
-    // stay admin-only inside SettingsSecrets.
-    { key: SECRETS, label: 'Secrets' },
-    // obj 902333: everyone, since every person can put the app on their phone.
-    { key: PHONE_APP, label: 'Phone app' },
-    ...(isGlobalAdmin
-      ? [
-          { key: WORKSPACES, label: 'Workspaces' },
-          { key: BRANDING, label: 'Branding' },
-          { key: EMAIL, label: 'Email' },
-          { key: KNOWLEDGE_SEARCH, label: 'Knowledge search' },
-          { key: FULL_AUTO, label: 'Full Auto' },
-        ]
-      : []),
-  ]
+  const sections = visibleSettingsSections(isGlobalAdmin)
+  const allTabs = sections.flatMap(s => s.tabs)
 
-  const segment = location.pathname.split('/')[2] || API_MCP
-  const allowed = new Set(tabs.map(t => t.key))
-  const tabKeys = tabs.map(t => t.key).join(',')
+  // /settings is the Overview; /settings/<key> is a tab.
+  const segment = location.pathname.split('/')[2] || OVERVIEW
+  const allowed = new Set(allTabs.map(t => t.key))
+  const tabKeys = allTabs.map(t => t.key).join(',')
 
   // obj 902550: fetch every tab's code once the page is idle, so the first
   // switch finds it loaded instead of waiting on the network.
@@ -109,48 +81,90 @@ export function SettingsPage() {
   // as the URL moves (to that tab, or anywhere else, e.g. Back).
   const [pending, setPending] = useState<string | null>(null)
   useEffect(() => setPending(null), [segment])
-  // Old bookmarks from before the sprint 4b reorg (obj 900496), plus the
-  // older Account/Test-credentials ones from before that.
-  if (segment === 'account' || segment === 'you') {
-    return <Navigate to={{ pathname: `/settings/${API_MCP}`, search: location.search }} replace />
+  // Old bookmarks: the tab moved or was renamed, so send them to where it lives now.
+  const legacy = Object.hasOwn(LEGACY_SETTINGS_TABS, segment) ? LEGACY_SETTINGS_TABS[segment] : null
+  if (legacy) {
+    return <Navigate to={{ pathname: settingsTabRoute(legacy), search: segment === 'test-credentials' ? '' : location.search }} replace />
   }
-  if (segment === 'connectors') {
-    return <Navigate to={{ pathname: `/settings/${INTEGRATIONS}`, search: location.search }} replace />
+  // /settings/overview is the same page as /settings.
+  if (segment === OVERVIEW && location.pathname.replace(/\/+$/, '') !== '/settings') {
+    return <Navigate to="/settings" replace />
   }
-  if (segment === 'seats') {
-    return <Navigate to={{ pathname: `/settings/${MODELS}`, search: location.search }} replace />
-  }
-  // Settings → Org became Settings → Workspaces (obj 900758).
-  if (segment === 'org') {
-    return <Navigate to={{ pathname: `/settings/${WORKSPACES}`, search: location.search }} replace />
-  }
-  if (segment === 'test-credentials') {
-    return <Navigate to={`/settings/${SECRETS}`} replace />
-  }
-  if (!allowed.has(segment)) {
-    return <Navigate to={`/settings/${tabs[0]?.key ?? API_MCP}`} replace />
+  // Not a tab, or not one this person may open: the Overview.
+  if (segment !== OVERVIEW && !allowed.has(segment)) {
+    return <Navigate to="/settings" replace />
   }
 
   // The tab the page shows: the clicked one while its code loads.
   const shown = pending ?? segment
+  const section = shown === OVERVIEW ? null : sectionOfTab(sections, shown)
+  const shownTab = allTabs.find(t => t.key === shown)
+
+  // The section row: Overview, then one entry per section. A section opens on
+  // its first tab, so one click always lands on content.
+  const sectionLink = (key: string, label: string, to: string, active: boolean, firstTab?: string) => (
+    <li key={key}>
+      <Link
+        to={to}
+        aria-current={active ? 'page' : undefined}
+        data-testid={`settings-section-${key}`}
+        onPointerEnter={firstTab ? () => void preloadSettingsTab(firstTab)?.catch(() => {}) : undefined}
+        onFocus={firstTab ? () => void preloadSettingsTab(firstTab)?.catch(() => {}) : undefined}
+        onClick={() => {
+          if (!firstTab) return
+          void preloadSettingsTab(firstTab)?.catch(() => {})
+          setPending(firstTab === segment || isSettingsTabLoaded(firstTab) ? null : firstTab)
+        }}
+        className={cn(
+          'inline-flex h-11 items-center rounded-md border px-3 text-sm font-medium tracking-tight transition-colors duration-fast ease-out sm:h-8',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus',
+          active
+            ? 'border-line bg-surface-2 text-fg-0 shadow-pop'
+            : 'border-transparent text-fg-2 hover:text-fg-0',
+        )}
+      >
+        {label}
+      </Link>
+    </li>
+  )
+  const sectionRow = (
+    <nav aria-label="Settings sections" data-testid="settings-sections">
+      <ul className="flex flex-wrap gap-1 rounded-md border border-line bg-surface-3 p-1 sm:inline-flex">
+        {sectionLink(OVERVIEW, 'Overview', '/settings', shown === OVERVIEW)}
+        {sections.map(s => sectionLink(s.key, s.label, settingsTabRoute(s.tabs[0].key), section?.key === s.key, s.tabs[0].key))}
+      </ul>
+    </nav>
+  )
+
   const tabRow = (content: ReactNode) => (
-    <Tabs
-      items={tabs}
-      value={shown}
-      onChange={key => {
-        void preloadSettingsTab(key)?.catch(() => {})
-        setPending(key === segment || isSettingsTabLoaded(key) ? null : key)
-        navigate(`/settings/${key}`)
-      }}
-      onTabIntent={key => void preloadSettingsTab(key)?.catch(() => {})}
-      label="Settings sections"
-      activation="manual"
-      panelClassName="mt-5"
-    >
-      <div data-testid="settings-content" className="w-full min-w-0">
-        {content}
-      </div>
-    </Tabs>
+    <>
+      {sectionRow}
+      {section ? (
+        <div className="mt-4">
+          <Tabs
+            items={section.tabs.map(t => ({ key: t.key, label: t.label }))}
+            value={shown}
+            onChange={key => {
+              void preloadSettingsTab(key)?.catch(() => {})
+              setPending(key === segment || isSettingsTabLoaded(key) ? null : key)
+              navigate(settingsTabRoute(key))
+            }}
+            onTabIntent={key => void preloadSettingsTab(key)?.catch(() => {})}
+            label={`${section.label} settings`}
+            activation="manual"
+            panelClassName="mt-5"
+          >
+            <div data-testid="settings-content" className="w-full min-w-0">
+              {content}
+            </div>
+          </Tabs>
+        </div>
+      ) : (
+        <div data-testid="settings-content" className="mt-5 w-full min-w-0">
+          {content}
+        </div>
+      )}
+    </>
   )
 
   return (
@@ -164,7 +178,20 @@ export function SettingsPage() {
         description={
           shown === SECRETS && !canSharedSecrets
             ? 'Your own secrets. Stored encrypted; never shown again after you save them.'
-            : TAB_COPY[shown] || 'Your settings.'
+            : shown === OVERVIEW ? OVERVIEW_COPY : shownTab?.copy || 'Your settings.'
+        }
+        actions={
+          isGlobalAdmin ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              data-testid="settings-setup-link"
+              onClick={() => navigate('/setup')}
+            >
+              Setup checklist
+            </Button>
+          ) : undefined
         }
       />
       {/* The Suspense boundary sits OUTSIDE the tabs on purpose. Tabs renders
@@ -175,7 +202,13 @@ export function SettingsPage() {
           keeps the current content until the next tab can render, and a deep
           link or reload still gets the tabs with a skeleton under them. */}
       <Suspense fallback={tabRow(<SettingsTabSkeleton />)}>
-        {tabRow(pending !== null ? <SettingsTabSkeleton /> : <Outlet />)}
+        {tabRow(
+          pending !== null ? <SettingsTabSkeleton />
+            // The Overview is the index route's element too (App.tsx), but it is drawn
+            // here directly: its code is part of this page, so landing never waits on it.
+            : segment === OVERVIEW ? <SettingsOverview />
+              : <Outlet />,
+        )}
       </Suspense>
     </PageContainer>
   )

@@ -2,6 +2,7 @@
  * AI-reviewer prompt + Playwright MCP config — extracted from session-manager.ts
  * (behavior frozen). Pure prompt builder; spawn stays in session-manager.
  */
+import { REVIEW_EVIDENCE_FORMAT_LINES, REVIEW_EVIDENCE_RULES } from '../lib/evidence-rules.js'
 import fs from 'fs'
 import path from 'path'
 import type { Objective } from '@operationkit/shared'
@@ -516,8 +517,10 @@ export function buildReviewerPrompt(
     '<findings>',
     '# AI Review Findings',
     '',
-    '- [PASS|FAIL|BLOCKED] <criterion id>: <concrete artifact — quoted command output / file:line / screenshot path / API response>',
-    '- [PASS|FAIL|BLOCKED] <criterion id>: <concrete artifact>',
+    '- [PASS|FAIL|BLOCKED] <criterion id>: checked: <what you checked> · how: <the command you ran, the file:line you read, or the commit sha> · result: <what came back, quoted>',
+    '- [PASS|FAIL|BLOCKED] <criterion id>: checked: … · how: … · result: …',
+    '',
+    ...REVIEW_EVIDENCE_FORMAT_LINES,
     '',
     '## Issues',
     '- …',
@@ -527,6 +530,8 @@ export function buildReviewerPrompt(
     '</findings>',
     '',
     modeSection,
+    '',
+    ...REVIEW_EVIDENCE_RULES,
     '',
     'Verdict semantics (default is fail — pass must be earned):',
     '- pass: EVERY criterion in the locked rubric passed AND each is backed by a concrete artifact you cited above. If even one criterion lacks an artifact or you are unsure about it, this is NOT a pass.',

@@ -525,7 +525,7 @@ describe('GET rules — effective standing rules, workspace-scoped (obj 902190)'
     const add = (ws: string, uid: string, text: string, by: Parameters<typeof recordRule>[3], extra: Record<string, unknown> = {}, s = 0) =>
       recordRule(db, ws, { uid, occurred_at: at(s), text, raw_ref: `test:${uid}`, ...extra }, by)
     add(WS_A, 'rt:owner-neon', 'Neon stays off until the owner turns it on', OWNER_SENDER, { subject: 'neon' }, 1)
-    add(WS_A, 'rt:bot-neon', 'Neon switches itself back on', BOT_AUTHOR, { subject: 'neon' }, 2)
+    add(WS_A, 'rt:bot-neon', 'Neon switches itself back on', BOT_AUTHOR, { subject: 'neon', why: 'It was switched off by mistake once.' }, 2) // obj 904956: a bot rule must say why
     add(WS_A, 'rt:card102', 'Card 102 deploys only on my word', OWNER_SENDER, { subject: 'deploys', scope: 'card:102' }, 3)
     add(WS_B, 'rt:beta', `${CROSS_MARKER} beta-only rule`, OWNER_SENDER, { subject: 'neon' }, 4)
     const id = (uid: string) => withMemoryReader(WS_A, d => (d.prepare('SELECT id FROM events WHERE uid = ?').get(uid) as { id: number }).id, 0)

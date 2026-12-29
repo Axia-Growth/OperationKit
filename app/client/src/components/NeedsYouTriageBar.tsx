@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useState } from 'react'
+import { plainCardTitle } from '@operationkit/shared'
 import { Check, History, UserRoundCog, X } from 'lucide-react'
 import type {
   Objective,
@@ -32,7 +33,7 @@ const postPreview = (body: TriageBatchRequest) =>
   api.post<TriageBatchPreview>('/board-triage/batches', body, { timeoutMs: 60_000 })
 
 function titleList(cards: Objective[], max = 5): string {
-  const shown = cards.slice(0, max).map(c => `#${c.id} ${c.title}`)
+  const shown = cards.slice(0, max).map(c => `#${c.id} ${plainCardTitle(c.title)}`)
   const more = cards.length - shown.length
   return shown.join('\n') + (more > 0 ? `\n…and ${more} more` : '')
 }
@@ -158,8 +159,8 @@ export function NeedsYouTriageBar({
         )}
         {/* Neutral until something is selected: the board's preview.css forces
             .bg-accent with !important, which would keep a disabled primary blue. */}
-        <Button size="sm" variant={n === 0 ? 'secondary' : 'primary'} leftIcon={<Check className="h-3.5 w-3.5" />} disabled={!!busy || n === 0} onClick={() => void confirmAndRun('approve')} data-testid="triage-approve">
-          Approve
+        <Button size="sm" variant={n === 0 ? 'secondary' : 'primary'} leftIcon={<Check className="h-3.5 w-3.5" />} disabled={!!busy || n === 0} onClick={() => void confirmAndRun('approve')} data-testid="triage-approve" title="Closes the selected cards as done">
+          {TRIAGE_VERB.approve.label}
         </Button>
         <Button size="sm" leftIcon={<UserRoundCog className="h-3.5 w-3.5" />} disabled={!!busy || n === 0} onClick={() => setReassignOpen(true)} data-testid="triage-reassign">
           Reassign

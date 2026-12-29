@@ -104,8 +104,10 @@ describe('QueueAutostartPanel', () => {
       'Queue auto-start for OPERATIONKIT',
       'Queue auto-start for CLIENT-A',
       'Queue auto-start for ENV-WS',
+      // obj 904927: the install-wide switch sits below the workspace list, off by default.
+      'Continue a card cut off by its time limit, all workspaces',
     ])
-    expect(s.map(b => b.getAttribute('aria-checked'))).toEqual(['true', 'false', 'true'])
+    expect(s.map(b => b.getAttribute('aria-checked'))).toEqual(['true', 'false', 'true', 'false'])
     // An env-enabled workspace cannot be switched off from the UI.
     expect(s[2].disabled).toBe(true)
     expect(host.textContent).toContain('Set by server env')
@@ -193,5 +195,97 @@ describe('QueueAutostartPanel', () => {
       expect(apiMock.put).not.toHaveBeenCalled()
       expect(host.textContent).toContain('whole number of minutes')
     })
+  })
+  describe('longest limit a bot may set (obj 902644)', () => {
+    const capInput = (label: string) => {
+      const el = host.querySelector<HTMLInputElement>(`input[aria-label="Longest time limit a bot may set in minutes for ${label}"]`)
+      if (!el) throw new Error(`no bot cap input for ${label}`)
+      return el
+    }
+    const capSave = (label: string) => capInput(label).parentElement!.querySelector<HTMLButtonElement>('button')!
+
+    it('shows the admin cap, says when the job time limit stands in, and when bots cannot set a limit', async () => {
+      store.state = {
+        ...stateWith([ON('operationkit')], { operationkit: { minutes: 30, source: 'workspace' }, 'client-a': { minutes: null, source: 'none' } }),
+        bot_time_limit_caps: { operationkit: { minutes: 30, source: 'time_limit' }, 'client-a': { minutes: null, source: 'none' } },
+      }
+      flushSync(() => root.render(<QueueAutostartPanel />))
+      await flush()
+      expect(capInput('OPERATIONKIT').value).toBe('')
+      expect(host.textContent).toContain('Bots may set up to 30 min (the job time limit)')
+      expect(host.textContent).toContain('Bots cannot set a limit until one of these is saved')
+    })
+
+    it('saves the cap to its own route and rejects a non-integer', async () => {
+      store.state = stateWith([ON('operationkit')], { operationkit: { minutes: 30, source: 'workspace' } })
+      apiMock.put.mockResolvedValue({
+        ...stateWith([ON('operationkit')], { operationkit: { minutes: 30, source: 'workspace' } }),
+        bot_time_limit_caps: { operationkit: { minutes: 90, source: 'cap' } },
+      })
+      flushSync(() => root.render(<QueueAutostartPanel />))
+      await flush()
+      setInput(capInput('OPERATIONKIT'), '1.5')
+      await flush()
+      capSave('OPERATIONKIT').click()
+      await flush()
+      expect(apiMock.put).not.toHaveBeenCalled()
+      setInput(capInput('OPERATIONKIT'), '90')
+      await flush()
+      capSave('OPERATIONKIT').click()
+      await flush()
+      expect(apiMock.put).toHaveBeenCalledWith('/admin/queue-autostart/operationkit/bot-time-limit-cap', { minutes: 90 })
+      expect(capInput('OPERATIONKIT').value).toBe('90')
+      expect(capSave('OPERATIONKIT').disabled).toBe(true)
+    })
+
+    it('decision #405: saves the install-wide cap to its own route and shows it on rows without their own cap', async () => {
+      store.state = stateWith([ON('operationkit')], { operationkit: { minutes: null, source: 'none' } })
+      apiMock.put.mockResolvedValue({
+        ...stateWith([ON('operationkit')], { operationkit: { minutes: null, source: 'none' } }),
+        bot_time_limit_caps: { operationkit: { minutes: 45, source: 'default_cap' } },
+        default_bot_time_limit_cap: { minutes: 45 },
+      })
+      flushSync(() => root.render(<QueueAutostartPanel />))
+      await flush()
+      const input = host.querySelector<HTMLInputElement>('input[aria-label="Longest time limit a bot may set in minutes, all workspaces"]')!
+      expect(input.value).toBe('')
+      setInput(input, '45')
+      await flush()
+      input.parentElement!.querySelector<HTMLButtonElement>('button')!.click()
+      await flush()
+      expect(apiMock.put).toHaveBeenCalledWith('/admin/queue-autostart-default/bot-time-limit-cap', { minutes: 45 })
+      expect(input.value).toBe('45')
+      expect(host.textContent).toContain('Bots may set up to 45 min (all workspaces)')
+      expect(capInput('OPERATIONKIT').value).toBe('')
+    })
+
+    it('obj 904927: the "continue a card cut off by its time limit" switch is off by default, says the bound, and saves to its own route', async () => {
+      store.state = stateWith([ON('operationkit')], { operationkit: { minutes: null, source: 'none' } })
+      apiMock.put.mockResolvedValue({
+        ...stateWith([ON('operationkit')], { operationkit: { minutes: null, source: 'none' } }),
+        time_limit_auto_continue: { enabled: true, max_continues: 2 },
+      })
+      flushSync(() => root.render(<QueueAutostartPanel />))
+      await flush()
+      const sw = host.querySelector<HTMLElement>('[aria-label="Continue a card cut off by its time limit, all workspaces"]')!
+      expect(sw.getAttribute('aria-checked')).toBe('false')
+      expect(host.textContent).toContain('A card is continued at most 2 times')
+      expect(host.textContent).toContain('up to 3 times its limit in total')
+      sw.click()
+      await flush()
+      expect(apiMock.put).toHaveBeenCalledWith('/admin/queue-autostart-default/time-limit-auto-continue', { enabled: true })
+      expect(host.querySelector<HTMLElement>('[aria-label="Continue a card cut off by its time limit, all workspaces"]')!.getAttribute('aria-checked')).toBe('true')
+    })
+  })
+
+  it('links to the other two places autonomy is set: Full Auto and the per-agent level (obj 904936)', async () => {
+    store.state = stateWith([ON('operationkit')])
+    flushSync(() => root.render(<QueueAutostartPanel />))
+    await flush()
+    const links = host.querySelector('[data-testid="autonomy-links"]')!
+    expect(links.querySelector('[data-testid="autonomy-link-full-auto"]')?.getAttribute('href')).toBe('/settings/full-auto')
+    expect(links.querySelector('[data-testid="autonomy-link-agent"]')?.getAttribute('href')).toBe('/agents')
+    expect(links.querySelector('[data-testid="autonomy-link-workspace"]')).toBeNull()
+    expect(apiMock.put).not.toHaveBeenCalled()
   })
 })

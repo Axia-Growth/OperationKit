@@ -1,12 +1,18 @@
 import { useState } from 'react'
+import { CardTitleText } from '../CardTitle'
 import { DecisionPointer, LoopStartedLine, loopStartedOf } from './ChatPointers'
-import { ChatOutcomeProposal } from './OutcomeProposal'
-import { AlarmClock, ArrowRight, BookOpen, CalendarDays, Clock, Download, LayoutGrid, Mail, X, type LucideIcon } from 'lucide-react'
+import { isHiddenNotice, savedDocLabel } from './chat-feed-model'
+import { ChatOutcomeProposal, ProposalRevisedSignal } from './OutcomeProposal'
+import { ChatBrandingProposal } from './BrandingProposal'
+import { ChatSecretRequestCard } from './ChatSecretRequest'
+import { AlarmClock, ArrowRight, BookOpen, ExternalLink, CalendarDays, Clock, Download, FileText, KeyRound, LayoutGrid, Mail, X, type LucideIcon } from 'lucide-react'
 import { Badge, Button, Modal, cn } from '../ui'
 import { StatusDot } from '../design/primitives'
 import { renderMarkdown } from '../../lib/markdown'
 import {
   COLOUR_CLASSES,
+  documentBadgeLabel,
+  isImageMediaType,
   type ChatAgentInfo,
   type ChatCard,
   type ChatDraft,
@@ -16,7 +22,10 @@ import {
   type EmailDraftPayload,
   type EventDraftPayload,
 } from './types'
+import { humanSize } from './attachments'
 import { CardNumber } from '../CardNumber'
+import { PULL_REQUEST_LINK_LABEL, cardAppPath, cardLinkLabel, chatCardRef, type ChatCardRef } from '../../../../shared/chat-card-links'
+import { followupFiredStatus } from '../../../../shared/followup-display'
 
 /* Pieces of ONE bot conversation (obj 719987): avatar, bubbles, the inline
    activity line for each tool call, draft cards with the person's Send button,
@@ -60,27 +69,58 @@ export function time(iso: string): string {
 }
 
 /**
- * Thumbnails for a message's attached images (obj 901028), shared by both the
- * person's and the bot's bubbles. Click a thumbnail to open it full size in a
- * lightbox with a download link and its alt text as a caption.
+ * Thumbnails and document chips for a message's attachments (obj 901028 / obj 902815),
+ * shared by both the person's and the bot's bubbles. Click an image thumbnail to open
+ * it full size in a lightbox; click a document chip to download it.
  */
 export function ChatImageGallery({ images, className }: { images: ChatImage[]; className?: string }) {
   const [openId, setOpenId] = useState<number | null>(null)
   if (images.length === 0) return null
-  const open = images.find(img => img.id === openId) ?? null
+  const imageItems = images.filter(img => isImageMediaType(img.media_type))
+  const docItems = images.filter(img => !isImageMediaType(img.media_type))
+  const open = imageItems.find(img => img.id === openId) ?? null
   return (
     <>
-      <div className={cn('flex flex-wrap gap-1.5', className)}>
-        {images.map(img => (
-          <button
-            key={img.id}
-            type="button"
-            onClick={() => setOpenId(img.id)}
-            className="block overflow-hidden rounded-md border border-line-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          >
-            <img src={img.url} alt={img.alt_text || img.name} className="max-h-48 object-contain" />
-          </button>
-        ))}
+      <div className={cn('flex flex-col gap-1.5', className)}>
+        {imageItems.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {imageItems.map(img => (
+              <button
+                key={img.id}
+                type="button"
+                onClick={() => setOpenId(img.id)}
+                className="block overflow-hidden rounded-md border border-line-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                <img src={img.url} alt={img.alt_text || img.name} className="max-h-48 object-contain" />
+              </button>
+            ))}
+          </div>
+        )}
+        {docItems.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {docItems.map(doc => (
+              <a
+                key={doc.id}
+                href={doc.url}
+                download={doc.name}
+                data-testid="chat-document-attachment"
+                title={`Download ${doc.name} (${humanSize(doc.size)})`}
+                className="inline-flex min-h-[36px] max-w-full items-center gap-2 rounded-md border border-line bg-surface-1 px-2.5 py-1 text-xs text-fg-0 transition-colors duration-fast hover:border-line-strong hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-flex shrink-0 items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-xs font-semibold uppercase tracking-eyebrow text-fg-2"
+                >
+                  <FileText className="h-3 w-3" />
+                  {documentBadgeLabel(doc.media_type, doc.name)}
+                </span>
+                <span className="max-w-[200px] truncate font-medium">{doc.name}</span>
+                <span className="shrink-0 text-fg-3">{humanSize(doc.size)}</span>
+                <Download aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-fg-3" />
+              </a>
+            ))}
+          </div>
+        )}
       </div>
       <Modal open={open !== null} onClose={() => setOpenId(null)} size="lg" labelledBy="chat-image-lightbox-title">
         {open && (
@@ -133,7 +173,7 @@ export function UserBubble({
   held,
   onRemove,
 }: {
-  m: Pick<ChatMessage, 'content' | 'images' | 'created_at'>
+  m: Pick<ChatMessage, 'content' | 'images' | 'created_at'> & { meta?: ChatMessage['meta'] }
   queued?: boolean
   sending?: boolean
   /** obj 901488: queued when the person pressed Stop — it waits for them, not for the bot. */
@@ -152,8 +192,15 @@ export function UserBubble({
           waiting ? 'border border-dashed border-line-strong bg-canvas text-secondary' : 'bg-inset text-primary',
         )}
       >
+        {/* obj 902671: this message was addressed to a proposed breakdown above. */}
+        {typeof m.meta?.proposal_reply_id === 'number' && (
+          <p className="mb-1 text-xs font-medium text-fg-2" data-testid="proposal-reply-label">Reply to proposed work</p>
+        )}
         {images.length > 0 && <ChatImageGallery images={images} className="mb-2" />}
-        {m.content && <p className="whitespace-pre-wrap break-words">{m.content}</p>}
+        {/* obj 905146: the person's words go through the same renderer as the bot's
+            (it escapes all HTML first), so **bold**, `code`, lists and links read
+            as typed-and-formatted; every line break typed is kept. */}
+        {m.content && <div className="cc-prose break-words" data-testid="user-message-text" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }} />}
         {waiting ? (
           <p className="mt-1 flex justify-end">
             <Badge tone="accent">
@@ -179,28 +226,56 @@ export function UserBubble({
   )
 }
 
-/** A small "Open thread" link to a bot-to-bot conversation (obj 900859). */
-export function BotThreadLink({ id, onOpen, className }: { id: number; onOpen: (id: number) => void; className?: string }) {
+const CARD_ACTION_CLASS =
+  'inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-line bg-surface-0 px-3 text-sm font-medium text-fg-0 no-underline transition-colors duration-fast hover:border-line-strong hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 sm:min-h-[32px] sm:px-2.5 [@media(pointer:coarse)]:min-h-[44px]'
+
+/**
+ * obj 902872: the control under a platform message about a card (a job result,
+ * a merge notice): "Open card #N" and, when there is one, "Open pull request".
+ *
+ * The card link is a real same-origin `<a href="/o/N">`, like CardChip: a tap
+ * opens the card inside the app (also in the installed app), and Cmd/Ctrl or
+ * middle click still opens a new tab. The pull request is on GitHub, so it
+ * opens in a new tab. 44px tall on touch screens.
+ */
+export function ChatCardActions({ card }: { card: Pick<ChatCardRef, 'cardId' | 'prUrl'> }) {
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(id)}
-      className={cn('text-xs text-accent-hover underline-offset-2 hover:text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50', className)}
-    >
-      Open agent thread #{id}
-    </button>
+    <div className="mt-2 flex flex-wrap items-center gap-2" data-testid="chat-card-actions" data-card={card.cardId}>
+      <a href={cardAppPath(card.cardId)} data-testid="chat-open-card" className={CARD_ACTION_CLASS}>
+        {cardLinkLabel(card.cardId)}
+        <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
+      </a>
+      {card.prUrl && (
+        <a href={card.prUrl} target="_blank" rel="noopener noreferrer" data-testid="chat-open-pr" className={CARD_ACTION_CLASS}>
+          {PULL_REQUEST_LINK_LABEL}
+          <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+          <span className="sr-only">(opens in a new tab)</span>
+        </a>
+      )}
+    </div>
   )
 }
 
+/**
+ * obj 905145: the name for the "Answered by" line, or null when nobody is on
+ * record (then the line is left out, never "unknown").
+ */
+export function answeredByName(m: Pick<ChatMessage, 'provider' | 'meta'>): string | null {
+  const clean = (v: unknown): string | null => {
+    const s = typeof v === 'string' ? v.trim() : ''
+    return s && s.toLowerCase() !== 'unknown' ? s : null
+  }
+  return clean(m.meta?.answered_by) ?? clean(m.meta?.provider_label) ?? clean(m.provider)
+}
+
+/** A small "Open thread" link to a bot-to-bot conversation (obj 900859). */
 export function AssistantBubble({
   m,
   agent,
-  onOpenBotThread,
   onContinue,
 }: {
   m: ChatMessage
   agent: ChatAgentInfo
-  onOpenBotThread?: (id: number) => void
   /** obj 901488: set on the newest step-limit answer while nothing was sent after it — resumes from where it stopped. */
   onContinue?: () => void
 }) {
@@ -209,12 +284,20 @@ export function AssistantBubble({
   // A long reply that used up its step or time budget (obj 901491). Its text is
   // already the report, so it only gets the Continue button.
   const turnLimit = m.meta?.kind === 'turn_limit'
-  const by = m.meta?.provider_label ?? m.provider ?? 'unknown'
+  // obj 905145: who answered. A model answer names its provider. A line the
+  // platform posted about an answered decision names the person or bot on the
+  // decision record (meta.answered_by). When neither is on record (a job result
+  // the server wrote, an old decision line) the "Answered by" part is left out;
+  // it never prints "unknown".
+  const by = answeredByName(m)
   // A line the server relayed from a bot-to-bot thread (obj 900859): no model
   // answered it in THIS chat, so say where it came from instead of "Answered by".
   const relayed = m.meta?.kind === 'bot_reply' || m.meta?.kind === 'bot_message_failed'
-  const threadId = m.meta?.bot_conversation_id
   const images = m.images ?? []
+  // obj 902872: a platform message about a card gets a real "Open card #N"
+  // control; its link lines come off the text so nothing reads as a dead URL.
+  const cardRef = chatCardRef(m)
+  const text = cardRef ? cardRef.text : m.content
   return (
     <div className="flex items-start gap-3">
       <AgentAvatar agent={agent} size="sm" />
@@ -223,24 +306,19 @@ export function AssistantBubble({
         <p className="text-label text-primary" data-testid="bot-message-name">{agent.name}</p>
         <div className="mt-1">
           {images.length > 0 && <ChatImageGallery images={images} className="mb-2" />}
-          {m.content && <div className="cc-prose break-words text-body text-primary" dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }} />}
+          {text && <div className="cc-prose break-words text-body text-primary" dangerouslySetInnerHTML={{ __html: renderMarkdown(text) }} />}
+          {cardRef && <ChatCardActions card={cardRef} />}
         </div>
         <p className="mt-1 flex flex-wrap items-center gap-x-1.5 text-caption text-tertiary" data-testid="answered-by">
           {relayed ? (
             <span>From an agent thread</span>
-          ) : (
+          ) : by ? (
             <>
-              <span>Answered by <span className="font-medium text-fg-1">{by}</span></span>
+              <span data-testid="answered-by-name">Answered by <span className="font-medium text-fg-1">{by}</span></span>
               {m.model && <span className="font-mono text-fg-2">· {m.model}</span>}
             </>
-          )}
-          <span>· {time(m.created_at)}</span>
-          {relayed && threadId && onOpenBotThread && (
-            <>
-              <span>·</span>
-              <BotThreadLink id={threadId} onOpen={onOpenBotThread} />
-            </>
-          )}
+          ) : null}
+          <span>{relayed || by ? '· ' : ''}{time(m.created_at)}</span>
         </p>
         {(stepLimit || turnLimit) && (
           <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-xs text-fg-2" data-testid="step-limit-note">
@@ -275,12 +353,24 @@ export function ErrorLine({ m }: { m: ChatMessage }) {
       </p>
     )
   }
-  // obj 901395: the reply was moved to another Claude account. Not a failure:
-  // one small, quiet line with the seat labels (never an email or a credential).
-  if (m.meta?.kind === 'seat_moved') {
+  // obj 901395 / obj 904930: a reply that moved to another Claude account is
+  // not a failure and not something to act on. It is kept for admins (seat
+  // audit log), so an older stored notice draws nothing here.
+  if (isHiddenNotice(m)) return null
+  // obj 902825: another connected provider read the attached images for this
+  // bot's provider. Not a failure: one small, quiet line.
+  if (m.meta?.kind === 'images_read') {
     return (
-      <p className="mx-auto max-w-[90%] text-center text-xs text-fg-2" data-testid="seat-moved-line">
-        <span aria-hidden="true">↻ </span>
+      <p className="mx-auto max-w-[90%] text-center text-xs text-fg-2" data-testid="images-read-line">
+        {m.content}
+      </p>
+    )
+  }
+  // obj 902839: the bot wrote an action as text and it still did not run after a
+  // retry. A plain note saying what did not happen, not the "Couldn't answer" alert.
+  if (m.meta?.kind === 'text_tool_not_run') {
+    return (
+      <p className="mx-auto max-w-[90%] rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-fg-0" data-testid="text-tool-not-run-line">
         {m.content}
       </p>
     )
@@ -298,55 +388,115 @@ const TOOL_ICON: Record<string, LucideIcon> = {
   calendar: CalendarDays,
   board: LayoutGrid,
   knowledge: BookOpen,
+  secret: KeyRound,
 }
 
 function toolFamily(name: string | null): keyof typeof TOOL_ICON {
   if (!name) return 'knowledge'
+  if (name === 'request_secret') return 'secret'
   if (name.startsWith('email')) return 'email'
   if (name.startsWith('calendar')) return 'calendar'
   if (name.endsWith('objective') || name.endsWith('objectives')) return 'board'
   return 'knowledge'
 }
 
+const SECRET_RESULT_KINDS = new Set(['secret_saved', 'secret_cancelled', 'secret_removed'])
+
 export function ToolLine({ m }: { m: ChatMessage }) {
+  const [pathOpen, setPathOpen] = useState(false)
   const failed = m.meta?.ok === false
   // obj 902315: a loop the bot started is a quiet system line, not a tool line.
   const started = loopStartedOf(m)
   if (started) return <LoopStartedLine loop={started} at={m.created_at} />
   // obj 902315 (Operator, comment 1): a raised decision is ONLY the pointer line — no tool line above it.
   if (!failed && typeof m.meta?.decision_id === 'number') return <DecisionPointer id={m.meta.decision_id} />
+  // obj 904928: a follow-up that fired is one short status line, never the bot's own note.
+  if (m.meta?.kind === 'followup_fired') return <FollowupFiredLine m={m} />
   const Icon = TOOL_ICON[toolFamily(m.tool_name)]
   // obj 901028: attach_image's image lands on this TOOL row (not the final
   // assistant text), so this is where it has to render.
   const images = m.images ?? []
+  // obj 904930: a saved file reads as "Saved journal"; its path is behind Details.
+  const saved = savedDocLabel(m)
   return (
     <div className="ml-9 flex flex-col gap-1.5">
       <div className={cn('flex items-center gap-2 text-xs', failed ? 'text-warning' : 'text-fg-2')}>
         <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-        <span className="min-w-0 break-words">{m.content}</span>
+        <span className="min-w-0 break-words" data-testid={saved ? 'saved-doc-label' : undefined}>{saved ? saved.label : m.content}</span>
+        {saved && (
+          <button
+            type="button"
+            aria-expanded={pathOpen}
+            onClick={() => setPathOpen(o => !o)}
+            className="shrink-0 rounded px-1 text-fg-3 underline-offset-2 hover:text-fg-0 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            {pathOpen ? 'Hide details' : 'Details'}
+          </button>
+        )}
       </div>
+      {saved && pathOpen && <p className="break-all font-mono text-xs text-fg-3" data-testid="saved-doc-path">{saved.path}</p>}
       {images.length > 0 && <ChatImageGallery images={images} />}
       {/* obj 901764: a propose_outcome call renders the breakdown, editable, with Approve and start. */}
       {!failed && typeof m.meta?.outcome_proposal_id === 'number' && <ChatOutcomeProposal id={m.meta.outcome_proposal_id} />}
+      {/* obj 902671: a revision is this one line; the EXISTING card with that id reloads. Never a second card. */}
+      {!failed && typeof m.meta?.outcome_proposal_revised_id === 'number' && <ProposalRevisedSignal id={m.meta.outcome_proposal_revised_id} />}
+      {/* obj 902599: a branding_from_website preview renders with swatches, logos and Apply. */}
+      {!failed && m.tool_name === 'branding_from_website' && typeof m.meta?.branding_proposal_id === 'string' && <ChatBrandingProposal id={m.meta.branding_proposal_id} />}
+      {/* obj 902617: a request_secret ask (or a form offered after a pasted key was cut out) renders the masked form; the saved / closed / deleted lines are text only. */}
+      {!failed && typeof m.meta?.secret_request_id === 'number' && !SECRET_RESULT_KINDS.has(m.meta?.kind ?? '') && <ChatSecretRequestCard id={m.meta.secret_request_id} />}
     </div>
   )
 }
 
 /**
+ * obj 904928: the line a fired follow-up leaves in the chat. The row's stored
+ * text is the note the bot wrote for itself, so it is never rendered: the line
+ * is built from the card id alone ("Checking on card #904921", linked), or says
+ * "Running a scheduled check" when the follow-up is about no card.
+ */
+export function FollowupFiredLine({ m }: { m: ChatMessage }) {
+  const cardId = typeof m.meta?.objective_id === 'number' ? m.meta.objective_id : null
+  return (
+    <div data-testid="followup-fired-line" className="ml-9 flex items-center gap-2 text-xs text-fg-2">
+      <AlarmClock aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+      {cardId ? (
+        <span className="min-w-0 break-words">
+          Checking on <FollowupCardLink id={cardId} />
+        </span>
+      ) : (
+        <span className="min-w-0 break-words">{followupFiredStatus(null)}</span>
+      )}
+    </div>
+  )
+}
+
+function FollowupCardLink({ id }: { id: number }) {
+  return (
+    <a href={cardAppPath(id)} data-testid="followup-card-link" className="font-medium text-fg-1 underline decoration-line-strong underline-offset-2 hover:text-accent-hover">
+      card #{id}
+    </a>
+  )
+}
+
+/**
  * obj 901392: a follow-up the bot set for itself ("check back in 10 minutes").
- * While it waits the line says when it fires and what for, with Cancel; after
- * that it says what became of it. The times are the viewer's local time.
+ * While it waits the line says when it fires, with Cancel; after that it says
+ * what became of it. The times are the viewer's local time.
+ * obj 904928: the note is the bot's instruction to itself and is NOT shown here.
+ * The line names the card (linked) when the follow-up is about one.
  */
 export function FollowupLine({ followup: f, onCancel }: { followup: ChatFollowup; onCancel?: (f: ChatFollowup) => Promise<void> }) {
   const [busy, setBusy] = useState(false)
   const waiting = f.status === 'pending'
+  // "(or sooner if card #N changes)" already names the card; otherwise the card gets its own link below.
+  const early = waiting && f.when_card_changes && !!f.card_id
   let label: string
-  if (waiting) label = `Follow-up scheduled for ${time(f.due_at)}${f.when_card_changes && f.card_id ? ` (or sooner if card #${f.card_id} changes)` : ''}:`
-  else if (f.status === 'running') label = 'Follow-up running now:'
-  else if (f.status === 'fired') label = `Follow-up ran at ${time(f.fired_at ?? f.due_at)}${f.fire_reason === 'card_changed' ? ' (the card changed)' : ''}:`
-  else if (f.status === 'cancelled') label = `Follow-up cancelled${f.end_reason === 'person' ? ' by you' : f.end_reason === 'bot' ? ' by the agent' : ''}:`
-  else if (f.status === 'dropped') label = `Follow-up dropped (${f.end_reason ?? 'no longer possible'}):`
-  else label = `Follow-up could not run (${f.end_reason ?? 'error'}):`
+  if (waiting) label = `Follow-up scheduled for ${time(f.due_at)}`
+  else if (f.status === 'running') label = 'Follow-up running now'
+  else if (f.status === 'fired') label = `Follow-up ran at ${time(f.fired_at ?? f.due_at)}${f.fire_reason === 'card_changed' ? ' (the card changed)' : ''}`
+  else if (f.status === 'cancelled') label = `Follow-up cancelled${f.end_reason === 'person' ? ' by you' : f.end_reason === 'bot' ? ' by the agent' : ''}`
+  else if (f.status === 'dropped') label = `Follow-up dropped (${f.end_reason ?? 'no longer possible'})`
+  else label = `Follow-up could not run (${f.end_reason ?? 'error'})`
   return (
     <div
       data-testid="followup-line"
@@ -355,7 +505,14 @@ export function FollowupLine({ followup: f, onCancel }: { followup: ChatFollowup
     >
       <AlarmClock aria-hidden="true" className={cn('mt-0.5 h-4 w-4 shrink-0', waiting ? 'text-accent' : 'text-fg-3')} />
       <p className="min-w-0 flex-1 break-words">
-        <span className="font-medium">{label}</span> <span className={waiting ? 'text-fg-1' : undefined}>{f.note}</span>
+        <span className="font-medium">{label}</span>
+        {f.card_id && (
+          <span className={waiting ? 'text-fg-1' : undefined}>
+            {early ? ' (or sooner if ' : ' · '}
+            <FollowupCardLink id={f.card_id} />
+            {early ? ' changes)' : ''}
+          </span>
+        )}
       </p>
       {waiting && onCancel && (
         <Button
@@ -430,7 +587,7 @@ export function DraftCard({
     >
       <header className="flex items-center justify-between gap-2 border-b border-line-soft px-3.5 py-2">
         <span className="text-xs font-semibold uppercase tracking-eyebrow text-fg-1">{isEmail ? 'Email draft' : 'Calendar draft'}</span>
-        <Badge tone={st.tone}>{st.label}</Badge>
+        <Badge tone={st.tone}>{!open && draft.approved_by_name ? `Approved by ${draft.approved_by_name}` : st.label}</Badge>
       </header>
       <div className="space-y-1.5 px-3.5 py-3 text-base">
         {isEmail ? (
@@ -515,7 +672,7 @@ export function CardChip({ card }: { card: ChatCard }) {
             href={`/o/${card.id}`}
             className="min-w-0 truncate after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:outline-none"
           >
-            {card.title}
+            <CardTitleText title={card.title} />
           </a>
         </span>
         <span className="block text-xs text-fg-2">On the board · {CARD_STATE[card.status] ?? card.status}</span>

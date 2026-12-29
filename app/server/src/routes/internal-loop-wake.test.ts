@@ -157,13 +157,17 @@ describe('1. a jailed wake works the loops its bot owns', () => {
     expect(r.json.loop?.id ?? r.json.id).toBe(opsLoop)
   })
 
-  it('starts a loop: owned by its bot, origin wake, no requester, its own card linked; a retry with the same key is the same loop', async () => {
+  it('starts a loop: owned by its bot, origin wake, the wake person as requester (obj 905164), its own card linked; a retry with the same key is the same loop', async () => {
     const body = { title: 'Weekly ops report', goal: 'A report lands every Friday', context: 'Saves an hour a week', card_ids: [ownCard], idempotency_key: 'wake-1' }
     const r = await call('POST', '/loops', { body })
     expect(r.status).toBe(201)
     const id = r.json.loop.loop?.id ?? r.json.loop.id
     const row = requireLoop(getDb(), id)
-    expect(row).toMatchObject({ owner_bot: 'opsbot', workspace: WS, origin_kind: 'wake', origin_ref: `wake:${wake}`, requested_by_user_id: null })
+    expect(row).toMatchObject({ owner_bot: 'opsbot', workspace: WS, origin_kind: 'wake', origin_ref: `wake:${wake}` })
+    // obj 905164: the goal keeps the person from the wake card (its assignee, else its starter), else who the wake acts for.
+    const wakeRow = getDb().prepare('SELECT assigned_user_id, created_by FROM objectives WHERE id = ?').get(wake) as { assigned_user_id: number | null; created_by: number | null }
+    expect(row.requested_by_user_id).not.toBeNull()
+    expect(row.requested_by_user_id).toBe(wakeRow.assigned_user_id ?? wakeRow.created_by ?? admin)
     expect(getDb().prepare('SELECT loop_id FROM loop_cards WHERE objective_id = ?').get(ownCard)).toEqual({ loop_id: id })
     const again = await call('POST', '/loops', { body })
     expect(again.status).toBe(200)

@@ -1,3 +1,4 @@
+import { CardTitleText } from '../CardTitle'
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ExternalLink, GitPullRequest, LayoutGrid } from 'lucide-react'
@@ -75,7 +76,7 @@ function WorkCardRow({ c, onChanged }: { c: BotWorkCard; onChanged?: () => void 
             to={`/o/${c.id}`}
             className="min-w-0 truncate text-sm font-medium text-fg-0 hover:text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
-            <span className="font-mono text-fg-2">#{c.id}</span> {c.title}
+            <span className="font-mono text-fg-2">#{c.id}</span> <CardTitleText title={c.title} />
           </Link>
           {c.is_wake && <Badge tone="neutral">Wake</Badge>}
         </div>

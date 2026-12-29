@@ -12,7 +12,7 @@
  * `kickDecisionPush` returns before doing any work.
  *
  * Who gets a push: every person with a registered phone who could answer the
- * decision in the Needs you stack (`listDecisionQueue`, the decide route's own
+ * decision in their own Needs you stack (obj 905148: Mine; `listDecisionQueue`, the decide route's own
  * rule), so a push never shows a person a question they cannot open. A decision
  * with no briefing (`incomplete`) is not in the stack, so it is not pushed.
  * The notification carries only the question (cut to 140 characters) and the

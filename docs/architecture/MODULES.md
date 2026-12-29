@@ -22,7 +22,7 @@ Boot also calls `startContactbookSibling` after listen (no-ops unless Telegram e
 
 | Path | File | Mounted | Purpose |
 |---|---|---|---|
-| `/api/auth` | `routes/auth.ts` | yes | login (cookie), `/token` (JWT), `/api-key` (`cc_live_` key in Settings → You), logout/me/users |
+| `/api/auth` | `routes/auth.ts` | yes | login (cookie), `/token` (JWT), `/api-key` (`cc_live_` key in Settings → API & MCP), logout/me/users |
 | `/api/agent`, `/api/openapi.json` | `routes/agent-api.ts` | yes | Agent API discovery + OpenAPI (no auth) |
 | `/api/objectives/search` | `routes/objectives-search.ts` | yes | keyword + AI search (before `/:id`) |
 | `/api/objectives` | `routes/objectives.ts` | yes | thin facade: `requireAuth` + register* (CRUD, status, output, control, planning, uploads) |

@@ -215,7 +215,7 @@ describe('PreviewBoard — filter row visibility (obj 708893, obj 900197)', () =
     expect(container.querySelector('[data-testid="org-switcher"]')).toBeNull()
   })
 
-  it('Project, Owner, Search cards, Archive and New share ONE header line', async () => {
+  it('Project, Owner, Search cards, Archive and New card share ONE header line', async () => {
     mockUser = {
       id: 1, username: 'operator', role: 'admin',
       workspaces: [],
@@ -230,7 +230,7 @@ describe('PreviewBoard — filter row visibility (obj 708893, obj 900197)', () =
     const labels = [...header.querySelectorAll('button')].map(b => b.getAttribute('aria-label') || b.textContent?.trim())
     expect(labels).toContain('Search cards')
     expect(labels).toContain('Archive')
-    expect(labels).toContain('New')
+    expect(labels).toContain('New card')
     // Project comes before Owner, both before the actions.
     const order = [...header.querySelectorAll('[data-testid]')].map(el => el.getAttribute('data-testid'))
     expect(order.indexOf('project-filter-bar')).toBeLessThan(order.indexOf('owner-filter'))

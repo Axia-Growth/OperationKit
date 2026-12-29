@@ -5,6 +5,7 @@ import type { DecisionView } from '@operationkit/shared'
 import { NeedsYouPage } from './NeedsYouPage'
 import { CARD_DECISION_SCROLL_CLASS, CardDecisionPanel, DecisionBriefing } from './DecisionBriefing'
 import { PageContainer } from '../ui'
+import { toast } from '../ui/Toaster'
 import { render, click, cleanup } from '../../test/render'
 import { paintTheme } from '../../lib/theme'
 
@@ -105,6 +106,7 @@ beforeEach(() => {
 afterEach(async () => {
   await cleanup()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   document.documentElement.removeAttribute('data-theme')
 })
 
@@ -122,7 +124,7 @@ async function submit(form: HTMLFormElement) {
     form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
   })
 }
-const page = () => render(<MemoryRouter><NeedsYouPage autoAdvanceMs={60_000} pollMs={60_000} /></MemoryRouter>)
+const page = () => render(<MemoryRouter><NeedsYouPage pollMs={60_000} /></MemoryRouter>)
 /* obj 902311: an open decision lives in the pop-up that Review opens from the Needs you home. */
 const pop = () => document.querySelector('[data-testid=decision-popup]') as HTMLElement
 async function openFirst(container: HTMLElement) {
@@ -198,16 +200,17 @@ describe('2. every decision accepts a free-text answer as the decision', () => {
     expect(button(p, 'Choose the other option')).not.toBeNull()
     expect(button(p, 'None of these')).not.toBeNull()
     expect(button(p, 'Not now')).not.toBeNull()
+    const success = vi.spyOn(toast, 'success')
     await type(p.querySelector('textarea')!, 'You merge the PRs, not me.')
     await click(button(p, 'Send my note as the answer'))
-    await wait(0)
+    await wait(150)
     const post = requests.find(r => r.method === 'POST' && r.url.endsWith('/decisions/1/decide'))!
     expect(post.body).toEqual({ choice: 'own', answer: 'You merge the PRs, not me.' })
-    expect(document.querySelector('[data-testid=stack-result]')!.textContent).toContain('You answered in your own words')
+    // obj 904848 / 904886: the pop-up closes at once, then one short toast line confirms it.
+    expect(success).toHaveBeenCalledWith('Answered: your own words')
+    expect(document.querySelector('[data-testid=stack-result]')).toBeNull()
     // The Q&A thread is a separate box: nothing was asked there.
     expect(requests.some(r => r.url.includes('/questions'))).toBe(false)
-    // Done: nothing is waiting, and the answer shows in the history.
-    await click(button(pop(), /Done/))
     await wait(0)
     expect(pop()).toBeNull()
     expect(container.querySelector('[data-testid=stack-empty]')).not.toBeNull()

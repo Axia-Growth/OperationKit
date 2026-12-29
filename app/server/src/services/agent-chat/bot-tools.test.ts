@@ -221,7 +221,8 @@ describe('a full chat turn: web tools reach the model only when assigned', () =>
     const { f, offered } = scriptedOpenAi()
     const env = { ...WEB_ENV, OPENAI_API_KEY: 'sk-test' } as NodeJS.ProcessEnv
     const r = await runTurn({ userId: USER, username: 'user1', agent: findAgent('notes-only')!, text: 'What is in the news?', env, deps: { env, fetch: f as Loose }, webDeps: { fetch: searchFetch } })
-    expect(offered[0]).toEqual(['web_search', 'web_fetch'])
+    // obj 904960: every turn also has the read-only approval-record check.
+    expect(offered[0]).toEqual(['web_search', 'web_fetch', 'check_approval_record'])
     const tool = r.messages.find(m => m.role === 'tool')!
     expect(tool.tool_name).toBe('web_search')
     expect(tool.meta?.ok).toBe(true)
@@ -234,7 +235,7 @@ describe('a full chat turn: web tools reach the model only when assigned', () =>
     const env = { ...WEB_ENV, OPENAI_API_KEY: 'sk-test' } as NodeJS.ProcessEnv
     const r = await runTurn({ userId: USER, username: 'user1', agent: findAgent('notes-only')!, text: 'news?', env, deps: { env, fetch: f as Loose }, webDeps: { fetch: searchFetch } })
     // obj 901767: a bot that reads notes may also flag a knowledge gap (implied, never a page edit).
-    expect(offered[0]).toEqual(['search', 'read_file', 'flag_knowledge'])
+    expect(offered[0]).toEqual(['search', 'read_file', 'flag_knowledge', 'check_approval_record'])
     const tool = r.messages.find(m => m.role === 'tool')!
     expect(tool.meta?.ok).toBe(false)
     expect(tool.content).toMatch(/not allowed/)

@@ -48,21 +48,33 @@ export function actionStatusOf(o: Pick<Objective, 'status' | 'session_id'>): Obj
   return o.status === 'review' && hasLiveSession(o) ? 'working' : o.status
 }
 
-/** The board card's two moves for a card waiting on a person (obj 902553), in this order. */
+/** The two moves for a card waiting on a person (obj 902553), in this order. */
 export const SEND_BACK_ACTION: StatusAction = { label: 'Send back', target: 'working', variant: 'secondary' }
 export const MARK_DONE_ACTION: StatusAction = { label: 'Mark done', target: 'done', variant: 'primary' }
 
 /**
- * The moves a BOARD CARD shows, by the lane it sits in (obj 902553, Operator Dec 7):
- *   Needs you / Ready for review → Send back + Mark done
+ * The moves on a BOARD CARD's face, by the lane it sits in (obj 902553, then
+ * obj 904934, Operator's design review Dec 22):
  *   Done                         → Reopen
+ *   Needs you / Ready for review → none on the face: Send back and Mark done
+ *                                  are in the card's "…" menu
+ *                                  ({@link boardCardMenuActionsFor})
  *   Planning / Working           → none (a bot is on it, or it has not started)
  * Every other move (Start, Skip planning, Force done …) stays in the card
  * detail, which still reads {@link STATUS_ACTIONS}. A card outside the five
  * lanes (a retired card) offers Reopen, as the archive does.
  */
 export function boardCardActionsFor(lane: BoardLane | null | undefined, status: ObjectiveStatus): StatusAction[] {
-  if (lane === 'needs' || lane === 'ready') return [SEND_BACK_ACTION, MARK_DONE_ACTION]
+  if (lane === 'needs' || lane === 'ready') return []
   if (lane === 'done' || status === 'done' || status === 'cancelled') return STATUS_ACTIONS[status === 'cancelled' ? 'cancelled' : 'done']
   return []
+}
+
+/**
+ * The moves in a board card's "…" menu (obj 904934): a card waiting on a
+ * person offers Send back and Mark done there, never on the face, so a stray
+ * click on a card cannot move it. Both wait behind Undo (lib/undoableStatus).
+ */
+export function boardCardMenuActionsFor(lane: BoardLane | null | undefined): StatusAction[] {
+  return lane === 'needs' || lane === 'ready' ? [SEND_BACK_ACTION, MARK_DONE_ACTION] : []
 }

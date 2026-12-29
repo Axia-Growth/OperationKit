@@ -42,6 +42,7 @@
  * 403 `loops_disabled` while `settings.loops_enabled` is off.
  */
 import type { Request, Response, Router } from 'express'
+import { completionNote, hostCardShippedNothing } from '../services/loops/complete-host.js'
 import type Database from 'better-sqlite3'
 import { getDb } from '../db/index.js'
 import { resolveCardSessionCaller, sandboxWakeOf, withSandboxCardGuard } from '../lib/card-session-scope.js'
@@ -57,6 +58,7 @@ import { defaultLoopBotDeps, loopBotRefusal, loopViewerForBot, writeRefusal, typ
 import { listLoopFeed, loopDetailFor, loopUrl, FEED_MAX_LIMIT } from '../services/loops/feed.js'
 import { findLoopByFingerprint, findPossibleDuplicateLoop, loopKeyFingerprint, parseLoopIdempotencyKey, sameLoopTitle } from '../services/loops/dedupe.js'
 import { enqueueLoopWake } from '../services/agent-chat/loop-wakes.js'
+import { wakeGoalRequester } from '../services/decision-owner-stamp.js'
 
 /** A High Agency wake starts at most this many new loops (design §8.5: "at most one new loop and its first card"). */
 export const MAX_NEW_LOOPS_PER_WAKE = 1
@@ -292,10 +294,12 @@ export function registerInternalLoopWakeRoutes(router: Router): void {
             title: b.title,
             goal: b.goal,
             context: b.context,
-            requestedByUserId: null,
+            // obj 905164: a wake-opened goal keeps its person (the wake card's owner, else who the wake acts for).
+            requestedByUserId: wakeGoalRequester(db, c.wake.cardId, c.userId),
             originKind: 'wake',
             originRef: wakeOriginRef(c.wake.cardId),
             originWhy: b.origin_why,
+            plainSummary: b.plain_summary,
             cardIds: b.card_ids,
             includeChildren: boolOf(b.include_children, true),
             eventMeta: fingerprint ? { idem: fingerprint } : undefined,
@@ -444,8 +448,8 @@ export function registerInternalLoopWakeRoutes(router: Router): void {
     if (!loop) return
     try {
       const b = body(req)
-      const after = completeLoop(c.db, loop.id, { actor: c.actor, summary: b.summary, outcomes: b.outcomes })
-      res.json({ ok: true, ref: formatLoopId(after.id), state: after.state, url: loopUrl(after.id), note: `${formatLoopId(after.id)} now waits for a person to review and close it. You cannot close it yourself.` })
+      const after = completeLoop(c.db, loop.id, { actor: c.actor, summary: b.summary, outcomes: b.outcomes, fyi: b.fyi }, hostCardShippedNothing(c.db))
+      res.json({ ok: true, ref: formatLoopId(after.id), state: after.state, url: loopUrl(after.id), note: completionNote(formatLoopId(after.id), after.state) })
     } catch (err) {
       sendError(res, err)
     }

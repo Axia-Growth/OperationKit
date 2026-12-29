@@ -15,6 +15,13 @@ them against simulated `needs` results:
   * the job-structure assert accepts the real file and rejects a stray `if:`,
     a guard without `needs: changes`, and an `if:` on `changes` itself.
 
+obj 904857 adds the superseded-commit guard (same `if:` line, `stale` output):
+  * a superseded commit: `changes` said stale=true AND the gate's own re-check
+    (STALE_NOW) still says so, guarded jobs skipped            ->  gate GREEN;
+  * stale per `changes` but the re-check says fresh / failed ->  gate RED;
+  * re-check says stale but `changes` never did             ->  gate RED;
+  * superseded commit with the unguarded job skipped        ->  gate RED.
+
 USAGE: scripts/gate-docs-only-test.py      EXIT: 0 all pass, 1 otherwise.
 """
 import json
@@ -27,7 +34,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GATE = os.path.join(ROOT, '.github', 'workflows', 'gate.yml')
 SRC = open(GATE).read()
-GUARD = "    if: needs.changes.outputs.docs_only != 'true'"
+GUARD = "    if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'"
 failed = 0
 
 
@@ -53,14 +60,17 @@ GUARDED = sorted(j for j, b in blocks.items() if GUARD in b.splitlines())
 UNGUARDED = sorted(j for j in JOBS if j not in GUARDED and j != 'changes')
 
 
-def run(py, gate_src, results=None):
+def run(py, gate_src, results=None, stale_now=None):
     with tempfile.TemporaryDirectory() as d:
         os.makedirs(os.path.join(d, '.github', 'workflows'))
         with open(os.path.join(d, '.github', 'workflows', 'gate.yml'), 'w') as f:
             f.write(gate_src)
         env = dict(os.environ)
+        env.pop('STALE_NOW', None)
         if results is not None:
             env['RESULTS'] = json.dumps(results)
+        if stale_now is not None:
+            env['STALE_NOW'] = stale_now
         r = subprocess.run([sys.executable, '-c', py], cwd=d, env=env, capture_output=True, text=True)
         return r.returncode, r.stdout + r.stderr
 
@@ -76,10 +86,12 @@ def expect(name, want_green, code, out):
         print('        ' + out.replace('\n', '\n        '))
 
 
-def results(changes='success', docs_only='true', **overrides):
-    r = {'changes': {'result': changes, 'outputs': {'docs_only': docs_only} if changes == 'success' else {}}}
+def results(changes='success', docs_only='true', stale='false', **overrides):
+    out = {'docs_only': docs_only, 'stale': stale} if changes == 'success' else {}
+    r = {'changes': {'result': changes, 'outputs': out}}
+    skip = docs_only == 'true' or stale == 'true'
     for j in GUARDED:
-        r[j] = {'result': 'skipped' if docs_only == 'true' else 'success', 'outputs': {}}
+        r[j] = {'result': 'skipped' if skip else 'success', 'outputs': {}}
     for j in UNGUARDED:
         r[j] = {'result': 'success', 'outputs': {}}
     for j, v in overrides.items():
@@ -108,6 +120,26 @@ expect('docs-only PR, a guarded job cancelled', False, *run(RESULT_PY, SRC, canc
 red = results(); red[GUARDED[-1]]['result'] = 'failure'
 expect('docs-only PR, a guarded job failed', False, *run(RESULT_PY, SRC, red))
 
+# --- superseded commit (obj 904857) ------------------------------------------
+sup = lambda: results(docs_only='false', stale='true')
+expect('superseded commit, re-check still stale', True, *run(RESULT_PY, SRC, sup(), stale_now='true'))
+expect('superseded per changes, re-check says fresh', False, *run(RESULT_PY, SRC, sup(), stale_now='false'))
+expect('superseded per changes, re-check missing', False, *run(RESULT_PY, SRC, sup()))
+never = results(docs_only='false', stale='false')
+for j in GUARDED:
+    never[j]['result'] = 'skipped'
+expect('re-check stale but changes never said so', False, *run(RESULT_PY, SRC, never, stale_now='true'))
+sup_broken = sup(); sup_broken['changes'] = {'result': 'failure', 'outputs': {}}
+expect('changes failed, re-check stale', False, *run(RESULT_PY, SRC, sup_broken, stale_now='true'))
+if UNGUARDED:
+    sup_un = sup(); sup_un[UNGUARDED[0]]['result'] = 'skipped'
+    expect(f'superseded commit, unguarded {UNGUARDED[0]} skipped', False, *run(RESULT_PY, SRC, sup_un, stale_now='true'))
+    sup_red = sup(); sup_red[UNGUARDED[0]]['result'] = 'failure'
+    expect(f'superseded commit, unguarded {UNGUARDED[0]} failed', False, *run(RESULT_PY, SRC, sup_red, stale_now='true'))
+expect('fresh code PR, re-check fresh, every job green', True,
+       *run(RESULT_PY, SRC, results(docs_only='false'), stale_now='false'))
+expect('docs-only PR still green when the re-check failed open', True, *run(RESULT_PY, SRC, results(), stale_now='false'))
+
 # --- structure assertion ---------------------------------------------------
 expect('real gate.yml structure', True, *run(NEEDS_PY, SRC))
 stray = SRC.replace(GUARD, "    if: github.actor != 'dependabot[bot]'", 1)
@@ -116,6 +148,10 @@ no_needs = SRC.replace('    needs: changes\n' + GUARD, GUARD, 1)
 expect('guard without needs: changes', False, *run(NEEDS_PY, no_needs))
 skip_changes = SRC.replace('    name: changes (docs/vault-only?)\n', '    name: changes (docs/vault-only?)\n' + GUARD + '\n', 1)
 expect('if: on the changes job', False, *run(NEEDS_PY, skip_changes))
+old_guard = SRC.replace(GUARD, "    if: needs.changes.outputs.docs_only != 'true'", 1)
+expect('guard without the superseded clause', False, *run(NEEDS_PY, old_guard))
+stale_only = SRC.replace(GUARD, "    if: needs.changes.outputs.stale != 'true'", 1)
+expect('superseded clause alone', False, *run(NEEDS_PY, stale_only))
 not_needed = SRC.replace('needs: [changes, ', 'needs: [', 1)
 expect('changes missing from gate.needs', False, *run(NEEDS_PY, not_needed))
 

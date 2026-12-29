@@ -16,8 +16,8 @@ refusal correctly is most of the work, because each one has a different fix.
 |---|---|---|
 | `302` to `https://<team>.cloudflareaccess.com/…`, or an HTML sign-in page | **Cloudflare Access** — it wants a human to sign in, and never looks at your key | `cloudflare.sh api-bypass` |
 | `403` + HTML containing **error 1010** / "banned your access based on your browser's signature" | **Cloudflare Browser Integrity Check** — your caller is a script, not a browser | `cloudflare.sh api-bic` |
-| `401` + **JSON** | **Operation Kit** — no key, a wrong key, or an expired one | issue a key in *Settings → You* and send it as `Authorization: Bearer cc_live_…` |
-| `403` + **JSON** | **Operation Kit** — the key is valid but is not scoped to that workspace or that ability | widen the key's scopes in *Settings → You* |
+| `401` + **JSON** | **Operation Kit** — no key, a wrong key, or an expired one | issue a key in *Settings → API & MCP* and send it as `Authorization: Bearer cc_live_…` |
+| `403` + **JSON** | **Operation Kit** — the key is valid but is not scoped to that workspace or that ability | widen the key's scopes in *Settings → API & MCP* |
 
 **The rule of thumb: Operation Kit always answers JSON. Cloudflare never does.**
 If the body is JSON, the request reached the app and the app made the decision.
@@ -183,7 +183,7 @@ signed in — a server, not your browser.
 
 ```bash
 D=<your DOMAIN>
-K=cc_live_…            # a key from Settings → You, scoped to one workspace
+K=cc_live_…            # a key from Settings → API & MCP, scoped to one workspace
 
 # 1. An authenticated, permitted call gets a real answer.
 curl -si -H "Authorization: Bearer $K" "https://$D/api/objectives" | head -1

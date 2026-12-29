@@ -1,3 +1,4 @@
+import { CardTitleText } from '../components/CardTitle'
 import { useId, useState } from 'react'
 import type { Objective } from '@operationkit/shared'
 import { ChevronDown } from 'lucide-react'
@@ -42,7 +43,7 @@ function SubCardRow({ o, active, onOpen, testIdPrefix }: {
       >
         <span className="mt-1.5"><StatusDot status={o.status} size={7} /></span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm text-fg-0">{o.title.replace(/^worker:\s*/i, '')}</span>
+          <span className="block truncate text-sm text-fg-0"><CardTitleText title={o.title.replace(/^worker:\s*/i, '')} /></span>
           <span className="mt-0.5 block text-xs text-fg-3">#{o.id} · {STATUS_META[o.status]?.label ?? humanize(o.status)}</span>
         </span>
       </a>

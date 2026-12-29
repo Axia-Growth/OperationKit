@@ -83,7 +83,7 @@ export function BotWorkPanel({
           <p className="truncate text-caption text-secondary" data-testid="work-panel-summary">
             {summaryLine.length > 0
               ? summaryLine.map((part, i) => <span key={i}>{i > 0 && ' · '}{part}</span>)
-              : `${agent.name}'s loops, cards and activity`}
+              : `${agent.name}'s goals, cards and activity`}
           </p>
         </div>
         <IconButton label="Close work panel" onClick={onClose} className="hidden xl:inline-flex" data-testid="work-panel-close">
@@ -96,7 +96,7 @@ export function BotWorkPanel({
           value={shown}
           onChange={k => onView(k as WorkView)}
           items={[
-            ...(loopsOn ? [{ key: 'loops', label: 'Loops', count: loopSummary ? loopSummary.active : undefined }] : []),
+            ...(loopsOn ? [{ key: 'loops', label: 'Goals', count: loopSummary ? loopSummary.active : undefined }] : []),
             { key: 'work', label: 'Runs', count: runs },
             { key: 'activity', label: 'Activity' },
           ]}

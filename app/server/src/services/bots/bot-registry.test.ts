@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
-import { applyInstallSlugs, BUILT_IN_BOTS, botForAgentSlug, listBots, parseInstallSlugMap, resolveBot } from './bot-registry.js'
+import { applyInstallSlugs, BUILT_IN_BOTS, botForAgentSlug, builtInRoleStatus, listBots, listConfiguredBots, parseInstallSlugMap, resolveBot, resolveInstalledRoles } from './bot-registry.js'
 
 function settingsDb(rows: Record<string, string> = {}): Database.Database {
   const db = new Database(':memory:')
@@ -153,5 +153,96 @@ describe('bot-registry: app-registered bots (obj 900862)', () => {
     const cto = listBots(db).find(b => b.id === 'Grok: CTO')!
     expect(cto.agent_slugs).toEqual(['your-org-cto', 'example-cto', 'other-cto'])
     expect(cto.aliases).toEqual(['Example CTO'])
+  })
+})
+
+// L-27 B7 part 4 (obj 902860): a built-in role is the agent actually installed
+// here, an explicit settings.bot_agent_slugs entry is the override, and a role
+// with no clear agent stays unresolved. It never guesses.
+describe('bot-registry: built-in roles resolve to installed agents (obj 902860)', () => {
+  const role = (roles: ReturnType<typeof builtInRoleStatus>, name: string) => roles.find(r => r.name === name)!
+
+  it('the one installed agent whose slug ends in the role becomes that role', () => {
+    const db = settingsDb()
+    const installed = ['acme-co-cto', 'acme-co-cfo', 'acme-co-general', 'writer']
+    const bots = listBots(db, { installed })
+    expect(bots.find(b => b.name === 'CTO')!.agent_slugs).toEqual(['your-org-cto', 'acme-co-cto'])
+    expect(bots.find(b => b.name === 'CFO')!.agent_slugs).toContain('acme-co-cfo')
+    expect(bots.find(b => b.name === 'General')!.agent_slugs).toContain('acme-co-general')
+    // An agent that matches no role belongs to nobody.
+    expect(bots.some(b => b.agent_slugs.includes('writer'))).toBe(false)
+    const roles = builtInRoleStatus(db, { installed })
+    expect(role(roles, 'CTO')).toMatchObject({ state: 'resolved', slugs: ['acme-co-cto'], detail: 'CTO is the installed agent acme-co-cto.' })
+    // Nothing is written: the stored settings are untouched and the built-in list is not mutated.
+    expect(db.prepare('SELECT COUNT(*) AS n FROM settings').get()).toEqual({ n: 0 })
+    expect(BUILT_IN_BOTS.find(b => b.name === 'CTO')!.agent_slugs).toEqual(['your-org-cto'])
+  })
+
+  it('with no database (the bare built-in list) nothing is resolved', () => {
+    expect(listBots()).toEqual(BUILT_IN_BOTS)
+  })
+
+  it('settings.bot_agent_slugs is the override: it wins over an automatic match', () => {
+    const db = settingsDb({ bot_agent_slugs: JSON.stringify({ CTO: ['lead-dev'] }) })
+    const installed = ['acme-co-cto', 'lead-dev']
+    const bots = listBots(db, { installed })
+    const cto = bots.find(b => b.name === 'CTO')!
+    expect(cto.agent_slugs).toContain('lead-dev')
+    expect(cto.agent_slugs).not.toContain('acme-co-cto')
+    expect(botForAgentSlug('acme-co-cto', db)).toBeNull()
+    expect(role(builtInRoleStatus(db, { installed }), 'CTO')).toMatchObject({ state: 'configured', slugs: ['lead-dev'] })
+  })
+
+  it('an override that names an agent not installed here says so and still picks nothing else', () => {
+    const db = settingsDb({ bot_agent_slugs: JSON.stringify({ CTO: ['gone-dev'] }) })
+    const r = role(builtInRoleStatus(db, { installed: ['acme-co-cto'] }), 'CTO')
+    expect(r).toMatchObject({ state: 'configured', slugs: [] })
+    expect(r.detail).toContain('none of the agents it names is installed here')
+  })
+
+  it('no matching agent: the role stays unresolved and says so plainly', () => {
+    const db = settingsDb()
+    const installed = ['writer', 'ctor', 'cto-helper']
+    expect(listBots(db, { installed })).toEqual(BUILT_IN_BOTS)
+    const r = role(builtInRoleStatus(db, { installed }), 'CTO')
+    expect(r).toMatchObject({ state: 'unresolved', slugs: [] })
+    expect(r.detail).toBe('No agent is installed for CTO. Install one whose slug ends in -cto, or name it in settings.bot_agent_slugs.')
+  })
+
+  it('two agents could be the role: none is picked', () => {
+    const db = settingsDb()
+    const installed = ['acme-co-cto', 'beta-inc-cto']
+    expect(listBots(db, { installed }).find(b => b.name === 'CTO')!.agent_slugs).toEqual(['your-org-cto'])
+    const r = role(builtInRoleStatus(db, { installed }), 'CTO')
+    expect(r.state).toBe('unresolved')
+    expect(r.detail).toContain('More than one installed agent could be CTO (acme-co-cto, beta-inc-cto), so none was picked')
+  })
+
+  it('a slug another bot already answers to is never taken, and the longest role wins', () => {
+    const db = settingsDb({ bot_agent_slugs: JSON.stringify({ CFO: ['acme-co-cto'] }) })
+    // acme-co-cto was given to CFO by the operator: CTO does not claim it.
+    const { bots, roles } = resolveInstalledRoles(listConfiguredBots(db), ['acme-co-cto'], { CFO: ['acme-co-cto'] })
+    expect(bots.find(b => b.name === 'CTO')!.agent_slugs).toEqual(['your-org-cto'])
+    expect(roles.find(r => r.name === 'CTO')!.state).toBe('unresolved')
+    // The shipped placeholder files themselves are "installed", not matched to another role.
+    const shipped = resolveInstalledRoles(BUILT_IN_BOTS, ['your-org-cto']).roles.find(r => r.name === 'CTO')!
+    expect(shipped).toMatchObject({ state: 'installed', slugs: ['your-org-cto'] })
+  })
+
+  it('the off switch leaves the registry exactly as configured', () => {
+    const db = settingsDb({ bot_registry_auto_roles: '0' })
+    const installed = ['acme-co-cto']
+    expect(listBots(db, { installed })).toEqual(BUILT_IN_BOTS)
+    expect(role(builtInRoleStatus(db, { installed }), 'CTO').state).toBe('unresolved')
+  })
+
+  it('per workspace: a role whose agent may not work there is unresolved there, and nothing is granted', () => {
+    const db = settingsDb()
+    const installed = ['acme-co-cto']
+    const mayWork = (slug: string, ws: string) => slug === 'acme-co-cto' && ws === 'ops'
+    expect(role(builtInRoleStatus(db, { installed, workspace: 'ops', mayWork }), 'CTO')).toMatchObject({ state: 'resolved', slugs: ['acme-co-cto'] })
+    const other = role(builtInRoleStatus(db, { installed, workspace: 'sales', mayWork }), 'CTO')
+    expect(other).toMatchObject({ state: 'unresolved', slugs: [] })
+    expect(other.detail).toBe('CTO has no agent that may work in the sales workspace (acme-co-cto is not granted it).')
   })
 })

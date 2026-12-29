@@ -1,18 +1,21 @@
 import { useEffect, useMemo, useState, type MouseEvent } from 'react'
+import { CardTitleTags } from '../components/CardTitle'
 import { Building2, ExternalLink, Folder, GitPullRequest, Pencil } from 'lucide-react'
-import type { Objective, ObjectiveStatus } from '@operationkit/shared'
+import { displayCardTitle, isSystemWait, plainCardTitle, RUN_STOP_SHORT_LABEL, RUNTIME_WAIT_LABEL, type Objective, type ObjectiveStatus } from '@operationkit/shared'
 import type { DecisionView } from '../../../shared/decision-briefing'
 import { Button, CardDrawer, IconButton, SectionLabel, Timeline, TimelineRow, type TimelineKind } from '../components/ui'
 import { api } from '../lib/api'
 import { useNavigate } from '../context/nav'
-import { actionStatusOf, statusActionsFor } from '../lib/statusActions'
-import { boardLaneOf, LANE_META, type BoardLane } from '../lib/boardColumns'
+import { actionStatusOf, statusActionsFor, type StatusAction } from '../lib/statusActions'
+import { requestStatusMove, usePendingStatusMove } from '../lib/undoableStatus'
+import { boardLaneOf, cardRunStop, LANE_META, type BoardLane } from '../lib/boardColumns'
 import { actionErrorMessage, formatAbsoluteTime, formatRelativeTime, serverTimeMs } from '../lib/format'
 import { loopRoute, needsYouDecisionRoute } from '../lib/routes'
 import { ownerOf } from '../components/OwnerTag'
 import { useCardLoop } from '../components/loop-page/cardLoops'
 import { cardChipOf } from './PreviewCard'
 import { InlineDecisionList } from '../components/decisions/InlineDecision'
+import { VerificationStrip } from '../components/verification/VerificationStrip'
 
 /* ─────────────────────────────────────────────────────────
    Board card drawer (Calm redesign, obj 902312, Figma 36:3175; dark 70:3188,
@@ -23,6 +26,7 @@ import { InlineDecisionList } from '../components/decisions/InlineDecision'
      GOAL               the card's completion goal (else its brief)
      WHY IT NEEDS YOU   orange lane only: what the person has to do
      SUMMARY            the last session summary
+     VERIFY             pull request, checks, AI review, ARTIFACT.md (obj 902848)
      PART OF THIS LOOP  the loop it is in + Operator's one sentence (comment 6)
      DETAILS            pull request, project, organization
      ACTIVITY           Timeline rows from data the server already has:
@@ -69,9 +73,14 @@ export function timelineTime(iso: string, now: Date = new Date()): string {
 /** What the person has to do for a card in the orange lane, in plain words. */
 export function needsYouReasonText(o: Objective): string[] {
   const out: string[] = []
+  // obj 902605: the last run stopped early — say exactly why ("Stopped: ran out of memory (cap 12g).").
+  if (o.status !== 'working' && o.last_end_sentence) out.push(o.last_end_sentence)
+  // obj 904958: a runner stop is said in its own words, never as a review verdict or a bot blocker.
+  const stop = cardRunStop(o)
+  if (stop) out.push(stop.text)
   if (o.ai_review_verdict === 'fail') out.push('The AI review failed. Read its findings, then send it back or mark it done.')
-  if (o.ai_review_verdict === 'blocked') out.push('The AI review could not check the work. Look at it yourself.')
-  if (o.has_blockers === true || Number(o.has_blockers) > 0) out.push('The bot is blocked and waiting on you.')
+  if (!stop && o.ai_review_verdict === 'blocked') out.push('The AI review could not check the work. Look at it yourself.')
+  if (!stop && (o.has_blockers === true || Number(o.has_blockers) > 0)) out.push('The bot is blocked and waiting on you.')
   if (Array.isArray(o.needs_secret) && o.needs_secret.length > 0) {
     out.push(`It is waiting on ${o.needs_secret.length === 1 ? 'a secret' : `${o.needs_secret.length} secrets`}: ${o.needs_secret.map(s => s.name).join(', ')}.`)
   }
@@ -120,7 +129,7 @@ export function buildCardTimeline(
     items.push({
       key: `c${c.id}`,
       kind: 'card',
-      text: `${c.title.replace(/^worker:\s*/i, '')} · ${cardChipOf(c).label}`,
+      text: `${plainCardTitle(c.title.replace(/^worker:\s*/i, ''))} · ${cardChipOf(c).label}`,
       at: c.updated_at || c.created_at,
       cardId: c.id,
       onOpenRef: opts.onOpenCard ? () => opts.onOpenCard!(c) : undefined,
@@ -213,6 +222,10 @@ export function BoardCardDrawer({
   const goal = (o.completion_goal || o.description || '').trim()
   const summary = (o.last_session_summary || '').trim()
   const reasons = lane === 'needs' ? needsYouReasonText(o) : []
+  // A card that only waits on the system says why. A card in Needs you shows the person's ask instead.
+  const wait = lane !== 'needs' && lane !== 'done' && isSystemWait(o.runtime_wait) ? o.runtime_wait : null
+  // obj 904958: stopped by the runner at a limit. In Needs you the same sentence leads the reasons list.
+  const runStop = lane !== 'needs' && lane !== 'done' ? cardRunStop(o) : null
   // obj 902452: the card's pending decision, pinned above the goal with its answer buttons.
   const openDecisionIds = useMemo(() => (decisions ?? []).filter(d => d.state === 'open').map(d => d.id), [decisions])
   const actions = statusActionsFor(actionStatusOf(o))
@@ -233,11 +246,15 @@ export function BoardCardDrawer({
     .filter(Boolean)
     .join(' · ')
 
-  const move = async (target: ObjectiveStatus) => {
+  // obj 904934: Mark done and Send back wait behind an Undo toast (nothing is
+  // sent until the window ends); every other move runs at once.
+  const pendingMove = usePendingStatusMove(o.id)
+  const move = async (action: StatusAction) => {
+    const target = action.target
     setBusy(target)
     setMoveError(null)
     try {
-      await onChangeStatus(o.id, target)
+      await requestStatusMove({ id: o.id, action, commit: () => onChangeStatus(o.id, target) })
     } catch (e) {
       setMoveError(actionErrorMessage(e, 'Could not change the card. Try again.'))
     } finally {
@@ -253,13 +270,15 @@ export function BoardCardDrawer({
     navigate(loopRoute(loop.id))
   }
 
-  const hasDetails = !!(o.pr_url || o.project_name || o.project || o.workspace)
+  // obj 904933: the plain title on the face; the stored one (with its prefix) in Details.
+  const shownTitle = displayCardTitle(o.title)
+  const hasDetails = !!(o.pr_url || o.project_name || o.project || o.workspace || shownTitle.stripped)
 
   return (
     <CardDrawer
       open
       onClose={onClose}
-      title={o.title}
+      title={shownTitle.text}
       tone={chip.tone}
       statusLabel={chip.label}
       meta={meta}
@@ -317,8 +336,8 @@ export function BoardCardDrawer({
               size="sm"
               variant={a.variant}
               loading={busy === a.target}
-              disabled={busy != null}
-              onClick={() => void move(a.target)}
+              disabled={busy != null || pendingMove != null}
+              onClick={() => void move(a)}
               data-testid={`drawer-move-${a.target}`}
             >
               {a.label}
@@ -329,6 +348,23 @@ export function BoardCardDrawer({
     >
       {moveError && (
         <p role="alert" data-testid="drawer-move-error" className="rounded-md bg-sig-bad-tint px-3 py-2 text-body-sm text-sig-bad-text">{moveError}</p>
+      )}
+      {/* obj 902850: waiting on the system, said in plain words. Nothing for the person to do. */}
+      {wait && (
+        <section className="flex flex-col gap-1 rounded-lg bg-sig-warn-tint px-3 py-2.5" data-testid="drawer-wait" data-wait={wait.state}>
+          <SectionLabel>{RUNTIME_WAIT_LABEL[wait.state]}</SectionLabel>
+          <p className="text-body-sm text-secondary">{wait.reason}</p>
+          {wait.since && (
+            <p className="text-caption text-tertiary" title={formatAbsoluteTime(wait.since)}>Waiting since {formatRelativeTime(wait.since)}. Nothing is needed from you.</p>
+          )}
+        </section>
+      )}
+      {runStop && (
+        <section className="flex flex-col gap-1 rounded-lg bg-sig-warn-tint px-3 py-2.5" data-testid="drawer-run-stop" data-stop={runStop.kind}>
+          <SectionLabel>{RUN_STOP_SHORT_LABEL[runStop.kind]}</SectionLabel>
+          <p className="text-body-sm text-secondary">{runStop.text}</p>
+          <p className="text-caption text-tertiary">This is not an AI review result. Nothing is needed from you.</p>
+        </section>
       )}
       {reasons.length > 0 && (
         <section className="flex flex-col gap-1.5 rounded-lg bg-sig-needs-tint px-3 py-2.5" data-testid="drawer-needs-you">
@@ -344,6 +380,8 @@ export function BoardCardDrawer({
           <ClampedText text={summary} testId="drawer-summary" />
         </section>
       )}
+      {/* obj 902848: verify in place. Re-read when the card's stage, verdict or PR changes. */}
+      <VerificationStrip objectiveId={o.id} refreshKey={`${o.status}:${o.ai_review_verdict ?? ''}:${o.pr_url ?? ''}`} />
       {hasDetails && (
         <section className="flex flex-col gap-1.5">
           <SectionLabel>Details</SectionLabel>
@@ -366,7 +404,13 @@ export function BoardCardDrawer({
                 <span className="truncate">{workspaceLabel ? workspaceLabel(o.workspace) : o.workspace}</span>
               </span>
             )}
+            <CardTitleTags title={o.title} cardId={o.id} />
           </div>
+          {shownTitle.stripped && (
+            <p data-testid="drawer-stored-title" className="break-words text-caption text-tertiary [overflow-wrap:anywhere]">
+              Stored title: {shownTitle.raw}
+            </p>
+          )}
         </section>
       )}
     </CardDrawer>

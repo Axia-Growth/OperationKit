@@ -13,6 +13,12 @@ import { Check, ChevronDown } from 'lucide-react'
  * 900819): the trigger toggles it, Escape and an outside click close it, focus
  * moves into the panel and back to the trigger, and `close()` is handed to the
  * content for "pick and go".
+ *
+ * Position (obj 904935): the panel opens directly UNDER its trigger with their
+ * left edges lined up (`side="bottom"`, `align="left"`), in the browser's top
+ * layer, so it is never behind the page. Near a screen edge the popover slides
+ * or flips to stay 8px inside the window. Every dropdown built on this gets the
+ * same placement; pass `side` / `align` only for a real exception.
  */
 export interface FilterDropdownProps {
   /** Small dimmed prefix inside the trigger, e.g. "Project". */
@@ -56,7 +62,7 @@ export function FilterDropdown({
           title={title}
           data-dropdown-trigger=""
           className={cn(
-            "inline-flex max-w-[16rem] items-center gap-1.5 rounded-md border bg-surface-2 px-2.5 py-1.5 text-sm outline-none transition-colors duration-fast ease-out focus-visible:ring-2 focus-visible:ring-accent/60",
+            "inline-flex max-w-[16rem] items-center gap-1.5 overflow-hidden rounded-md border bg-surface-2 px-2.5 py-1.5 text-sm outline-none transition-colors duration-fast ease-out focus-visible:ring-2 focus-visible:ring-accent/60",
             active ? "border-accent/60" : "border-line hover:border-line-strong",
             triggerClassName,
           )}
@@ -64,8 +70,8 @@ export function FilterDropdown({
           {icon}
           {!iconOnly && (
             <>
-              <span className="shrink-0 text-fg-3">{label}</span>
-              <span className="truncate font-medium text-fg-0">{value}</span>
+              <span className="filter-dropdown-label shrink-0 text-fg-3">{label}</span>
+              <span className="min-w-0 truncate font-medium text-fg-0">{value}</span>
               <ChevronDown className="h-3.5 w-3.5 shrink-0 text-fg-3" aria-hidden="true" />
             </>
           )}
@@ -77,6 +83,8 @@ export function FilterDropdown({
           sideOffset={6}
           collisionPadding={8}
           data-dropdown-panel=""
+          data-dropdown-side={side}
+          data-dropdown-align={sdkAlign}
           className={cn("z-50 m-0 max-h-[min(70vh,480px)] overflow-y-auto rounded-md border border-line bg-surface-1 py-1 text-fg-1 shadow-pop outline-none cc-pop-in", panelClassName)}
         >
           {children(() => setOpen(false))}

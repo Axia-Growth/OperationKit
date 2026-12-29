@@ -559,7 +559,7 @@ export function GroupedMessages({ messages, initialCap = 100 }: GroupedMessagesP
           const relayed = !!msg.sender && msg.sender.kind !== 'owner' && msg.sender.kind !== 'member'
           return (
             <div key={group.key} className="my-1 flex flex-col items-end gap-1">
-              {msg.sender && <SenderTag sender={msg.sender} />}
+              {msg.sender && <SenderTag sender={msg.sender} body={msg.text} />}
               <div
                 className={relayed
                   ? 'overflow-hidden break-words rounded-lg border border-line bg-surface-2 px-4 py-3 text-base leading-relaxed text-fg-1'

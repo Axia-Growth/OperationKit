@@ -282,7 +282,7 @@ you.** Copy it into your password manager, reading it in your own terminal only:
 ssh -t ubuntu@<server IP> sudo grep ^OK_BACKUP_PASSWORD= /opt/operationkit/secrets/stack.env
 ```
 
-**How many copies are kept.** On the server: the newest 7 nightly folders (`BACKUP_KEEP_LOCAL`).
+**How many copies are kept.** On the server: the newest 4 nightly folders (`BACKUP_KEEP_LOCAL`).
 In B2: one per day for 7 days, one per week for 4 weeks, one per month for 6 months
 (`BACKUP_KEEP_DAILY`, `BACKUP_KEEP_WEEKLY`, `BACKUP_KEEP_MONTHLY` in `client.conf`).
 
@@ -452,25 +452,25 @@ registered with its path (8.3).
 **Updates are manual.** Nothing on the server pulls new Operation Kit code by itself. (The automatic
 updates the installer switches on are **Ubuntu's security patches** for the operating system only.)
 
-**How to hear about new versions:** watch the repository on GitHub
-(<https://github.com/Axia-Growth/OperationKit>, *Watch → Custom → Releases*), and read
-[CHANGELOG.md](../CHANGELOG.md), which lists every change you need to do or know something about.
-To see what is new on the server:
+**How to hear about new versions:** admins see **Update available** in the app's sidebar, and a card
+at the bottom of **System** with the exact command for this server. You can also watch the repository
+on GitHub (<https://github.com/Axia-Growth/OperationKit>, *Watch → Custom → Releases*) and read
+[CHANGELOG.md](../CHANGELOG.md). To see what is new from the server (changes nothing):
 
 ```bash
-ssh ubuntu@<server IP> 'cd /opt/operationkit-src && sudo git -c safe.directory="*" fetch -q origin main && git -c safe.directory="*" log --oneline HEAD..origin/main'
+ssh ubuntu@<server IP> 'sudo bash /opt/operationkit-src/install/update.sh --check'
 ```
 
 **To update**, when **no cards are running** (the app restarts, and running sessions are cut off):
 
 ```bash
-ssh ubuntu@<server IP> 'sudo bash /opt/operationkit-src/install/update.sh --config /opt/operationkit-src/client.conf'
-# a specific version:   … update.sh --config … --ref v1.4.0      (a tag, branch or commit)
+ssh ubuntu@<server IP> 'sudo bash /opt/operationkit-src/install/update.sh'
+# a specific version:   … update.sh --ref v1.4.0      (a tag, branch or commit)
 ```
 
 It updates from the place you cloned (the public repository, `main` unless you give `--ref`) and:
 
-1. backs up first (database, seat logins, secrets, settings) into `/opt/operationkit/backups/pre-update-<time>/`;
+1. checks there is room on the disk, then backs up first (database, seat logins, secrets, settings) into `/opt/operationkit/backups/pre-update-<time>/` (the newest 2 are kept, `BACKUP_KEEP_PRE_UPDATE`);
 2. keeps the running images as `…:pre-update-<time>` (the newest 3 are kept: about 8 GB each, which is
    why step 1 budgets about 32 GB for images);
 3. fetches the new code and re-runs the installer, keeping your data and secrets;

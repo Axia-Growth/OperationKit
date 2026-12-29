@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { FEED_CHIP, botsHandlingText, cardsText, feedMeta, lastActionText, pinnedAsk, pinnedSummary } from './feed-view'
+import { FEED_CHIP, botsHandlingText, cardsText, feedMeta, lastActionText, pinnedAsk, pinnedSummary, unstickNote } from './feed-view'
 import { appendPage } from './feed-api'
 
 /* obj 902316 — the Feed's pure view rules and the page-append rule. */
@@ -39,7 +39,7 @@ describe('feed view rules', () => {
     expect(pinnedAsk({ decision: { id: 1, question: 'Ship it?', created_at: null }, open_decisions: 1 })).toBe('Ship it?')
     expect(pinnedAsk({ decision: null, open_decisions: 1 })).toBe('A decision is waiting on a card you cannot open')
     expect(pinnedAsk({ decision: null, open_decisions: 2 })).toBe('2 decisions are waiting on cards you cannot open')
-    expect(pinnedSummary(1)).toBe('1 loop needs a decision')
+    expect(pinnedSummary(1)).toBe('1 goal needs a decision')
   })
 
   it('a page is appended without any loop already shown (pinned or an earlier page)', () => {
@@ -58,5 +58,58 @@ describe('obj 902432: bots handling is visible on the Feed row, never an ask', (
     expect(botsHandlingText(base.card_counts)).toBeNull()
     expect(feedMeta(row, 'Dev', Date.parse('2026-12-05T12:00:00Z'))).toContain('1 card bots handling')
     expect(FEED_CHIP[row.display_status].label).toBe('Working')
+  })
+})
+
+describe('unstick on a feed row (obj 902669)', () => {
+  const stuck = { ...base, display_status: 'stuck' as const, health: 'stuck' as const, stuck_reason: 'no update for 67 hours', can_unstick: true }
+  it('says why a row can be unstuck, and nothing for a row that cannot', () => {
+    expect(unstickNote(base, 'Dev')).toBeNull()
+    expect(unstickNote({ ...stuck, can_unstick: false }, 'Dev')).toBeNull()
+    expect(unstickNote(stuck, 'Dev')).toBe('Stuck: no update for 67 hours.')
+    expect(unstickNote({ ...stuck, unstick_stage: 'owner' }, 'Dev')).toBe('Stuck: no update for 67 hours. Dev was woken to unstick it.')
+    expect(unstickNote({ ...stuck, display_status: 'needs_you', unstick_stage: 'person', needs_person_reason: 'no bot could take it.' }, 'Dev')).toBe('Needs you: no bot could take it.')
+    expect(lastActionText({ ...stuck, display_status: 'needs_you', needs_person_reason: 'x' })).toBe('the bots could not unstick it')
+  })
+})
+
+describe('outsideDecisionsText (obj 902670)', () => {
+  it('no line at zero, singular and plural otherwise', async () => {
+    const { outsideDecisionsText } = await import('./feed-view')
+    expect(outsideDecisionsText(0)).toBeNull()
+    expect(outsideDecisionsText(-1)).toBeNull()
+    expect(outsideDecisionsText(1)).toBe('1 decision is not on an open goal')
+    expect(outsideDecisionsText(7)).toBe('7 decisions are not on an open goal')
+  })
+})
+
+describe('rowDecisionsText (obj 902670)', () => {
+  it('says how many decisions a pinned loop holds only when there is more than the one shown', async () => {
+    const { rowDecisionsText } = await import('./feed-view')
+    expect(rowDecisionsText(0)).toBeNull()
+    expect(rowDecisionsText(1)).toBeNull()
+    expect(rowDecisionsText(3)).toBe('3 decisions')
+  })
+})
+
+// obj 904932: previews in the goal list are clean text, cut on a word boundary.
+describe('previews carry no raw markdown (obj 904932)', () => {
+  const base = { display_status: 'working' as const, stuck_reason: null }
+  const update = (body: string) => ({ id: 1, at: '2026-12-22T10:00:00Z', actor_type: 'bot', actor: 'dev', kind: 'update', body })
+
+  it('the latest update preview strips bold, code, headings, list dashes and links', () => {
+    expect(lastActionText({ ...base, latest_update: update('## Status\n- **Opened** `PR 1271`: [see it](https://example.com/pr/1271)') })).toBe('last: Status')
+    expect(lastActionText({ ...base, latest_update: update('- **Opened** `PR 1271`: [see it](https://example.com/pr/1271)') })).toBe('last: Opened PR 1271: see it')
+  })
+
+  it('the preview is cut on a word boundary, never mid-word', () => {
+    const out = lastActionText({ ...base, latest_update: update('**Reviewed** the scorecard layout and wrote up three options for the owner to pick from') })!
+    expect(out).toBe('last: Reviewed the scorecard layout and wrote up three options…')
+    expect(out).not.toMatch(/[*`#]/)
+  })
+
+  it('a stuck reason and a pinned ask are clean too', () => {
+    expect(lastActionText({ display_status: 'stuck', latest_update: null, stuck_reason: '**No update** for `48h`' })).toBe('stuck: No update for 48h')
+    expect(pinnedAsk({ decision: { id: 1, question: 'Merge **PR 12** now?', created_at: null }, open_decisions: 1 })).toBe('Merge PR 12 now?')
   })
 })

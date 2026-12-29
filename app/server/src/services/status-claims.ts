@@ -21,10 +21,14 @@
  * No IO here, so every case is a plain unit test.
  */
 
+import { RELAYED_CLAIM_RULE_LINES } from '../lib/evidence-rules.js'
+
 export const STATUS_CLAIM_RULES: readonly string[] = [
   '**Green and mergeable come from a check you make NOW.** Say a PR or card is "green", "passing", "mergeable" or "ready to merge" only when a check you ran in THIS turn shows it (`gh pr view <n> --json mergeStateStatus,statusCheckRollup` and the card\'s `ai_review_verdict`), never from memory, an earlier wake, an earlier summary or a card note.',
   'If that check shows anything failed, still running (pending), BLOCKED, or you could not read it, do NOT call it green or mergeable. Write the current result as it is: `CI: fail (<check>)`, `CI: pending`, `BLOCKED`, `ai: fail`, `ai: blocked`, or `not checked`.',
   'Always show `ai: fail` and `BLOCKED` in the report when those are the current results, even if everything else looks fine. The server re-checks every PR a report names and marks any claim the current state does not back.',
+  // obj 904958: a conclusion somebody else reached is relayed with its source, never restated as fact.
+  ...RELAYED_CLAIM_RULE_LINES,
 ]
 
 /** One fact set for one PR, read now. `null` fields = could not be read. */
@@ -41,11 +45,14 @@ export interface StatusFacts {
   merge: string | null
   /** The card's AI review verdict, or null when there is none. */
   ai: 'pass' | 'fail' | 'blocked' | null
+  /** obj 904958: the runner stopped the card (time or cost limit) and nothing reviewed it: the plain sentence from shared `runStopOf`. */
+  stop?: string | null
   /** Set when GitHub could not be read. */
   error?: string
 }
 
-export type ClaimKind = 'green' | 'mergeable'
+/** obj 904958: `review_passed` and `merged` are conclusions a report repeats from someone else; they are checked against the server record like the rest. */
+export type ClaimKind = 'green' | 'mergeable' | 'review_passed' | 'merged'
 
 export interface StatusClaim {
   kind: ClaimKind
@@ -55,6 +62,8 @@ export interface StatusClaim {
   end: number
   /** The line the claim sits on (refs are looked up there first). */
   line: string
+  /** obj 904958: who the sentence says reached this conclusion ("the reviewer", "Example CTO"), or null when it names nobody. */
+  source?: string | null
 }
 
 /** A reference to a PR or card the text names. */
@@ -76,6 +85,48 @@ const GREEN_NOT_STATUS_AFTER = /^(?:-?field|house|light|ish|er|est|ville|wich|la
 // A "Checked now" footer the guard itself wrote (so a second pass replaces it).
 const FOOTER_MARK = 'Checked now'
 const NOTE_MARK = '[not confirmed now:'
+// obj 904958: the mark on a conclusion repeated from someone else with no reading this turn.
+const RELAYED_MARK = '[relayed'
+// "review passed" and friends: a claim about the AI review verdict.
+const REVIEW_PASSED_RE = /\b(?:(?:ai )?review(?:er)? (?:has |is |was |had )?(?:pass(?:ed|es)|approved(?: it)?)|pass(?:ed|es) (?:the |its |ai |an |a )*review|review verdict(?: is| was|:)? pass|approved by the (?:ai )?reviewer|ai: pass)\b/gi
+// "merged": a claim that the PR is merged. Counted only next to a PR / card it names, or a named source.
+const MERGED_RE = /\b(?:(?:is|was|were|are|has been|have been|been|already|got|now) merged|merged (?:to|into) (?:main|master))\b/gi
+
+// Who the sentence says reached the conclusion. "I" / "we" is the writer's own claim, not a relay.
+const SAID_RE = /((?:[\w#@'’-]+[ \t]+){0,3}[\w#@'’-]+)[ \t]+(?:has |had |have )?(?:said|says|say|reported|reports|confirmed|confirms|told (?:me|us)|noted|notes|stated|states|wrote|writes|claims|claimed|posted|verified|marked it|found)\b/i
+const PER_RE = /\b(?:per|according to|as reported by|as confirmed by|as noted by|relayed from)[ \t]+((?:[\w#@'’-]+[ \t]*){1,5})/i
+const SOURCE_FILLER = /^(?:and|but|so|that|then|because|since|as|while|also|when|where|which|,)\s+/i
+const SOURCE_STOP = /(?:\s+(?:that|it|its|this|which|and|is|was|are|has|have|says?|said)\b|\s+#\d|[,:]).*$/i
+const OWN_VOICE = /^(?:i|we|i've|we've|i have|we have|my|our)$/i
+
+function sentenceAround(text: string, start: number, end: number): string {
+  let s = start
+  while (s > 0 && !/[.!?\n]/.test(text[s - 1])) s--
+  let e = end
+  while (e < text.length && !/[.!?\n]/.test(text[e])) e++
+  return text.slice(s, e)
+}
+
+/**
+ * obj 904958: the source a sentence attributes its conclusion to, or null.
+ * "The reviewer said CI is green" → "the reviewer"; "CI green per Example CTO" →
+ * "Example CTO"; "I confirmed …" → null (the writer's own claim).
+ */
+export function relayedSourceIn(sentence: string): string | null {
+  const clean = (raw: string | undefined): string | null => {
+    let w = (raw ?? '').trim()
+    for (let i = 0; i < 4 && SOURCE_FILLER.test(w); i++) w = w.replace(SOURCE_FILLER, '')
+    w = w.replace(SOURCE_STOP, '').replace(/[\s,.:;]+$/, '').trim()
+    if (!w || OWN_VOICE.test(w) || /^(?:i|we)\b/i.test(w)) return null
+    if (/^(?:it|this|that|they|he|she|which|who|nobody|no one|check|checks|a check i ran)$/i.test(w)) return null
+    return w.slice(0, 60)
+  }
+  const per = PER_RE.exec(sentence)
+  if (per) { const w = clean(per[1]); if (w) return w }
+  const said = SAID_RE.exec(sentence)
+  if (said) { const w = clean(said[1]); if (w) return w }
+  return null
+}
 
 function lineAround(text: string, start: number, end: number): string {
   const ls = text.lastIndexOf('\n', start - 1) + 1
@@ -87,9 +138,11 @@ function lineAround(text: string, start: number, end: number): string {
 export function findStatusClaims(text: string): StatusClaim[] {
   const out: StatusClaim[] = []
   const marks: [number, number][] = []
-  for (let i = text.indexOf(NOTE_MARK); i !== -1; i = text.indexOf(NOTE_MARK, i + 1)) {
-    const close = text.indexOf(']', i)
-    marks.push([i, close === -1 ? text.length : close + 1])
+  for (const mark of [NOTE_MARK, RELAYED_MARK]) {
+    for (let i = text.indexOf(mark); i !== -1; i = text.indexOf(mark, i + 1)) {
+      const close = text.indexOf(']', i)
+      marks.push([i, close === -1 ? text.length : close + 1])
+    }
   }
   const scan = (re: RegExp, kind: ClaimKind) => {
     re.lastIndex = 0
@@ -100,13 +153,20 @@ export function findStatusClaims(text: string): StatusClaim[] {
       if (NEGATION_BEFORE.test(before)) continue
       if (kind === 'green' && /^green$/i.test(m[0]) && GREEN_NOT_STATUS_AFTER.test(text.slice(end, end + 6))) continue
       // Already marked by an earlier pass, or inside such a mark.
-      if (text.slice(end, end + NOTE_MARK.length + 1).trimStart().startsWith(NOTE_MARK)) continue
+      const after = text.slice(end, end + 24).trimStart()
+      if (after.startsWith(NOTE_MARK) || after.startsWith(RELAYED_MARK)) continue
       if (marks.some(([a, b]) => start >= a && start < b)) continue
-      out.push({ kind, text: m[0], start, end, line: lineAround(text, start, end) })
+      const line = lineAround(text, start, end)
+      const source = relayedSourceIn(sentenceAround(text, start, end))
+      // "merged" is an everyday word: it is a status claim only next to a PR / card it names, or a named source.
+      if (kind === 'merged' && !source && statusRefsIn(line).length === 0) continue
+      out.push({ kind, text: m[0], start, end, line, source })
     }
   }
   scan(GREEN_RE, 'green')
   scan(MERGEABLE_RE, 'mergeable')
+  scan(REVIEW_PASSED_RE, 'review_passed')
+  scan(MERGED_RE, 'merged')
   // Drop a claim nested inside another (e.g. "green" inside "all-green").
   out.sort((a, b) => a.start - b.start || b.end - a.end)
   return out.filter((c, i) => !out.some((o, j) => j !== i && o.start <= c.start && o.end >= c.end && (o.end - o.start) > (c.end - c.start)))
@@ -148,8 +208,11 @@ export function statusRefsIn(text: string): StatusRef[] {
 
 /** Does the current state back this kind of claim? */
 export function claimBacked(kind: ClaimKind, f: StatusFacts): boolean {
+  // obj 904958: "review passed" is backed only by the card's own stored verdict (the server record), and never under a runner stop.
+  if (kind === 'review_passed') return f.ai === 'pass' && !f.stop
+  if (kind === 'merged') return !f.error && f.state === 'MERGED'
   if (f.error || f.state == null) return false
-  if (f.ai === 'fail' || f.ai === 'blocked') return false
+  if (f.ai === 'fail' || f.ai === 'blocked' || f.stop) return false
   // A merged PR's checks were what they were; only a red/pending check still contradicts "green".
   if (kind === 'green') return f.ci === 'green'
   if (f.state === 'MERGED') return f.ci === 'green' || f.ci === 'none'
@@ -160,15 +223,26 @@ export function claimBacked(kind: ClaimKind, f: StatusFacts): boolean {
 /** True when a report about this PR must say something is wrong. */
 export function factsNeedShowing(f: StatusFacts): boolean {
   if (f.error || f.state == null) return true
-  if (f.ai === 'fail' || f.ai === 'blocked') return true
+  if (f.ai === 'fail' || f.ai === 'blocked' || f.stop) return true
   if (f.state === 'OPEN' && (f.ci === 'fail' || f.ci === 'pending' || f.ci == null)) return true
   if (f.state === 'OPEN' && f.merge === 'BLOCKED') return true
   return false
 }
 
+/**
+ * obj 904958: the `ai:` part of the line. A runner stop (time limit, cost
+ * limit) is not a review verdict: it reads `ai: not reviewed (<the stop>)`,
+ * never `ai: blocked`. A real `fail` under a stop is still written.
+ */
+function aiPart(f: StatusFacts): string {
+  if (!f.stop) return `ai: ${f.ai ?? 'none'}`
+  const stop = f.stop.replace(/\s*Not reviewed\.\s*$/, '').replace(/\.$/, '')
+  return f.ai === 'fail' ? `ai: fail · ${stop}` : `ai: not reviewed (${stop})`
+}
+
 /** One short line of the current result, e.g. `CI: pending (gate) · BLOCKED · ai: fail`. */
 export function describeFacts(f: StatusFacts): string {
-  if (f.error || f.state == null) return `not checked (GitHub could not be read${f.error ? `: ${f.error.slice(0, 80)}` : ''})${f.ai ? ` · ai: ${f.ai}` : ''}`
+  if (f.error || f.state == null) return `not checked (GitHub could not be read${f.error ? `: ${f.error.slice(0, 80)}` : ''})${f.ai || f.stop ? ` · ${aiPart(f)}` : ''}`
   const parts: string[] = []
   if (f.state !== 'OPEN') parts.push(f.state.toLowerCase())
   if (f.ci === 'green') parts.push('CI: green')
@@ -177,7 +251,7 @@ export function describeFacts(f: StatusFacts): string {
   else if (f.ci === 'none') parts.push('CI: no checks reported')
   else parts.push('CI: not checked')
   if (f.state === 'OPEN' && f.merge) parts.push(f.merge)
-  parts.push(`ai: ${f.ai ?? 'none'}`)
+  parts.push(aiPart(f))
   return parts.join(' · ')
 }
 
@@ -185,7 +259,7 @@ export interface GuardResult {
   text: string
   changed: boolean
   /** Claims no current check backs. */
-  unbacked: { claim: string; subjects: string[]; why: string }[]
+  unbacked: { claim: string; subjects: string[]; why: string; relayed_from?: string | null }[]
   /** Labels of PRs shown in the "Checked now" footer. */
   shown: string[]
 }
@@ -241,11 +315,22 @@ export function guardStatusClaims(
     const subjects = subjectsFor(c, facts, unique, opts.own ?? null)
     const bad = subjects.length === 0 ? [] : subjects.filter(f => !claimBacked(c.kind, f))
     if (subjects.length && bad.length === 0) continue
+    // obj 904958: "review passed" / "merged" with nothing to read it against and no named source is left alone (a card with no PR).
+    if (subjects.length === 0 && !c.source && (c.kind === 'review_passed' || c.kind === 'merged')) continue
     const why = subjects.length === 0
       ? 'no check made now'
       : bad.map(f => `${f.label}: ${describeFacts(f)}`).join('; ')
-    unbacked.push({ claim: c.text, subjects: (bad.length ? bad : subjects).map(f => f.label), why })
-    inserts.push({ at: c.end, note: ` ${NOTE_MARK} ${why}]` })
+    // obj 904958: a conclusion the sentence attributes to someone else, or a
+    // "review passed" / "merged" nobody read this turn, is RELAYED: it is marked
+    // with who said it instead of standing as fact.
+    const relayed = !!c.source || c.kind === 'review_passed' || c.kind === 'merged'
+    unbacked.push({ claim: c.text, subjects: (bad.length ? bad : subjects).map(f => f.label), why, ...(relayed ? { relayed_from: c.source ?? null } : {}) })
+    inserts.push({
+      at: c.end,
+      note: relayed
+        ? ` ${RELAYED_MARK} from ${c.source ?? 'a source not stated'}, not a reading from this turn: ${why}]`
+        : ` ${NOTE_MARK} ${why}]`,
+    })
   }
   let out = text
   for (const ins of inserts.sort((a, b) => b.at - a.at)) out = out.slice(0, ins.at) + ins.note + out.slice(ins.at)

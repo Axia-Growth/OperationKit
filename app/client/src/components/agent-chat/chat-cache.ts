@@ -162,9 +162,68 @@ export const messagesKey = (slug: string, lane: number | null) => `messages:${sl
 export const threadsKey = (slug: string) => `threads:${slug}`
 
 export const fetchAgents = () => api.get<AgentsResponse>('/agent-chat/agents')
+
+/**
+ * obj 905146: how many of the newest messages a conversation opens with. Older
+ * ones are read a page at a time as the person scrolls up (fetchOlderMessages).
+ */
+export const MESSAGES_PAGE = 50
+
+const byId = <T extends { id: number }>(a: T[] = [], b: T[] = []) => [...new Map([...a, ...b].map(x => [x.id, x])).values()]
+
+/**
+ * obj 905146: a re-read answers with the newest page only. Older pages the
+ * person already scrolled back to stay on screen: they are kept from the cached
+ * copy when the new page still joins up with them (its oldest row is one we
+ * already hold, or follows directly after them).
+ */
+export function keepOlderPages(cur: ThreadResponse | undefined, fresh: ThreadResponse): ThreadResponse {
+  const first = fresh.messages[0]?.id
+  // Nothing older exists on the server (or the lane was emptied): the fresh page is the whole lane.
+  if (!cur || first === undefined || !fresh.has_older) return fresh
+  const older = cur.messages.filter(m => m.id < first)
+  if (older.length === 0) return fresh
+  // The fresh page must overlap what we hold; if a gap opened (more than a page
+  // arrived while away) drop the old pages rather than show a hole.
+  if (!cur.messages.some(m => m.id === first)) return fresh
+  return {
+    ...fresh,
+    messages: [...older, ...fresh.messages],
+    drafts: byId(cur.drafts, fresh.drafts),
+    cards: byId(cur.cards, fresh.cards),
+    followups: byId(cur.followups, fresh.followups),
+    has_older: cur.has_older,
+  }
+}
+
 // Omitting thread_id is what asks for the main conversation, server-side.
-export const fetchMessages = (slug: string, lane: number | null) =>
-  api.get<ThreadResponse>(`${botBase(slug)}/messages${lane === null ? '' : `?thread_id=${lane}`}`)
+// obj 905146: the main conversation opens on its newest page; a side or reply
+// thread is short and is still read whole, exactly as before.
+export const fetchMessages = async (slug: string, lane: number | null) => {
+  if (lane !== null) return api.get<ThreadResponse>(`${botBase(slug)}/messages?thread_id=${lane}`)
+  const fresh = await api.get<ThreadResponse>(`${botBase(slug)}/messages?limit=${MESSAGES_PAGE}`)
+  return keepOlderPages(readCache<ThreadResponse>(messagesKey(slug, lane)), fresh)
+}
+
+/** obj 905146: the page of messages just above the oldest one on screen, folded into the cached lane. */
+export async function fetchOlderMessages(slug: string, lane: number | null): Promise<void> {
+  const key = messagesKey(slug, lane)
+  const oldest = readCache<ThreadResponse>(key)?.messages[0]?.id
+  if (!oldest) return
+  const r = await api.get<ThreadResponse>(`${botBase(slug)}/messages?${lane === null ? '' : `thread_id=${lane}&`}limit=${MESSAGES_PAGE}&before=${oldest}`)
+  writeCache<ThreadResponse>(key, cur => {
+    if (!cur) return r
+    const have = new Set(cur.messages.map(m => m.id))
+    return {
+      ...cur,
+      messages: [...r.messages.filter(m => !have.has(m.id)), ...cur.messages],
+      drafts: byId(r.drafts, cur.drafts),
+      cards: byId(r.cards, cur.cards),
+      followups: byId(r.followups, cur.followups),
+      has_older: !!r.has_older,
+    }
+  })
+}
 export const fetchThreads = (slug: string) => api.get<ThreadsResponse>(`${botBase(slug)}/threads`)
 
 /**

@@ -65,6 +65,13 @@ export const APP_TOOLS = ['app_routes'] as const
 // create_objective (tools.ts IMPLIED_TOOLS), like raise_decision. Only while
 // settings.loops_enabled = '1'; a bot never closes, drops or reopens a loop.
 export const LOOP_TOOLS = ['loops'] as const
+// obj 902599: admin setup tools for chat bots — read the install's setup state
+// (branding, email, which tools the built-in bots have), read a company website
+// and preview branding from it, and apply that preview AFTER an admin confirms.
+// The tools only appear when an ADMIN is chatting (never on a wake); the write
+// (branding_apply) also needs the admin typing in the browser and a confirming
+// message after the preview. The built-in setup bot ({brand} Dev) ships with it.
+export const SETUP_TOOLS = ['setup'] as const
 
 /**
  * Tools "All tools" does NOT grant (obj 900749). A bot gets one only when it is
@@ -89,6 +96,7 @@ export const KNOWN_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ...OUTCOME_TOOLS,
   ...APP_TOOLS,
   ...LOOP_TOOLS,
+  ...SETUP_TOOLS,
 ])
 
 /** What "All tools" grants: every known tool except the explicit-only ones. */
@@ -123,6 +131,7 @@ export interface ToolCatalogEntry {
 export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   { name: 'web_search', label: 'Web search', description: 'Search the public web for current information.', group: 'web' },
   { name: 'web_fetch', label: 'Read web pages', description: 'Open one public web page and read its text.', group: 'web' },
+  { name: 'setup', label: 'Setup and branding (admins only)', description: 'For an admin: report what is set up (branding, email, the built-in bots’ tools), read your company website and preview a name, colours and logos from it, and apply that branding once you confirm. Never shown to anyone who is not an admin.', group: 'app' },
   { name: 'app_routes', label: 'App map (pages and settings)', description: 'Look up where a page, tab or setting is in this app right now, so the click paths the bot gives are never out of date.', group: 'app' },
   { name: 'search', label: 'Search knowledge', description: 'Search the bot’s knowledge folders.', group: 'knowledge' },
   { name: 'list_folders', label: 'Browse knowledge', description: 'List files in the bot’s knowledge folders.', group: 'knowledge' },
@@ -135,7 +144,7 @@ export const TOOL_CATALOG: readonly ToolCatalogEntry[] = [
   { name: 'list_objectives', label: 'List cards', description: 'List board cards the person can see.', group: 'board' },
   { name: 'board_briefing', label: 'Board briefing', description: 'What is waiting on the person across their boards.', group: 'board' },
   { name: 'raise_decision', label: 'Ask for decisions', description: 'Ask the person to decide on a card with a short briefing: the question, options with pros and cons, a recommendation and a Q&A thread.', group: 'board' },
-  { name: 'propose_outcome', label: 'Propose work for approval', description: 'Turn an outcome you describe into proposed cards with a done-when and acceptance criteria. Nothing is filed until you edit and approve it in the chat.', group: 'board' },
+  { name: 'propose_outcome', label: 'Turn a request into work', description: 'Turn an outcome you describe into cards with a done-when and acceptance criteria. A clear, specific request is filed and started straight away and shown with Edit and Stop; a vague one waits until you edit and approve it in the chat.', group: 'board' },
   { name: 'loops', label: 'Track work in loops', description: 'Start a loop for a piece of work, link its cards, post one update per change, bring in helper bots and mark it complete with evidence. A person closes it. Only while loops are switched on.', group: 'board' },
   { name: 'followups', label: 'Check back later (follow-ups)', description: 'Set itself a one-off follow-up in the chat ("check back in 10 minutes") and answer there when it is due, with its normal permissions. Limits: 5 waiting per chat, 6 in a row without a message from you.', group: 'board' },
   { name: 'attach_image', label: 'Attach images', description: 'Attach a screenshot (a card artifact, a knowledge-base path, or a generated image) so it renders inline in the reply.', group: 'images' },
@@ -254,6 +263,11 @@ export const TOOL_REACH: readonly ToolReachEntry[] = [
     tools: ['loops'],
     reach: () => 'Tracks the work it starts as loops: links cards, posts updates and marks a loop complete — only a person closes it',
     about: () => 'When you ask for work, it starts a loop and tracks it there; you review and close the loop when it is done.',
+  },
+  {
+    tools: ['setup'],
+    reach: () => 'For an admin: checks what is set up and applies branding from your website after you confirm a preview',
+    about: () => 'If you are an admin, give it your website: it shows a branding preview (name, colours, logos) and applies it once you confirm.',
   },
   {
     tools: ['app_routes'],

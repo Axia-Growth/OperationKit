@@ -48,6 +48,14 @@ fi
 trap cleanup EXIT
 cleanup
 
+# obj 904563: an anonymous GitHub Actions runner pulling straight from Docker
+# Hub gets 429'd (auth.docker.io token endpoint). Pull via a mirror first,
+# Docker Hub as fallback, retrying each with backoff; a failed download stops
+# the script right here with one clear line instead of letting every later
+# row fail against a container that was never created.
+# shellcheck source=scripts/ci-pull-image.sh
+source "$(dirname "$0")/ci-pull-image.sh"
+
 echo
 echo "=== SETUP: host stand-in worktrees ==="
 rm -rf "$A_DIR" "$B_DIR"; mkdir -p "$A_DIR" "$B_DIR"
@@ -58,7 +66,7 @@ ls -la "$A_DIR" "$B_DIR"
 
 echo
 echo "=== IMAGE: $IMAGE ==="
-docker pull "$IMAGE"
+ci_pull_image "$IMAGE" || exit 1
 docker image inspect "$IMAGE" --format 'RepoDigests: {{join .RepoDigests ","}}{{"\n"}}Id: {{.Id}}'
 
 run_jail() {  # $1=name $2=hostdir
@@ -249,6 +257,7 @@ NSUB=172.30.251.0/24
 CCN=ok-proof-cc
 J1=ok-jail-w8n
 J0=ok-jail-w8d
+ci_pull_image "$NIMG" || exit 1
 docker rm -f "$CCN" "$J1" "$J0" >/dev/null 2>&1 || true
 docker network rm "$NET" >/dev/null 2>&1 || true
 docker network create --driver bridge --subnet "$NSUB" "$NET" >/dev/null
@@ -346,7 +355,7 @@ WRITABLE=$(gjs "const m=await import('./app/server/src/services/worktree-gitdir.
 echo "jail-writable paths:"; echo "$WRITABLE"
 mapfile -t WP <<< "$WRITABLE"
 sudo chown -R 1000:1000 "$GWT" "${WP[@]}"
-docker pull -q "$GIMG" >/dev/null
+ci_pull_image "$GIMG" >/dev/null || exit 1
 
 row 14 'BUG REPRO (obj 900829): worktree-only jail — the .git pointer dangles and git fails'
 out=$(SCRIPT='cat /workspace/.git; git -C /workspace status' run_jail_git without 2>&1); rc=$?

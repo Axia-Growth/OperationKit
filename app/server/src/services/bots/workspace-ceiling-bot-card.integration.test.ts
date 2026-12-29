@@ -42,6 +42,7 @@ const { createBotJob, getJobOrigin } = await import('./bot-jobs.js')
 const { enforceRunningCeiling } = await import('../poller-loop.js')
 const { resolveConfiguredCeiling, getObservedSessionMs } = await import('../job-accounting.js')
 const { recordSessionSpawn } = await import('../session-spawn-clock.js')
+const { setQueueAutostartWorkspace } = await import('../../lib/queue-autostart.js')
 
 const PERSON = 9713
 const WS = 'your-org'
@@ -56,6 +57,11 @@ beforeAll(() => {
   db.prepare("INSERT OR IGNORE INTO users (id, username, password_hash, role) VALUES (?, 'ws-ceiling-person', 'x', 'member')").run(PERSON)
   db.prepare('INSERT OR IGNORE INTO user_workspaces (user_id, workspace) VALUES (?, ?)').run(PERSON, WS)
   db.prepare('INSERT OR IGNORE INTO user_workspaces (user_id, workspace) VALUES (?, ?)').run(PERSON, OTHER_WS)
+  // This suite is about the CEILING gate only (obj 901371); queue auto-start is
+  // a separate gate on the same "cleared to start" verdict (obj 902955, see
+  // bot-job-start-queue-autostart-gate.test.ts), so it is switched on here for
+  // WS once, up front, rather than re-litigated in every test below.
+  setQueueAutostartWorkspace(db, WS, true)
 })
 
 afterAll(() => {
@@ -107,7 +113,7 @@ function runFor(objectiveId: number, sessionId: string, ms: number) {
 function card(id: number) {
   return getDb().prepare('SELECT * FROM objectives WHERE id = ?').get(id) as {
     status: string; session_id: string | null; ai_review_verdict: string | null
-    ai_review_findings: string | null; has_blockers: number; workspace: string
+    ai_review_findings: string | null; blocked_reason: string | null; stop_detail: string | null; has_blockers: number; workspace: string
   }
 }
 const row = (id: number) => card(id) as never
@@ -154,11 +160,13 @@ describe('a bot-filed card under a workspace wall-clock ceiling (obj 901371)', (
 
     const c = card(over.objectiveId)
     expect(c.status).toBe('review') // blocked for a person, never auto-done
-    expect(c.ai_review_verdict).toBe('blocked')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(c.ai_review_verdict).toBeNull()
+    expect(c.blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
     expect(c.has_blockers).toBe(1)
-    expect(c.ai_review_findings).toContain('Wall-clock ceiling reached')
-    expect(c.ai_review_findings).toContain('1800s ceiling')
-    expect(c.ai_review_findings).toContain(`workspace:${WS}`)
+    expect(c.stop_detail).toContain('Wall-clock ceiling reached')
+    expect(c.stop_detail).toContain('1800s ceiling')
+    expect(c.stop_detail).toContain(`workspace:${WS}`)
     expect(c.session_id).toBeNull()
     expect(killedTmux).toEqual([sid])
   })

@@ -1,6 +1,6 @@
 import { Bot, Globe, User as UserIcon, UserX } from 'lucide-react'
 import { cardOwner, type CardOwner, type Objective } from '@operationkit/shared'
-import { Badge } from './ui'
+import { Badge, cn } from './ui'
 import { BotAvatarMini } from './BotAvatarMini'
 import { avatarFor, useBotAvatars } from '../lib/botAvatars'
 
@@ -25,6 +25,8 @@ export function ownerOf(o: Objective): CardOwner {
     created_by_username: o.created_by_username,
     ai_review_verdict: o.ai_review_verdict,
     blocked_reason: o.blocked_reason,
+    ai_review_findings: o.ai_review_findings,
+    stop_detail: o.stop_detail,
   })
 }
 
@@ -108,7 +110,7 @@ export function OwnerLine({ objective, owner: given, className }: { objective?: 
   const Icon = owner.kind === 'bot' ? Bot : owner.kind === 'external' ? Globe : owner.kind === 'human' ? UserIcon : UserX
   return (
     <span
-      className={`inline-flex min-w-0 items-center gap-1 whitespace-nowrap text-caption text-secondary ${className ?? ''}`}
+      className={cn('inline-flex min-w-0 items-center gap-1 whitespace-nowrap text-caption text-secondary', className)}
       title={sentence}
       data-testid="owner-tag"
       data-owner-kind={owner.kind}

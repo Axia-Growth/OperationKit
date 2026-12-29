@@ -27,6 +27,10 @@ export type AuditEventType =
   | 'agent_action'
   /** obj 900869: a card's bot owner / human assignees changed (claim, bulk reassign). */
   | 'owner_change'
+  /** obj 905149: the working agent changed from the Needs access banner (Reassign). */
+  | 'agent_change'
+  /** obj 905149: an access request was withdrawn from the Needs access banner (Dismiss). */
+  | 'access_dismissed'
 
 export interface AuditEntry {
   objectiveId: number

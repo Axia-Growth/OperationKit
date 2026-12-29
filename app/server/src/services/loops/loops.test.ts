@@ -383,6 +383,58 @@ describe('updates and edits', () => {
   })
 })
 
+// obj 904932: one short plain-language line per loop. Stored only (no model call), additive, optional.
+describe('plain_summary (obj 904932)', () => {
+  it('is stored on create, trimmed; a loop started without one has none', () => {
+    expect(newLoop({ plainSummary: '  Memory search answers from one place.  ' }).loop.plain_summary).toBe('Memory search answers from one place.')
+    expect(newLoop().loop.plain_summary).toBeNull()
+    expect(newLoop({ plainSummary: '   ' }).loop.plain_summary).toBeNull()
+  })
+
+  it('is refused when too long or not text', () => {
+    expect(code(() => newLoop({ plainSummary: 'x'.repeat(201) }))).toBe('invalid_input')
+    expect(code(() => newLoop({ plainSummary: 42 }))).toBe('invalid_input')
+    expect(newLoop({ plainSummary: 'x'.repeat(200) }).loop.plain_summary).toHaveLength(200)
+  })
+
+  it('can be set, changed and cleared by an edit, without a goal_changed line; other edits leave it alone', () => {
+    const { loop } = newLoop()
+    expect(editLoop(db, loop.id, { actor: DEV, plainSummary: 'One memory source.' }).plain_summary).toBe('One memory source.')
+    expect(editLoop(db, loop.id, { actor: DEV, title: 'Renamed' }).plain_summary).toBe('One memory source.')
+    expect(editLoop(db, loop.id, { actor: DEV, plainSummary: 'A single memory source.' }).plain_summary).toBe('A single memory source.')
+    expect(kinds(loop.id)).toEqual(['created'])
+    expect(editLoop(db, loop.id, { actor: DEV, plainSummary: '' }).plain_summary).toBeNull()
+    expect(editLoop(db, loop.id, { actor: DEV, goal: 'A narrower goal' }).plain_summary).toBeNull()
+    expect(code(() => editLoop(db, loop.id, { actor: LEGAL, plainSummary: 'hijack' }))).toBe('not_owner')
+  })
+
+  it('reaches the feed row and the loop detail; null when none was written', async () => {
+    const { feedRow, loopStatuses, loopDetailFor } = await import('./feed.js')
+    const viewer = { userId: installAdmin, role: 'admin', memberships: [], allow: null, bot: null }
+    const withOne = newLoop({ plainSummary: 'Memory search answers from one place.' }).loop
+    const without = newLoop().loop
+    const infos = loopStatuses(db, [withOne, without])
+    expect(feedRow(db, viewer, withOne, infos.get(withOne.id)!, new Map()).plain_summary).toBe('Memory search answers from one place.')
+    expect(feedRow(db, viewer, without, infos.get(without.id)!, new Map()).plain_summary).toBeNull()
+    expect(loopDetailFor(db, viewer, withOne)).toMatchObject({ plain_summary: 'Memory search answers from one place.', goal: 'The KB is rebuilt on the event log' })
+    expect(loopDetailFor(db, viewer, without)).toMatchObject({ plain_summary: null, title: 'Knowledge base update' })
+  })
+
+  it('the column is additive: an older loops table gains it, and its rows read as no summary', () => {
+    const old = new Database(':memory:')
+    initLoopsSchema(old)
+    old.exec('ALTER TABLE loops DROP COLUMN plain_summary')
+    old.prepare("INSERT INTO loops (workspace, title, goal, state, owner_bot, origin_kind, created_at, updated_at) VALUES ('w', 'Old loop', 'g', 'open', 'dev', 'chat', 'x', 'x')").run()
+    expect((old.prepare('PRAGMA table_info(loops)').all() as Array<{ name: string }>).some(c => c.name === 'plain_summary')).toBe(false)
+    initLoopsSchema(old)
+    initLoopsSchema(old)
+    const col = (old.prepare('PRAGMA table_info(loops)').all() as Array<{ name: string; type: string; notnull: number }>).find(c => c.name === 'plain_summary')
+    expect(col).toMatchObject({ type: 'TEXT', notnull: 0 })
+    expect(old.prepare('SELECT title, plain_summary FROM loops').get()).toEqual({ title: 'Old loop', plain_summary: null })
+    old.close()
+  })
+})
+
 describe('completeLoop and its refusals (§4)', () => {
   const OUT = [{ criterion: 'KB rebuilt', evidence: 'PR 1000 merged', card_ids: [1], pr_urls: ['https://github.com/o/r/pull/1000'] }]
 

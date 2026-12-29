@@ -113,3 +113,7 @@ card's instructions. Once #900508 merges, apply steps 4-5 of the copy-paste
 prompt above to each of its new `ConnectorDefinition` files — the pattern
 does not change per connector, only which `auth_path` (and therefore which
 env var names) each one declares.
+
+## See also
+
+- [Tool `run:` format](TOOL-RUN-FORMAT.md): making a Tool callable from a workflow.

@@ -5,6 +5,11 @@ server…) to a person, so their agents can work in it. People manage them in
 **Settings → Integrations**. How that page works for them is in
 [You → Connectors](../product/04-you.md#connectors).
 
+**Looking for what to do once a tool is connected?** Three worked examples, in plain words:
+[approve email replies before they go out](../product/examples/email-reply-approvals.md) (Instantly or
+similar), [keep your CRM up to date](../product/examples/crm-upkeep.md) from email, meeting notes and
+call recordings, and [connect your own database](../product/examples/connect-your-database.md).
+
 **One connector is one file.** Put it in `app/server/src/connectors/defs/` and default-export a
 `ConnectorDefinition` (`app/server/src/connectors/types.ts`). The server finds every file in that
 folder when it starts. There is no list to update, and the Settings page draws the card from what
@@ -140,3 +145,9 @@ An admin may point a named `oauth_guided` connector at a shared OAuth app run by
 they choose. It is off by default and never required, and Operation Kit runs no such app. A
 connector built with `oauthGuidedConnector()` is eligible automatically (`shared_app_eligible`).
 See [`SHARED-THIRD-PARTY-OAUTH-APP.md`](SHARED-THIRD-PARTY-OAUTH-APP.md).
+
+## Tool files and workflows
+
+- [Tools-layer wiring](TOOLS-LAYER-WIRING.md): how a connector's credential reaches a Tool file.
+- [Tool `run:` format](TOOL-RUN-FORMAT.md): the `run:` block that makes a `TOOL.md` callable from
+  a workflow `tool` node (`http` or `script`), with `effect`, `idempotent` and `auth.secrets`.

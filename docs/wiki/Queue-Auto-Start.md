@@ -59,6 +59,64 @@ every workspace, client workspaces included.
      ON CONFLICT(key) DO UPDATE SET value = excluded.value;
    ```
 
+   **A bot can give its own card a limit (obj 902644).** The chat tools that file a
+   card, `create_objective` and `repo_session_start`, take an optional
+   `time_limit_minutes`. The value is saved as the card's OWN time limit (the same
+   per-card ceiling the start guard and the runner stop already read first), so a
+   bot-filed card can start by itself even in a workspace with no saved limit.
+   What a bot may ask for is capped by an admin: one install-wide default cap,
+   which a workspace may override with its own (owner decision #405, option C).
+   The first that is saved wins:
+
+   | Saved | The most a bot may ask for |
+   |---|---|
+   | **Longest limit a bot may set (minutes)** on the workspace's row (`PUT /api/admin/queue-autostart/<workspace>/bot-time-limit-cap {"minutes": 90}`) | that number |
+   | **Longest limit a bot may set, all workspaces (minutes)** at the top of the panel (`PUT /api/admin/queue-autostart-default/bot-time-limit-cap {"minutes": 60}`) | that number, in every workspace without its own cap |
+   | only **Job time limit (minutes)** (or the global one) | the job time limit: a bot may ask for less, never more |
+   | none of these | nothing: `time_limit_minutes` is refused and the card needs the workspace limit or a person's Start |
+
+   Nothing seeds either cap: after this ships, an admin saves the install-wide
+   number once and every workspace can use it.
+
+   A request above the cap is set to the cap and the card is filed anyway
+   (obj 904927): the tool result says so in plain words ("asked for 120, capped
+   at 30", plus `time_limit_minutes` and `time_limit_requested_minutes`), so the
+   bot tells the person. It is never lowered silently, and it is no longer
+   refused. With no cap at all it is still refused. No number ships with the product. A bot's
+   limit replaces the workspace limit for that one card (so with a cap above the
+   job time limit, a bot can give a long job more time than the workspace default,
+   up to the cap). When a card is filed with no limit anywhere, the tool result
+   tells the bot in one line why it will not start, names
+   `Workflows > Runs > Queue auto-start > Job time limit (minutes)`, and says it
+   can call the tool again for the same card with `time_limit_minutes` (the limit
+   is put on the card already filed; no second card). `GET /api/admin/queue-autostart`
+   returns `bot_time_limit_caps` (`{minutes, source: cap | default_cap | time_limit | none}`) for
+   every workspace and `default_bot_time_limit_cap` (`{minutes}`). Code: `services/bot-time-limit.ts`.
+
+   **A run cut off by its time limit can continue by itself (obj 904927).** Off
+   until an admin switches it on: **Continue a card cut off by its time limit**,
+   below the workspace list on the same panel (`PUT
+   /api/admin/queue-autostart-default/time-limit-auto-continue {"enabled": true}`;
+   `settings.job_time_limit_auto_continue`, and `job_time_limit_auto_continue:<workspace>`
+   overrides it for one workspace). When it is on and the TIME limit stops a run
+   whose branch has commits (or whose card has a pull request), the server
+   restarts the card through the normal restart path and tells the worker to
+   carry on from the branch. A card gets at most **2** continuations, fixed in
+   code (`MAX_TIME_LIMIT_CONTINUES`), each with one more run of the card's own
+   limit, so a 30-minute card runs 90 minutes at the very most; then it stops for
+   a person as before. Never continued: a card with no work on its branch, a
+   cost-budget stop, a run the worker ended itself (a stop condition), a card
+   with an open decision, a delegator card. The restart is an ordinary restart,
+   so the GitHub access check, seats and usage limits apply, and nothing is ever
+   merged or deployed by it. Each continuation is a message on the card thread
+   and an activity line. Code: `services/time-limit-continue.ts`.
+
+   **The worker is told its limit in numbers (obj 904927).** A card with a time
+   limit gets a "Time limit of this card" section in its prompt: the total, the
+   minutes earlier runs used, the minutes left and the clock time the run
+   started, so "the time limit is near" is read off a clock. Code:
+   `services/time-limit-prompt.ts`.
+
    A card that has used up a ceiling somebody set is refused in **both** enforce
    and observe. Only the global kill switch `job_ceiling_guard_enabled = '0'` (policy
    `off`) skips the check.
@@ -95,6 +153,9 @@ is an operator decision; this PR does not change any install's settings.
 | `settings.queue_autostart_max_concurrent` / `CC_QUEUE_AUTOSTART_MAX_CONCURRENT` | `4` (env wins) | Most auto-started cards running at once, across all workspaces. |
 | `CC_QUEUE_AUTOSTART_GRACE_MIN` | `1` | Minutes a new, un-requested card waits in queue before it is eligible (time to hold or cancel it). |
 | `settings.job_ceiling_policy:queue_autostart[:<ws>]` | `enforce` | Ceiling policy for this path: `enforce`, `observe` or `off`. |
+| `settings.job_bot_time_limit_cap_ms:<ws>` | none | The most a bot may ask for with `time_limit_minutes` when it files a card in that workspace, in ms (admin field "Longest limit a bot may set (minutes)"). Overrides the install-wide cap. |
+| `settings.job_bot_time_limit_cap_ms` | none | The install-wide default of the above (admin field "Longest limit a bot may set, all workspaces (minutes)"). Neither cap set = the job time limit is the cap; nothing set = bots cannot set a limit. |
+| `settings.job_time_limit_auto_continue` (and `:<ws>`) | off | `1` = a card whose time limit stopped a run with work on its branch is restarted by the server, at most 2 times per card, each with one more run of the card's own limit (admin switch "Continue a card cut off by its time limit"). |
 | `settings.job_wallclock_ceiling_ms:<ws>` | none | Per-workspace job time limit in ms, editable from Workflows → Runs → Queue auto-start (see above) or `PUT /api/admin/queue-autostart/<ws>/time-limit`. Also honoured by cards a bot files from chat, not just auto-start. |
 
 ---

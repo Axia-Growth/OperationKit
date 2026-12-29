@@ -63,7 +63,7 @@ beforeEach(() => {
     const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } })
     if (url === '/api/agent-chat/agents') return json({ agents: [AGENT], demo: false, providers: { anthropic: true }, default_provider: 'anthropic' })
     if (url.includes('/messages') && method === 'GET') return json(serverThread)
-    if (url.endsWith('/messages') && method === 'POST') {
+    if (url.split('?')[0].endsWith('/messages') && method === 'POST') {
       const body = JSON.parse(String(init?.body)) as { text: string; client_msg_id?: string }
       const u = row(10, 'user', body.text, null, body.client_msg_id ? { client_msg_id: body.client_msg_id } : null)
       // The reply is still working when the foreground wait ends: 202, background.
@@ -120,6 +120,6 @@ describe('a long reply carries on in the background (obj 901491)', () => {
     expect(host.querySelector('[data-testid="bot-working"]')).toBeNull()
     expect(note()).toBeNull()
     // One send, ever: nothing re-posted the message while it ran.
-    expect(calls.filter(c => c.method === 'POST' && c.url.endsWith('/messages'))).toHaveLength(1)
+    expect(calls.filter(c => c.method === 'POST' && c.url.split('?')[0].endsWith('/messages'))).toHaveLength(1)
   }, 15_000)
 })
