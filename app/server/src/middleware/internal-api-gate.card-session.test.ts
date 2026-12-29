@@ -510,6 +510,10 @@ describe('criterion 7 — every internal call the session prompts tell a card to
     'PATCH /objectives/1/status': "changes another card's status (delegator; HA close-out wake-scoped since 901280)",
     'POST /objectives/1/message': 'steers another card (delegator; HA wake-scoped since 901280)',
     'GET /supervisor/flags': 'board read (HA wake — wake-scoped since 901280)',
+    // obj 905241 (loop L-57): deploy records, gated on the wake's workspace
+    // owning the install's own code repo — wake-scoped (HIGH_AGENCY_WAKE_ROUTES),
+    // never on the own-card list.
+    'GET /deploy-records': "install-wide read (HA wake: its workspace owns the install's own code repo — wake-scoped since 905241)",
     // obj 902416: Full access is now reachable to ANY sandboxed card session —
     // the own-card allow-list (GET /full-access) and a handler-enforced
     // cross-card exception (POST /full-access/cards/:id/take-over), so both are

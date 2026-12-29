@@ -111,6 +111,20 @@ export function importRoots(env: NodeJS.ProcessEnv = process.env): string[] {
   ].map(d => path.resolve(d))
 }
 
+/**
+ * `candidate` when it lies inside one of `roots`, else null. The result is the
+ * only value the file system is given, so a path outside the roots is never
+ * probed. `candidate` and every root must already be absolute and normalised
+ * (path.resolve).
+ */
+export function containedPath(candidate: string, roots: readonly string[]): string | null {
+  const root = roots.find(r => candidate === r || candidate.startsWith(r + path.sep))
+  if (root === undefined) return null
+  if (candidate === root) return root
+  if (!candidate.startsWith(root + path.sep)) return null
+  return candidate
+}
+
 function findAgentFileIn(dir: string): string | null {
   for (const name of ['agent.yaml', 'agent.yml', 'agent.md']) {
     const p = path.join(dir, name)
@@ -122,7 +136,10 @@ function findAgentFileIn(dir: string): string | null {
 /** Path of an installed agent's file, or null. */
 export function installedAgentFilePath(slug: string): string | null {
   if (!AGENT_SLUG_RE.test(slug)) return null
-  return findAgentFileIn(path.join(agentFilesDir(), slug))
+  const root = path.resolve(agentFilesDir())
+  const dir = path.resolve(root, slug)
+  if (!dir.startsWith(root + path.sep)) return null
+  return findAgentFileIn(dir)
 }
 
 /** Read + validate an installed agent's file. Returns null when absent/invalid. */
@@ -431,27 +448,32 @@ export function installTemplate(slug: string, opts: Omit<InstallOptions, 'origin
 /** Import from a path on the server, restricted to importRoots(). */
 export function importAgentFromPath(p: string, opts: InstallOptions = {}): InstallResult {
   if (typeof p !== 'string' || !p.trim()) throw new AgentInstallError(400, 'path is required')
-  let resolved = path.resolve(p.trim())
+  const roots = importRoots()
+  const realRoots = roots.map(r => {
+    try { return fs.realpathSync(r) } catch { return r }
+  })
+  const refused = () => new AgentInstallError(
+    403,
+    `For safety, files can only be imported from these folders: ${realRoots.join(', ')}. Copy the file there, or upload it instead.`,
+  )
+  // Refuse a path outside the import folders BEFORE touching the file system,
+  // so this route cannot be used to find out which server files exist.
+  let resolved = containedPath(path.resolve(p.trim()), [...roots, ...realRoots])
+  if (resolved === null) throw refused()
   if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
     const f = findAgentFileIn(resolved)
     if (!f) throw new AgentInstallError(404, `No agent.yaml or agent.md in ${p}`)
     resolved = f
   }
-  let real: string
+  let realRaw: string
   try {
-    real = fs.realpathSync(resolved)
+    realRaw = fs.realpathSync(resolved)
   } catch {
     throw new AgentInstallError(404, `File not found: ${p}`)
   }
-  const roots = importRoots().map(r => {
-    try { return fs.realpathSync(r) } catch { return r }
-  })
-  if (!roots.some(r => real === r || real.startsWith(r + path.sep))) {
-    throw new AgentInstallError(
-      403,
-      `For safety, files can only be imported from these folders: ${roots.join(', ')}. Copy the file there, or upload it instead.`,
-    )
-  }
+  // A symlink inside an import folder must not lead out of it.
+  const real = containedPath(path.resolve(realRaw), realRoots)
+  if (real === null) throw refused()
   if (!/\.(ya?ml|md)$/i.test(real)) throw new AgentInstallError(400, 'Agent files end in .yaml, .yml or .md')
   return installAgentFromText(fs.readFileSync(real, 'utf-8'), real, opts)
 }

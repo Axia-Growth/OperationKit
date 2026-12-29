@@ -57,6 +57,13 @@ export interface LocalizeOptions {
 export type LocalizeParse = { ok: true; options: LocalizeOptions } | { ok: false; error: string }
 
 /** Validate a caller-supplied `localize` object. Nothing is coerced silently. */
+/** Drop every trailing character that is in `chars`. A plain loop: linear on any input. */
+function dropTrailing(s: string, chars: string): string {
+  let end = s.length
+  while (end > 0 && chars.includes(s[end - 1])) end--
+  return end === s.length ? s : s.slice(0, end)
+}
+
 export function parseLocalizeOptions(raw: unknown): LocalizeParse {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'localize must be an object: { slug, knowledge_folder, display_name? }' }
@@ -69,7 +76,7 @@ export function parseLocalizeOptions(raw: unknown): LocalizeParse {
   if (slug.includes(TEMPLATE_PLACEHOLDER)) {
     return { ok: false, error: `localize.slug still contains the placeholder "${TEMPLATE_PLACEHOLDER}" — import the file without localize instead` }
   }
-  const folder = typeof o.knowledge_folder === 'string' ? o.knowledge_folder.trim().replace(/\/+$/, '') : ''
+  const folder = typeof o.knowledge_folder === 'string' ? dropTrailing(o.knowledge_folder.trim(), '/') : ''
   if (!folder || !KNOWLEDGE_FOLDER_RE.test(folder) || folder.split('/').some(seg => seg.trim() === '.' || seg.trim() === '..')) {
     return { ok: false, error: 'localize.knowledge_folder is required: a relative folder inside the knowledge base (e.g. "workspaces/acme")' }
   }

@@ -114,6 +114,17 @@ export const JAIL_HOME_ROOT = JAIL_HOME_ROOT_CANONICAL
  */
 export function linkTranscript(canonicalPath: string, jailPath: string): boolean {
   try {
+    // Idempotent (port of public PR 189): when the canonical path already links
+    // to a real jail file (a re-plan after the browser fallback, or a resume),
+    // leave BOTH inodes alone. Recreating the jail file swaps its inode, and any
+    // process that already holds the old one keeps writing into an unlinked file.
+    try {
+      if (
+        fs.lstatSync(canonicalPath).isSymbolicLink() &&
+        fs.readlinkSync(canonicalPath) === jailPath &&
+        fs.lstatSync(jailPath).isFile()
+      ) return true
+    } catch { /* not linked yet: fall through and link it */ }
     let existing = ''
     // obj 902465: a resumed session's canonical path may already be a link
     // into its jail HOME; read it through the guard, never blindly.
@@ -359,11 +370,32 @@ export function isJailSession(sessionId: string): boolean {
  * canonical path unchanged.
  */
 export function resolveSessionTranscript(canonicalPath: string, sessionId: string, ext: 'jsonl' | 'log' = 'jsonl'): string {
-  try { if (fs.existsSync(canonicalPath)) return canonicalPath } catch { return canonicalPath }
+  let canonicalSize = -1
+  try {
+    // lstat, so a dangling link counts as missing (like existsSync did) and a
+    // working link is recognised as the normal, healthy case.
+    const lst = fs.lstatSync(canonicalPath)
+    if (lst.isSymbolicLink()) {
+      if (fs.existsSync(canonicalPath)) return canonicalPath
+    } else {
+      canonicalSize = lst.size
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return canonicalPath
+  }
   const dir = jailSessionDir(sessionId)
   if (!dir) return canonicalPath
   const jailPath = path.join(dir, `${sessionId}.${ext}`)
-  try { if (fs.existsSync(jailPath)) return jailPath } catch {}
+  try {
+    const jst = fs.lstatSync(jailPath)
+    // Never follow a link the jail planted at its own name.
+    if (!jst.isFile()) return canonicalPath
+    // Canonical missing -> the jail file. Canonical a REGULAR file (the link was
+    // never made, or was replaced by a prompt-only copy) -> the jail file when it
+    // holds more than the canonical copy, so output the worker wrote is not
+    // hidden behind a prompt-only stub (port of public PR 189).
+    if (canonicalSize < 0 || jst.size > canonicalSize) return jailPath
+  } catch { /* no jail file: the canonical path stands */ }
   return canonicalPath
 }
 

@@ -38,9 +38,16 @@ export interface ProjectRefDeps {
   jsonRepoNames?: (workspace: string) => string[]
 }
 
+/** Drop every trailing character that is in `chars`. A plain loop: linear on any input. */
+function dropTrailing(s: string, chars: string): string {
+  let end = s.length
+  while (end > 0 && chars.includes(s[end - 1])) end--
+  return end === s.length ? s : s.slice(0, end)
+}
+
 /** Lower-case, trimmed, last path segment, without `owner/` and `.git`. */
 export function normalizeProjectText(text: string): string {
-  let t = text.trim().toLowerCase().replace(/\/+$/, '')
+  let t = dropTrailing(text.trim().toLowerCase(), '/')
   const slash = t.lastIndexOf('/')
   if (slash >= 0) t = t.slice(slash + 1)
   return t.replace(/\.git$/, '')

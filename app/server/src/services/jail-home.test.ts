@@ -18,6 +18,7 @@ import {
   scrubJailSecrets,
   cleanupJailHome,
   materializeTranscript,
+  recoverJailTranscript,
   dropEnvFile,
   sweepOrphanJailHomes,
   sweepOrphanJailHomesThrottled,
@@ -172,8 +173,12 @@ describe('cleanupJailHome — on session end, including an EARLY death', () => {
     expect(fs.readFileSync(rescuedJsonl, 'utf8')).toContain('"type":"result"')
     expect(fs.readFileSync(rescuedLog, 'utf8')).toContain('[wrapper] Starting')
     expect(fs.statSync(rescuedJsonl).mode & 0o777).toBe(0o640)
-    // The canonical file is untouched, and no secret was copied anywhere.
-    expect(fs.readFileSync(canonJsonl, 'utf8')).toBe('{"type":"prompt"}\n')
+    // obj 905255 (port of public PR 189): the lost output is also copied back
+    // into the card's own transcript, and the prompt line it had is kept.
+    const recovered = fs.readFileSync(canonJsonl, 'utf8')
+    expect(recovered).toContain('"type":"result"')
+    expect(recovered).toContain('{"type":"prompt"}')
+    // No secret was copied anywhere.
     for (const f of fs.readdirSync(canonicalDir)) {
       expect(fs.readFileSync(path.join(canonicalDir, f), 'utf8')).not.toContain(SECRET)
     }
@@ -267,5 +272,116 @@ describe('sweepOrphanJailHomes — the crashed-control-plane backstop', () => {
     expect(
       sweepOrphanJailHomesThrottled({ enabled: true, liveSessionIds: [], now: now + SWEEP_INTERVAL_MS + 1 }),
     ).not.toBeNull()
+  })
+})
+
+describe('lost jail output is copied back into the card transcript (port of public PR 189, obj 905255)', () => {
+  const PROMPT = '{"type":"prompt","text":"do it"}\n'
+  const WORK = '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}\n{"type":"result","subtype":"success","result":"done"}\n'
+
+  /** A jail home whose files hold the whole run (what the container wrote). */
+  function fullJail(sid = SID) {
+    const p = createJailHome(sid, root)
+    fs.writeFileSync(p.jsonl, PROMPT + WORK)
+    fs.writeFileSync(p.log, '[wrapper] Starting\n[wrapper] done\n')
+    return p
+  }
+
+  it('symlink case: the canonical link is replaced by a full copy before the home is deleted', () => {
+    const p = fullJail()
+    const canon = linkCanonical(p)
+    cleanupJailHome(SID, { root, transcriptPaths: [canon.jsonl, canon.log] })
+    expect(fs.existsSync(p.home)).toBe(false)
+    const st = fs.lstatSync(canon.jsonl)
+    expect(st.isSymbolicLink()).toBe(false)
+    expect(st.mode & 0o777).toBe(0o640)
+    expect(fs.readFileSync(canon.jsonl, 'utf8')).toBe(PROMPT + WORK)
+  })
+
+  it('LOST OUTPUT: a prompt-only card transcript + the full run only in the jail home -> the card transcript holds the recovered run after teardown', () => {
+    const p = fullJail()
+    const jsonl = path.join(canonicalDir, `${SID}.jsonl`)
+    const log = path.join(canonicalDir, `${SID}.log`)
+    fs.writeFileSync(jsonl, PROMPT, { mode: 0o640 })
+    fs.writeFileSync(log, '')
+
+    expect(cleanupJailHome(SID, { root, transcriptPaths: [jsonl, log] })).toBe(true)
+
+    expect(fs.existsSync(p.home)).toBe(false)
+    expect(fs.lstatSync(jsonl).isSymbolicLink()).toBe(false)
+    // The card's own transcript, the file every reader opens, has the lost output.
+    expect(fs.readFileSync(jsonl, 'utf8')).toBe(PROMPT + WORK)
+    expect(fs.readFileSync(jsonl, 'utf8')).toContain('"result":"done"')
+    expect(fs.readFileSync(log, 'utf8')).toContain('[wrapper] done')
+    expect(fs.statSync(jsonl).mode & 0o777).toBe(0o640)
+    // #1235's side copy is kept as well (the link was never made).
+    expect(fs.readFileSync(path.join(canonicalDir, `${SID}.jail-rescue.jsonl`), 'utf8')).toBe(PROMPT + WORK)
+  })
+
+  it('keeps a follow-up that only the canonical file has', () => {
+    fullJail()
+    const jsonl = path.join(canonicalDir, `${SID}.jsonl`)
+    const followUp = '{"type":"prompt","text":"and also this"}\n'
+    fs.writeFileSync(jsonl, PROMPT + followUp)
+    expect(recoverJailTranscript(jsonl, root)).toBe(true)
+    const out = fs.readFileSync(jsonl, 'utf8')
+    expect(out.startsWith(PROMPT + WORK)).toBe(true)
+    expect(out).toContain('and also this')
+    expect(out.match(/"do it"/g)).toHaveLength(1) // not duplicated
+  })
+
+  it('does nothing when the canonical file is already as large as the jail file', () => {
+    fullJail()
+    const jsonl = path.join(canonicalDir, `${SID}.jsonl`)
+    fs.writeFileSync(jsonl, PROMPT + WORK)
+    expect(recoverJailTranscript(jsonl, root)).toBe(false)
+    expect(fs.readFileSync(jsonl, 'utf8')).toBe(PROMPT + WORK)
+  })
+
+  it('never copies a host file in through a link the jail planted at its own transcript name', () => {
+    const p = createJailHome(SID, root)
+    const hostSecret = path.join(canonicalDir, 'host-secret.txt')
+    fs.writeFileSync(hostSecret, 'TOP-SECRET-HOST-FILE '.repeat(50))
+    fs.symlinkSync(hostSecret, p.jsonl)
+    const jsonl = path.join(canonicalDir, `${SID}.jsonl`)
+    fs.writeFileSync(jsonl, PROMPT)
+    expect(recoverJailTranscript(jsonl, root)).toBe(false)
+    expect(fs.readFileSync(jsonl, 'utf8')).toBe(PROMPT)
+  })
+
+  it('never copies a host file in when the jail swapped its .cc folder for a link', () => {
+    const p = createJailHome(SID, root)
+    const hostDir = fs.mkdtempSync(path.join(canonicalDir, 'host-dir-'))
+    fs.writeFileSync(path.join(hostDir, `${SID}.jsonl`), 'TOP-SECRET-HOST-FILE '.repeat(50))
+    fs.rmSync(p.scriptDir, { recursive: true, force: true })
+    fs.symlinkSync(hostDir, p.scriptDir)
+    const jsonl = path.join(canonicalDir, `${SID}.jsonl`)
+    fs.writeFileSync(jsonl, PROMPT)
+    expect(recoverJailTranscript(jsonl, root)).toBe(false)
+    expect(fs.readFileSync(jsonl, 'utf8')).toBe(PROMPT)
+    // ...and the #1235 side copy refuses it too.
+    cleanupJailHome(SID, { root, transcriptPaths: [jsonl], noOutput: true })
+    for (const f of fs.readdirSync(canonicalDir)) {
+      const full = path.join(canonicalDir, f)
+      if (fs.statSync(full).isFile() && f !== 'host-secret.txt') expect(fs.readFileSync(full, 'utf8')).not.toContain('TOP-SECRET')
+    }
+    expect(fs.existsSync(path.join(canonicalDir, `${SID}.jail-rescue.jsonl`))).toBe(false)
+  })
+
+  it('a transcript name that is not a safe session id is refused (no path outside the jail-home root)', () => {
+    fullJail()
+    for (const name of ['..jsonl', '.. .jsonl', 'a b.jsonl', 'notes.txt']) {
+      const f = path.join(canonicalDir, name)
+      fs.writeFileSync(f, PROMPT)
+      expect(recoverJailTranscript(f, root)).toBe(false)
+      expect(fs.readFileSync(f, 'utf8')).toBe(PROMPT)
+    }
+  })
+
+  it('a canonical file with no jail counterpart is left alone', () => {
+    const jsonl = path.join(canonicalDir, 'cc-1-1.jsonl')
+    fs.writeFileSync(jsonl, PROMPT)
+    expect(recoverJailTranscript(jsonl, root)).toBe(false)
+    expect(materializeTranscript(jsonl, root)).toBe(false)
   })
 })

@@ -616,8 +616,15 @@ export type AuthorizeValidation =
 const PKCE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/ // base64url(SHA-256) without padding
 const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/
 
+/** Drop every trailing '/' — a linear scan, not a regex (`/\/+$/` is quadratic on a long run of slashes). */
+export function stripTrailingSlashes(value: string): string {
+  let end = value.length
+  while (end > 0 && value.charCodeAt(end - 1) === 47) end--
+  return end === value.length ? value : value.slice(0, end)
+}
+
 function sameResource(a: string, b: string): boolean {
-  return a.replace(/\/+$/, '') === b.replace(/\/+$/, '')
+  return stripTrailingSlashes(a) === stripTrailingSlashes(b)
 }
 
 export function errorRedirect(redirectUri: string, issuer: string, params: Record<string, string | undefined>): string {

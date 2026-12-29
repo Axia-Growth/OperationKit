@@ -171,6 +171,7 @@ import { cardBrowserServiceUrl } from './lib/card-browser-service.js'
 import { resolveBrowserPolicy } from './lib/browser-policy.js'
 import { resolveWorkerBrowserPolicy, workerBrowserInAppContainerAllowed, workerEgressProxyPort } from './lib/card-browser.js'
 import { resolveCorsOrigins } from './lib/install-defaults.js'
+import { corsOriginAllowlist } from './middleware/cors-allowlist.js'
 import { startN8nWatchdog } from './services/n8n-watchdog.js'
 import { startSlotHealthCheck } from './services/account-health-check.js'
 import { startDiskWatchdog } from './services/disk-watchdog.js'
@@ -295,7 +296,8 @@ app.use(createMcpOAuthRouter())
 // own public URL (CC_PUBLIC_URL / APP_BASE_URL / OK_DOMAIN) + local dev origins.
 const corsOrigins = resolveCorsOrigins()
 app.use(cors({
-  origin: corsOrigins,
+  // Explicit allowlist check: only an http(s) origin on the list is echoed back.
+  origin: corsOriginAllowlist(corsOrigins),
   credentials: true,
 }))
 // GitHub webhook (obj 937 changelog collector) must read the RAW body to verify

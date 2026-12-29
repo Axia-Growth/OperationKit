@@ -255,7 +255,8 @@ export function checkDue(state: WatchState, curHead: string, prBody: string, now
 
 export interface CardBrief { title: string; description: string }
 
-const md = (s: unknown) => String(s ?? '').replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|')
+/** One markdown table cell: one line, with `\\` and `|` escaped (backslash first, so an input `\\|` cannot end the cell). */
+export const md = (s: unknown) => String(s ?? '').replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|')
 
 /** The one card filed for a blocker key: exact alerts, failing checks, head SHA. */
 export function buildBlockerCard(input: { publicRepo: string; privateRepo: string; pr: PrFacts; blockers: Blockers; key: string }): CardBrief {

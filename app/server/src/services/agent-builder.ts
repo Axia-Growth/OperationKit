@@ -154,10 +154,16 @@ function readFirst(dir: string): { text: string; file: string } | null {
 
 function sourceOf(slug: string): AgentSource | null {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug)) return null
-  const own = readFirst(path.join(agentsDir(), slug))
+  const ownRoot = path.resolve(agentsDir())
+  const ownDir = path.resolve(ownRoot, slug)
+  if (!ownDir.startsWith(ownRoot + path.sep)) return null
+  const own = readFirst(ownDir)
   if (own) return { ...own, source: 'file' }
   if (!builtinsEnabled()) return null
-  const shipped = readFirst(path.join(BUILTIN_DIR, slug))
+  const builtinRoot = path.resolve(BUILTIN_DIR)
+  const builtinDir = path.resolve(builtinRoot, slug)
+  if (!builtinDir.startsWith(builtinRoot + path.sep)) return null
+  const shipped = readFirst(builtinDir)
   if (!shipped) return null
   // A built-in is written with brand tokens. The install's own copy holds the real name.
   const brand = resolveBrandName()

@@ -11,6 +11,7 @@ import { registerInternalPreviewRoutes } from './internal-preview.js'
 import { registerInternalGmailRoutes } from './internal-gmail.js'
 import { registerInternalReposRoutes } from './internal-repos.js'
 import { registerInternalFullAccessRoutes } from './internal-full-access.js'
+import { registerInternalDeployRecordsRoutes } from './internal-deploy-records.js'
 import { requireInternalSecret } from '../middleware/internal-secret.js'
 import { runDevFeedbackBridge, devFeedbackInstances } from '../services/dev-feedback-bridge.js'
 
@@ -30,6 +31,8 @@ registerInternalHermesRoutes(router)
 registerInternalReposRoutes(router)
 // obj 900972: what a card session of a Full access bot may do (session token only).
 registerInternalFullAccessRoutes(router)
+// obj 905241, loop L-57: a High Agency wake in the install's own-code workspace reads dev_ops_deploys.
+registerInternalDeployRecordsRoutes(router)
 
 // Manual trigger for the dev_feedback ↔ CC-objective bridge (obj 711117 W4;
 // multi-workspace obj 712905).

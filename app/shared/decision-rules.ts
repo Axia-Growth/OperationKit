@@ -138,7 +138,7 @@ function words(s: string): Set<string> {
  */
 export function stripCardRefs(s: string): string {
   return String(s ?? '')
-    .replace(/\b(?:cards?|obj(?:ective)?s?|decisions?)\s*#?\s*\d+\b/gi, ' ')
+    .replace(/\b(?:cards?|obj(?:ective)?s?|decisions?)\s*(?:#\s*)?\d+\b/gi, ' ')
     .replace(/\bL-\d+\b/g, ' ')
     .replace(/#?\b\d{6,}\b/g, ' ')
 }

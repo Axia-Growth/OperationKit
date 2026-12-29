@@ -89,8 +89,15 @@ export function costLimitStopText(detail: string | null | undefined): string {
   return `Stopped at the $${money(m[2])} cost limit ($${money(m[1])} of $${money(m[2])} spent). ${NOT_REVIEWED}`
 }
 
+/** Drop every trailing character that is in `chars`. A plain loop: linear on any input. */
+function dropTrailing(s: string, chars: string): string {
+  let end = s.length
+  while (end > 0 && chars.includes(s[end - 1])) end--
+  return end === s.length ? s : s.slice(0, end)
+}
+
 function otherStopText(detail: string | null | undefined): string {
-  const first = (detail ?? '').trim().split(/(?<=[.!?:])\s/)[0]?.replace(/[.!?:]+$/, '').slice(0, 160) ?? ''
+  const first = dropTrailing((detail ?? '').trim().split(/(?<=[.!?:])\s/)[0] ?? '', '.!?:').slice(0, 160)
   return first ? `Stopped by the runner before any review: ${first}. ${NOT_REVIEWED}` : `Stopped by the runner before any review. ${NOT_REVIEWED}`
 }
 

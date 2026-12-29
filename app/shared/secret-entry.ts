@@ -41,9 +41,16 @@ export const SECRET_ENTRY_MAX_FIELDS = 6
 /** A pasted value larger than this is not a credential (same cap as the card fill route). */
 export const SECRET_ENTRY_VALUE_MAX = 16 * 1024
 
+/** Drop every trailing character that is in `chars`. A plain loop: linear on any input. */
+function dropTrailing(s: string, chars: string): string {
+  let end = s.length
+  while (end > 0 && chars.includes(s[end - 1])) end--
+  return end === s.length ? s : s.slice(0, end)
+}
+
 /** A field name a person might send ("api key", "Password") → its UPPER_SNAKE key. */
 export function toFieldKey(raw: string): string {
-  return raw.toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/^[_0-9]+/, '').replace(/_+$/, '').slice(0, 24)
+  return dropTrailing(raw.toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/^[_0-9]+/, ''), '_').slice(0, 24)
 }
 
 /** Words that mark a field as a secret even when the caller forgot `sensitive`. */
