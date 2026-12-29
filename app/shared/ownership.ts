@@ -26,6 +26,8 @@
  * filed without a persona carries it, and the built-in "General" bot also lists
  * it as its chat slug — so this slug alone never says a bot owns a card.
  */
+import { isLimitStop } from './run-stop.js'
+
 export const DEFAULT_AGENT_CONTEXT = 'general'
 
 /** Filter token for a card with nobody on it (shared with the owner filter). */
@@ -98,6 +100,9 @@ export interface OwnershipInput {
   /** obj 902430: with `blocked_reason`, tells a reviewer-unverifiable handoff (bot's) from a person's review. */
   ai_review_verdict?: string | null
   blocked_reason?: string | null
+  /** obj 904958: read by shared `runStopOf` (a limit stop on a bot's card stays the bot's). */
+  ai_review_findings?: string | null
+  stop_detail?: string | null
 }
 
 /** objectives.blocked_reason for a pass the AI reviewer could not check (obj 901973). */
@@ -144,7 +149,8 @@ export function cardOwner(o: OwnershipInput): CardOwner {
   const bot = cardBot(o)
   const botLabel = (o.bot_owner_name ?? '').trim() || bot
   const assigned = (o.assigned_usernames ?? []).filter(Boolean)
-  const botHandoff = isUnverifiableReviewHandoff(o)
+  // obj 904958: a time- or cost-limit stop is never the person's turn: nothing was reviewed and nothing is asked (the bot, or the server's own continuation, picks it up).
+  const botHandoff = isUnverifiableReviewHandoff(o) || isLimitStop(o)
   const needsHuman = cardNeedsHuman(o) && !botHandoff
 
   if (needsHuman) {

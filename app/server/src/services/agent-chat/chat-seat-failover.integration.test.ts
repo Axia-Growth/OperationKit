@@ -253,8 +253,8 @@ describe('agent chat on the seat pool while card sessions run (obj 900624)', () 
     for (const slug of BOTS) {
       const r = await say(slug, 'hello')
       expect(r.status).toBe(200)
-      // obj 901395: when the reply had to move, one quiet 'seat_moved' line sits before the answer.
-      const rows = r.json.messages.filter((m: any) => m.meta?.kind !== 'seat_moved')
+      // obj 904930: a reply that had to move writes no row to the conversation.
+      const rows = r.json.messages
       expect(rows.map((m: any) => m.role)).toEqual(['user', 'assistant'])
       expect(rows[1].content).not.toMatch(/seat-1/)
     }
@@ -266,9 +266,9 @@ describe('agent chat on the seat pool while card sessions run (obj 900624)', () 
     behave({ rateLimited: ['seat-1', 'seat-2'] })
     const r = await say(BOTS[0], 'hello')
     expect(r.status).toBe(200)
-    expect(r.json.messages.map((m: any) => m.role)).toEqual(['user', 'error', 'assistant'])
-    expect(r.json.messages[1].meta.kind).toBe('seat_moved')
-    expect(r.json.messages[2].content).toBe('Answered by server')
+    // obj 904930: the move itself is not a row in the conversation (it is in the seat audit log).
+    expect(r.json.messages.map((m: any) => m.role)).toEqual(['user', 'assistant'])
+    expect(r.json.messages[1].content).toBe('Answered by server')
     expect(calls().map(c => c.outcome)).toEqual(['rate-limited', 'rate-limited', 'ok'])
   })
 

@@ -50,6 +50,13 @@ export function signInReturnCopy(params: URLSearchParams): { ok: boolean; text: 
   }
 }
 
+/** obj 905149: the connector whose "Who can use it" a `?connector=<id>&access=1` link opens, or null. */
+export function accessLinkTarget(search: string): string | null {
+  const params = new URLSearchParams(search)
+  const id = params.get('connector')
+  return id && params.get('access') === '1' ? id : null
+}
+
 function CardSkeleton() {
   return (
     <div className="rounded-lg border border-line bg-surface-2 p-5" aria-hidden="true">
@@ -78,6 +85,9 @@ export function SettingsConnectors() {
     () => agents.filter(a => !a.archived).map(a => ({ value: a.slug, label: a.label || a.slug })),
     [agents],
   )
+  // obj 905149: `?connector=<id>&access=1` (the Needs access banner's link) opens
+  // that connector's "Who can use it" editor, where the grant is made.
+  const [accessLink] = useState<string | null>(() => accessLinkTarget(window.location.search))
   // null = the connected list; otherwise which New Integration step is open.
   const [newStep, setNewStepState] = useState<NewIntegrationStep | null>(() => newIntegrationStep(window.location.search))
   const [mcpServers, setMcpServers] = useState<McpServerSummary[] | null>(null)
@@ -177,8 +187,8 @@ export function SettingsConnectors() {
     async saveAccess(id, access: ConnectorAccess) {
       setNotice(null)
       try {
-        const res = await api.put<{ access: ConnectorAccess }>(`/connectors/${id}/access`, access)
-        patch(id, { access: res.access })
+        const res = await api.put<{ access: ConnectorAccess; access_exceptions?: ConnectorSummary['access_exceptions'] }>(`/connectors/${id}/access`, access)
+        patch(id, { access: res.access, access_exceptions: res.access_exceptions ?? [] })
         setNotice({ ok: true, text: 'Access saved.' })
       } catch (err) {
         setNotice({ ok: false, text: errText(err, 'Saving access failed.') })
@@ -286,6 +296,7 @@ export function SettingsConnectors() {
                   agents={agentOptions}
                   workspaces={workspaceOptions}
                   isAdmin={isAdmin}
+                  openAccess={accessLink === c.id}
                 />
               ))}
             </SettingsSection>

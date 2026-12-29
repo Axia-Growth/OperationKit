@@ -31,7 +31,7 @@ export const APP_ROUTES_TOOL = 'app_routes'
 export const APP_ROUTES_DEFAULT_BOTS: readonly string[] = ['operation-kit-dev']
 
 export const APP_ROUTES_DESCRIPTION =
-  'Where a page, tab or setting is in this app RIGHT NOW: the exact click path (for example "Workflows > Runs > Queue auto-start"), its address, and whether only admins see it. '
+  'Where a page, tab or setting is in this app RIGHT NOW: the exact click path (for example "Automations > System > Queue auto-start"), its address, and whether only admins see it. '
   + 'Call it BEFORE you tell anyone where to click or which page to open, and repeat the path it returns word for word; never give a click path from memory or from an old note. '
   + 'Pass `query` (a page, panel or setting name, or an old path you are unsure of). With no query it lists every page.'
 
@@ -71,6 +71,20 @@ interface Entry { match: AppRouteMatch; name: string; context: string; extra: st
 function clickPath(page: AppMapPage, trail: string[] = [], leaf?: string): string {
   const parts = [...page.click_path, ...trail, ...(leaf ? [leaf] : [])]
   return parts.length ? parts.join(' > ') : page.title
+}
+
+/**
+ * The click path of one named panel, read from the app map (obj 904870). Server
+ * messages that tell a person where to click use this, so the path moves with
+ * the page instead of going stale in a hard-coded string. Null when the map has
+ * no panel of that name.
+ */
+export function appPanelClickPath(panelName: string, map: AppMap = loadAppMap()): string | null {
+  for (const page of map.pages) {
+    const panel = page.panels.find(p => p.name === panelName)
+    if (panel) return clickPath(page, [...panel.trail, ...(panel.under ?? [])], panel.name)
+  }
+  return null
 }
 
 function pageMatch(page: AppMapPage): AppRouteMatch {

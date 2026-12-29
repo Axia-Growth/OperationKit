@@ -8,6 +8,91 @@ Notable operator-facing changes. Newest first.
 
 ## Unreleased
 
+### Goal pages: plain words first, a decision shown once (obj 904932)
+
+Automatic SQLite schema addition on startup: one new nullable column, `loops.plain_summary`. Nothing to do.
+The goal list and the goal page now lead with a short plain summary when a bot or person wrote one, and
+with the goal's title when not. The full goal text is under **Details** on the goal page. Existing goals
+have no plain summary yet, so they show their title until one is written.
+
+### Bot time limit: capped instead of refused; a cut-off run can continue by itself (obj 904927)
+
+- **A bot that asks for more time than your cap still files the card.** The limit is set to the cap
+  and the bot is told ("asked for 120, capped at 30") so it tells you. Before, nothing was filed.
+- **New switch, off by default:** Automations > System > Queue auto-start > **Continue a card cut off
+  by its time limit**. When it is on, a card whose time limit stopped a run with work on its branch is
+  restarted by the server from that branch, at most 2 times per card, each with one more run of the
+  card's own limit (a 30-minute card runs 90 minutes at most). It never merges or deploys, and a card
+  with an open decision is not continued. Leave it off to keep today's behaviour.
+- A card with a time limit now tells its worker the limit, the minutes used and the minutes left.
+
+No migration.
+
+### Workspace charter (obj 904925)
+
+- **Settings > Workspaces** has a new **Charter** section on each workspace card, for admins: what the
+  workspace owns, what it never touches, and which source wins when two disagree (500 characters each).
+- Whatever is filled in is added to every bot chat and card worker prompt of that workspace as guidance.
+  It never overrides typed instructions, approvals or standing rules, and it grants nothing.
+- An empty charter changes nothing. Secrets typed into a charter are masked before they are saved.
+
+### Easier updates and plainer install errors for self-hosted installs (obj 904177)
+
+- **Update in one command:** `sudo bash /opt/operationkit-src/install/update.sh`. It now finds
+  `client.conf` in the code folder by itself (`--config` still works). It also stops before the backup,
+  not after it, when someone edited the code folder by hand.
+- **See what is new first:** `sudo bash /opt/operationkit-src/install/update.sh --check` lists the
+  waiting changes and the command to install them. It changes nothing.
+- **"Update available" in the app:** admins see a sidebar row and a card at the bottom of **System**
+  when the GitHub repository this server was cloned from has newer changes. The app asks GitHub about
+  once every 6 hours (public information only) and never updates anything itself. Off:
+  `UPDATE_CHECK="off"` in `client.conf` (or `settings.update_check_enabled='0'`). Takes effect after the
+  next `install/update.sh`, which records where the code came from.
+- **When `install.sh` or `update.sh` stops**, the last lines now say which step stopped, whether
+  anything was lost, and what to do next, also for a command that failed without a message of its own.
+- `node scripts/setup-check.mjs --mode server` says to update, not reinstall, on a server that already
+  has Operation Kit.
+
+### Card sandboxes get a memory cap; a card says exactly why its run stopped (obj 902605)
+
+Automatic SQLite schema additions on startup (new table `session_end_reasons`; new nullable columns
+`objectives.last_end_reason`, `last_end_sentence`, `last_end_session_id`, `last_end_at`).
+
+- **Every sandbox now has a memory cap.** Default: about half of the server's RAM, never under 4g
+  (`--memory` = `--memory-swap`, so no extra swap), plus `--pids-limit 4096`. Override in `client.conf`:
+  `JAIL_MEMORY="12g"` / `JAIL_PIDS_LIMIT="8192"`, or `"unlimited"` for the old behaviour; then
+  `install/update.sh`. `install/verify.sh` check 12 prints the value. A card that goes over is stopped
+  instead of starving the server.
+- **The card says why a run stopped:** "Stopped: ran out of memory (cap 12g).", time limit, cost budget,
+  account usage limit, crash, failed to start, or no output, instead of "ended unexpectedly". It is in the
+  session viewer, the board drawer, the activity log, `get_objective` / `get_progress` (`end_reason`), and
+  the next run's prompt. Earlier runs' logs stay selectable (session viewer → Run) and readable over the API
+  (`GET /api/objectives/:id/sessions`, `/output?session_id=`).
+
+### Install safety: a break-glass password never hides a workspace (obj 902608)
+
+No migration. `install/admin-password.sh` now only issues the admin's setup password (`password_only`): it no longer
+re-runs the install bootstrap, so it creates, archives and re-seeds nothing. The bootstrap itself (install.sh) now
+archives only slugs on the code-seeded sample list (`app/server/sample-workspaces.json`, empty today, so nothing is
+archived) that hold no cards, repo, project, scoped secret or other members, and logs every workspace it keeps with the reason. **Check after updating:** both scripts now print a WARNING listing
+archived workspaces that hold repos, secrets, projects or cards (an older run may have hidden them). Nothing is
+restored automatically: restore one in Settings → Workspaces → Archived workspaces → Restore.
+
+### Golden tests: re-check every model in use when a provider updates it (obj 902573)
+
+Automatic SQLite schema additions on startup (new tables `golden_runs`, `golden_case_results`,
+`golden_model_fingerprints`, `golden_regressions`, `golden_state`; nothing existing changes).
+
+- **System → Golden tests:** a fixed, versioned set of cases (AI review of a good and a bad change, card planning, a
+  small code fix with a test, a decision summary) runs on every enabled model the cards use. Per model: each case's
+  result, score, cost and time, and what changed since the last passing run.
+- **Run now always works.** Automatic runs (a model's id, served snapshot, CLI version or name changed) and a weekly
+  check ship behind one switch that is **OFF**. Press Run now once, check the cost, then turn it on.
+- **Spending limits:** $5 per run and $15 per day by default (`golden_run_max_usd`, `golden_day_max_usd`, editable on
+  the page). A run stops before a case that would go over and keeps its partial results.
+- **On a regression:** exactly one card per model version, on hold, owned by the Operation Kit bot. Nothing is switched
+  or turned off automatically. Docs: `docs/testing/golden-tests.md`.
+
 ### Calm UI redesign, Needs you home, and Feed page (PRs #1026, #1031–#1040, #1042, #1046–#1047, #1052, #1059)
 
 No database migration required. Major UI refresh across desktop, tablet, foldable, and phone viewports:

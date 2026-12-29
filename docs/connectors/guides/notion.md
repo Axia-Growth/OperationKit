@@ -6,7 +6,7 @@ Connect. There is no central Example app and nothing to pre-register: Notion's o
 authorization server supports Dynamic Client Registration and Client ID Metadata
 Documents (verified in
 [`docs/connectors/DCR-CIMD-VENDOR-VERIFICATION.md`](../DCR-CIMD-VENDOR-VERIFICATION.md)),
-so Command Center registers this install the moment it's needed and reuses that
+so Operation Kit registers this install the moment it's needed and reuses that
 registration afterward.
 
 1. In Settings → Connectors → Notion, click **Connect Notion**.

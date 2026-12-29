@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isChatPath, isCurrentHref, pageTransitionKey } from './routes'
+import { isBoardPath, isChatPath, isCurrentHref, pageTransitionKey } from './routes'
 
 /* obj 900865 — PageTransition remounts on a key change, so the key must name a
    page. Switching bots used to change it on every click. */
@@ -24,6 +24,28 @@ describe('pageTransitionKey', () => {
     expect(isChatPath('/chat/x')).toBe(true)
     expect(isChatPath('/chatter')).toBe(false)
     expect(isChatPath('/')).toBe(false)
+  })
+})
+
+/* L-27 C2(A) — the board moved to /board; "/" is Needs you now and is never a
+   board path (App.tsx redirects it to /needs-you before isBoardPath ever
+   sees it rendered). */
+describe('isBoardPath', () => {
+  it('is true for the board family', () => {
+    expect(isBoardPath('/board')).toBe(true)
+    expect(isBoardPath('/w/operationkit')).toBe(true)
+    expect(isBoardPath('/w/your-org/')).toBe(true)
+    expect(isBoardPath('/o/42')).toBe(true)
+    expect(isBoardPath('/o/42/')).toBe(true)
+    expect(isBoardPath('/archive')).toBe(true)
+  })
+
+  it('is false for "/" and everything else', () => {
+    expect(isBoardPath('/')).toBe(false)
+    expect(isBoardPath('/needs-you')).toBe(false)
+    expect(isBoardPath('/chat')).toBe(false)
+    expect(isBoardPath('/boards')).toBe(false)
+    expect(isBoardPath('/o/abc')).toBe(false)
   })
 })
 

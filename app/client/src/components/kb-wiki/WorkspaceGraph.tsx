@@ -51,6 +51,24 @@ function simFromSaved(input: LayoutInput, pos: Record<string, [number, number]>)
   return simAt(input, xs, ys)
 }
 
+/** How many page-kind chips show before "More filters" (obj 904937). */
+export const KIND_CHIPS_SHOWN = 6
+
+/**
+ * Which kind chips show at once. `kinds` is biggest first. Up to
+ * KIND_CHIPS_SHOWN + 2 all show (hiding one or two behind a button is not
+ * calmer); past that the biggest KIND_CHIPS_SHOWN show, plus any kind that is
+ * switched off, so a filter in effect is never out of sight. `more` is the
+ * rest, shown by "More filters". Nothing is dropped: shown + more = kinds.
+ */
+export function splitKindChips<T extends readonly [string, number]>(kinds: readonly T[], hidden: ReadonlySet<string>): { shown: T[]; more: T[] } {
+  if (kinds.length <= KIND_CHIPS_SHOWN + 2) return { shown: [...kinds], more: [] }
+  const shown: T[] = []
+  const more: T[] = []
+  kinds.forEach((k, i) => (i < KIND_CHIPS_SHOWN || hidden.has(k[0]) ? shown : more).push(k))
+  return { shown, more }
+}
+
 export function WorkspaceGraph({
   workspace,
   onOpenNote,
@@ -87,6 +105,9 @@ export function WorkspaceGraph({
   const { data, error, loading } = graphRes
   const [hiddenKinds, setHiddenKinds] = useState<Set<string>>(() => new Set())
   const [showIsolated, setShowIsolated] = useState(true)
+  // obj 904937: a busy workspace has dozens of page kinds. Only the biggest
+  // few chips show until "More filters" is opened; every chip is still there.
+  const [moreKinds, setMoreKinds] = useState(false)
   const [query, setQuery] = useState('')
   const [hover, setHover] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
@@ -344,6 +365,8 @@ export function WorkspaceGraph({
   }
 
   const kinds = Object.entries(data.counts.by_kind).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  const { shown: shownKinds, more: restKinds } = splitKindChips(kinds, hiddenKinds)
+  const kindChips = moreKinds ? kinds : shownKinds
   const focus = hover && byRel.has(hover) ? hover : null
   const lit = focus ? new Set([focus, ...(neighbours.get(focus) ?? [])]) : null
   const searching = query.trim().length > 0
@@ -418,7 +441,7 @@ export function WorkspaceGraph({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Show or hide page kinds">
-        {kinds.map(([kind, count]) => {
+        {kindChips.map(([kind, count]) => {
           const on = !hiddenKinds.has(kind)
           return (
             <button
@@ -437,6 +460,17 @@ export function WorkspaceGraph({
             </button>
           )
         })}
+        {restKinds.length > 0 && (
+          <button
+            type="button"
+            aria-expanded={moreKinds}
+            onClick={() => setMoreKinds(v => !v)}
+            data-testid="more-kind-filters"
+            className="inline-flex min-h-[44px] items-center rounded-full px-2.5 text-xs text-fg-2 underline underline-offset-2 transition-colors duration-fast hover:text-fg-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent sm:min-h-[28px]"
+          >
+            {moreKinds ? 'Fewer filters' : `More filters (${restKinds.length})`}
+          </button>
+        )}
         <label className="ml-auto inline-flex min-h-[44px] cursor-pointer items-center gap-2 text-xs text-fg-2 sm:min-h-[28px]">
           <input type="checkbox" className="h-4 w-4 accent-accent" checked={showIsolated} onChange={e => setShowIsolated(e.target.checked)} />
           Unconnected pages

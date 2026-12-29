@@ -144,7 +144,7 @@ describe('reply in thread', () => {
     // Enter sends, as in the main composer.
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await settle(30)
-    const post = calls.find(c => c.method === 'POST' && c.url.endsWith('/messages'))!
+    const post = calls.find(c => c.method === 'POST' && c.url.split('?')[0].endsWith('/messages'))!
     expect(JSON.parse(post.body!)).toMatchObject({ text: 'why Friday?', thread_id: THREAD_ID })
     expect(panel()!.textContent).toContain('why Friday?')
     expect(panel()!.textContent).toContain('thread-answer to: why Friday?')

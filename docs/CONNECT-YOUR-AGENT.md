@@ -112,9 +112,12 @@ key on top. It does **not** work with the "add connector" screens in the claude.
 Grok apps (they only offer a sign-in flow), or with the Claude API's MCP connector — those send
 only the key and no extra headers, which is exactly the case the built-in bypass covers.
 
+For the "add custom connector" screens in claude.ai and ChatGPT, use sign-in instead of a key:
+[Add Operation Kit as a connector in Claude or ChatGPT](CONNECT-CLAUDE-AND-CHATGPT.md).
+
 ## Step 1: Make an agent key
 
-1. Open **Settings → You**, scroll to **Agent keys**, press **New agent key**.
+1. Open **Settings → API & MCP**, scroll to **Agent keys**, press **New agent key**.
 2. **Name** it after the app and the person, so you can tell keys apart later:
    `Claude: Jordan`, `ChatGPT: Office`, `Grok: Research bot`.
 3. **Tick only what it needs:**
@@ -130,8 +133,11 @@ only the key and no extra headers, which is exactly the case the built-in bypass
    | `board:done` | sign a card off as done (leave this off: that is your signature) |
    | `board:delete` | delete a card (leave this off) |
 
-   A new key starts with everything ticked except `board:done` and `board:delete`. For a personal
-   assistant, `vault:read`, `vault:write`, `board:read` and `board:write` are enough.
+   A new key starts with six boxes ticked: `board:read`, `board:write`, `board:start`,
+   `board:cancel`, `vault:read` and `vault:write`. Everything else is off until you tick it:
+   `board:done`, `board:delete`, `board:secrets_request`, `secrets:use`, `agents:admin`,
+   `board:decide` and `agents:chat`. For a personal assistant, `vault:read`, `vault:write`,
+   `board:read` and `board:write` are enough.
 4. **Pick the workspace(s)** it may touch. A key limited to one workspace cannot see any other.
 5. Press **Create key** and **copy the key**. It starts with `cc_live_` and is shown **once**.
 
@@ -159,8 +165,11 @@ Then start `claude` and type `/mcp`. You should see `operation-kit` as connected
 
 ### Claude Desktop (Mac or Windows app)
 
-Claude Desktop's **Add custom connector** screen expects a sign-in flow (OAuth). Operation Kit
-connects with a key instead, so that screen does not work yet. Use the configuration file:
+Claude Desktop's **Add custom connector** screen uses a sign-in flow (OAuth), not a key. It works
+once an admin has turned sign-in on for hosted AI apps; follow
+[Add Operation Kit as a connector in Claude or ChatGPT](CONNECT-CLAUDE-AND-CHATGPT.md).
+
+To connect with an agent key instead, use the configuration file:
 
 1. In Claude Desktop open **Settings → Developer → Edit Config**. This opens
    `claude_desktop_config.json`.
@@ -188,9 +197,11 @@ connects with a key instead, so that screen does not work yet. Use the configura
 
 ### ChatGPT
 
-The ChatGPT app's connector screen also expects a sign-in flow, so use the OpenAI API (your own
-scripts, or an internal tool your consultant builds). Add Operation Kit as an MCP tool in the
-Responses API:
+The ChatGPT app's connector screen uses a sign-in flow, not a key. To add Operation Kit there, follow
+[Add Operation Kit as a connector in Claude or ChatGPT](CONNECT-CLAUDE-AND-CHATGPT.md).
+
+To connect with an agent key, use the OpenAI API (your own scripts, or an internal tool your
+consultant builds). Add Operation Kit as an MCP tool in the Responses API:
 
 ```json
 {
@@ -317,9 +328,14 @@ The card appears on your board, labelled with the key's name, so you always know
 | A job handed to the board | `create_objective` | `board:write` |
 | How a job is going, and its result | `get_objective`, `get_progress`, `get_output` | `board:read` |
 | A message to a running job | `send_message` | `board:write` |
+| A message to one of your chat agents, and its answer (once multiplayer agents are switched on) | `list_my_agents`, `message_agent`, `read_agent_thread` | `agents:chat` (never ticked by default) |
 
 There is no tool to merge code, deploy, delete files or read secret values. Every tool call is
 checked against the key's ticks and workspaces on the server, whatever the AI app asks for.
+
+A message sent with `message_agent` shows in the chat as "<key name>, acting for <you>". The
+agent is told it is your tool, not you: it can never approve a send, a spend or a deploy, and the
+key reaches only the agents you can use yourself (sending needs member level or higher).
 
 More detail, including the full tool list: [Use your agents from Claude, ChatGPT or
 Grok](./product/10-agents-from-other-ai.md) and the [Agent API reference](./api/README.md#mcp-server).
@@ -331,14 +347,14 @@ Grok](./product/10-agents-from-other-ai.md) and the [Agent API reference](./api/
 | `401` or "unauthorized" | The key is wrong, revoked, or missing `Bearer ` in front of it. Make a new key. |
 | `403` with `missing_scope` | The key lacks a tick. The error names it (for example `board:write`). Make a new key with it. |
 | `403` with `workspace` | The key is not allowed in that workspace. |
-| The app's "add connector" screen fails | It needs OAuth. Use the configuration-file method or the `mcp-remote` bridge above. |
+| The app's "add connector" screen will not take the key | That screen uses sign-in, not a key. Follow [Add Operation Kit as a connector in Claude or ChatGPT](CONNECT-CLAUDE-AND-CHATGPT.md) (an admin turns sign-in on first), or use the configuration-file method or the `mcp-remote` bridge above. |
 | A Cloudflare sign-in page, a redirect, or HTML instead of a reply | Cloudflare Access stopped the request. Do Step 0, or check the two `CF-Access-…` headers are spelled exactly. |
 | `403` + HTML saying **error 1010** / "your browser's signature" | Cloudflare **Browser Integrity Check** stopped it — not Access, and not your key. The server runs `cloudflare.sh api-bic`; see [docs/CLOUDFLARE-API-ACCESS.md](./CLOUDFLARE-API-ACCESS.md). |
 | Tools appear but every write fails | The key is the older full-access **API key**, which is read-only over MCP. Use an **agent key**. |
 
 ## Good habits
 
-- One key per app and per person. If a laptop is lost, revoke just that key (Settings → You →
+- One key per app and per person. If a laptop is lost, revoke just that key (Settings → API & MCP →
   Agent keys → **Revoke**). Other keys keep working.
 - Check **Last used** on the key list now and then. Revoke keys nobody uses.
 - Chat history stays in the AI app you used. Only Operation Kit's built-in **Chat** keeps

@@ -56,7 +56,7 @@ Server B. If anything goes wrong on Server A, the demo still works entirely on S
 ## One hour before
 
 - Open these browser tabs, signed in to Server B: **Knowledge base**, **Chat**, **Board**,
-  **Settings → You** (agent keys). Zoom the browser to 125% so the room can read it.
+  **Settings → API & MCP** (agent keys). Zoom the browser to 125% so the room can read it.
 - Open a terminal with Claude Code, in the folder where you keep Server A's notes.
 - Check the Claude account on both servers has usage left (a short message in **Chat** on Server B
   is enough).
@@ -184,7 +184,7 @@ its steps and result. Starting can take up to a minute while the sandbox starts.
 
 ### 32 to 38: Connect an outside AI through MCP (laptop + Server B)
 
-1. Show **Settings → You → Agent keys**: the `Claude: Demo` key, its ticks, its single workspace,
+1. Show **Settings → API & MCP → Agent keys**: the `Claude: Demo` key, its ticks, its single workspace,
    *Last used*. *"Each AI app gets its own named key. Revoke it here and it's cut off."*
 2. In Claude Code on your laptop:
    - *"Using Operation Kit, list my chat agents."*

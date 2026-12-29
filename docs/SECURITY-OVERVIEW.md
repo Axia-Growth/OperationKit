@@ -35,7 +35,7 @@ jobs can work in it. That connection is theirs alone:
   in Settings → Integrations, and the key loses it immediately, with no key to edit.
 - **You can narrow a key instead.** When you create one you may pick specific connected accounts, or
   none at all. A key already narrowed stays narrowed: nothing widens an existing key on its own, and
-  moving one to "follows my access" is a deliberate save in Settings → You.
+  moving one to "follows my access" is a deliberate save in Settings → API & MCP.
 - **Connected accounts are not Secrets.** Following your access covers connected accounts only. It
   is not a grant of Settings → Secrets, and it does not change what a key can DO on the board —
   signing a card done and deleting cards still stay with you unless you grant them.

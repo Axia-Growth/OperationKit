@@ -134,7 +134,7 @@ client reconnects, `tools/list` shows `list_decisions` and `get_decision` to any
 `board:read`. `answer_decision` appears only for a key that holds `board:decide`: `tools/list` hides
 a tool whose scope the key lacks, so a connector on an existing key (including a shared connector
 key) will not show it at all. That is expected, not a stale cache. Existing keys never gain the
-scope: the person mints a new key in Settings → You → Agent keys with `board:decide` ticked (it is
+scope: the person mints a new key in Settings → API & MCP → Agent keys with `board:decide` ticked (it is
 unchecked by default and warns "lets this key answer decisions as you"), then the connector is
 pointed at that key, which is an install change needing the owner's approval like any key change.
 

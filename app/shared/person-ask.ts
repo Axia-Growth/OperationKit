@@ -43,7 +43,7 @@ export const REAL_DECISION_LABELS: Record<RealDecisionKind, string> = {
 }
 
 /** What bots handle without asking. Shown in Feed as "bots handling". */
-export const BOTS_HANDLING_KINDS = ['reviewer_unverifiable', 'review_retry', 'owner_bot_review', 'ci_cost_warning', 'briefing_pending'] as const
+export const BOTS_HANDLING_KINDS = ['reviewer_unverifiable', 'review_retry', 'owner_bot_review', 'ci_cost_warning', 'file_overlap_warning', 'briefing_pending', 'limit_stop'] as const
 export type BotsHandlingKind = (typeof BOTS_HANDLING_KINDS)[number]
 
 export const BOTS_HANDLING_LABELS: Record<BotsHandlingKind, string> = {
@@ -51,7 +51,9 @@ export const BOTS_HANDLING_LABELS: Record<BotsHandlingKind, string> = {
   review_retry: 'Review being retried by bots',
   owner_bot_review: 'Owner bot is reviewing it',
   ci_cost_warning: 'CI-cost note for the worker',
+  file_overlap_warning: 'File-overlap note for the worker',
   briefing_pending: 'Owner bot is writing up its question',
+  limit_stop: 'Stopped at its time or cost limit, not reviewed; bots are picking it up',
 }
 
 export function isBotsHandlingKind(v: unknown): v is BotsHandlingKind {
@@ -70,7 +72,7 @@ const REAL_PATTERNS: ReadonlyArray<[RealDecisionKind, RegExp]> = [
   ['money', /\$\s?\d|\b\d+(?:\.\d+)? ?usd\b|\b(?:spend|spending|budget|invoice|invoices|billing|payment|payments|pay|paid|purchase|buy|subscription|subscribe|refund|pricing|price|prices|charge|charges|charged|card on file|plan upgrade|upgrade (?:the |our )?plan)\b/i],
   ['legal', /\b(?:legal|lawyer|attorney|contract|contracts|terms of service|gdpr|ccpa|hipaa|compliance|liability|licen[cs]e|licensing|nda|dpa|privacy policy|trademark|copyright)\b/i],
   ['sign_in', /\b(?:sign[- ]?in|log[- ]?in|login|password|passcode|2fa|mfa|two[- ]factor|oauth|credential|credentials|api key|re-?authenticate|reconnect|grant access)\b/i],
-  ['direction', /\b(?:roadmap|priorit(?:y|ize|ise|ies)|product direction|what to build|which approach|which direction|pivot|strategy|drop the feature|scope)\b/i],
+  ['direction', /\b(?:roadmap|priorit(?:y|ize|ise|ies)|product direction|what to build|which approach|which direction|change (?:of |in |the )?direction|direction change|pivot|strategy|drop the feature|scope)\b/i],
 ]
 
 /**
@@ -78,6 +80,7 @@ const REAL_PATTERNS: ReadonlyArray<[RealDecisionKind, RegExp]> = [
  * tooling or review state, never a generic word a real decision might use.
  */
 const HICCUP_PATTERNS: ReadonlyArray<[BotsHandlingKind, RegExp]> = [
+  ['file_overlap_warning', /\bfile overlap with open pull requests\b|\bfile overlap check did not run\b|\bFILE-OVERLAP:/i],
   ['ci_cost_warning', /\bci cost\b|\bpush[- ]batch\b|\bran `?git push`? \d+ times\b|\bpushed \d+ times\b|\bgate suite\b|\bbilled (?:ci |actions )?minutes\b/i],
   ['reviewer_unverifiable', /\breviewer[- ]unverifiable\b|\b(?:could not|couldn't|cannot|can't|unable to) (?:verify|check) (?:the work|the pr|the change|the tests?)\b|\breviewer (?:could not|couldn't|cannot|can't|was unable)\b|\bcommand not found\b|\b(?:vitest|tsc|test runner) (?:is |was )?(?:missing|not found|not installed|unavailable)\b|\bmissing (?:vitest|test runner|tooling)\b|\breviewer sandbox\b/i],
   ['review_retry', /\bre-?run (?:the )?(?:ai )?review\b|\bretry (?:the )?(?:ai )?review\b|\b(?:ai )?review (?:retry|retries)\b|\b(?:fresh|new) ai review\b|\bre-?review\b/i],

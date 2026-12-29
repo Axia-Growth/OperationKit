@@ -14,12 +14,16 @@ import { loadSupervisedBots } from '../high-agency-supervisor.js'
 import { clearStaleDecisionsForLoop } from '../decision-queue.js'
 import { loopUrl } from './feed.js'
 import { loopsEnabled } from './core.js'
+import { hostUnstickDeps } from './unstick-host.js'
 import { LOOP_SWEEP_INTERVAL_MS, runLoopSweep, type LoopSweepDeps } from './sweep.js'
-import { listAgents } from '../agent-chat/engine.js'
+import { listAgents, workspaceFor } from '../agent-chat/engine.js'
+import { botMayUseWorkspace } from '../agent-chat/bot-workspaces.js'
+import { recoverTextFormLoopsOnce } from './recover-text-loops.js'
 import { resyncHighAgencyRoutines } from '../agent-chat/high-agency.js'
 
 export const hostLoopSweepDeps: LoopSweepDeps = {
   wake: (db, w) => !!enqueueLoopWake(db, { loopId: w.loopId, kind: w.kind, why: w.why, sourceId: w.sourceId }),
+  unstick: hostUnstickDeps(),
   notify: (args) => { void notify(args) },
   resolveAlert: (key) => autoResolve(key),
   awakeHighAgencyBots: (db) => new Set(loadSupervisedBots(db).filter(b => b.awake).map(b => b.slug.toLowerCase())),
@@ -59,12 +63,27 @@ export function runHostLoopSweep(): void {
   } catch (err) {
     console.warn('[loop-sweep] High Agency brief refresh failed:', err instanceof Error ? err.message : err)
   }
+  // obj 902839: once per install, open the loops a bot "started" as text before
+  // the chat loop learned to run such calls (Operator's live-voice loop, 2026-12-10).
+  try {
+    const rec = recoverTextFormLoopsOnce(getDb(), { workspaceOf: workspaceFor, botMayUse: botMayUseWorkspace })
+    if (rec.ran) {
+      console.log(
+        `[loop-sweep] text-form start_loop recovery: opened ${rec.opened.map(o => `L-${o.loop_id} (${o.owner_bot}: ${o.title})`).join('; ') || 'none'}; ` +
+        `skipped ${rec.skipped.map(s => `${s.owner_bot}: ${s.title} — ${s.why}`).join('; ') || 'none'}; ` +
+        `other text-form actions not replayed: ${rec.not_replayed.map(n => `${n.tool} (msg ${n.message_id})`).join(', ') || 'none'}`,
+      )
+    }
+  } catch (err) {
+    console.warn('[loop-sweep] text-form start_loop recovery failed:', err instanceof Error ? err.message : err)
+  }
   try {
     const r = runLoopSweep(getDb(), hostLoopSweepDeps)
-    if (r.ran && (r.mirrored || r.stuck.length || r.unstuck.length || r.nudged.length || r.decisions_withdrawn || r.notified)) {
+    if (r.ran && (r.mirrored || r.stuck.length || r.unstuck.length || r.woken.length || r.needs_person.length || r.nudged.length || r.decisions_withdrawn || r.notified)) {
       console.log(
         `[loop-sweep] mirrored ${r.mirrored} card move(s); stuck ${r.stuck.map(i => `L-${i}`).join(',') || '-'}; ` +
-        `unstuck ${r.unstuck.map(i => `L-${i}`).join(',') || '-'}; idle nudges ${r.nudged.length}; ` +
+        `unstuck ${r.unstuck.map(i => `L-${i}`).join(',') || '-'}; woken to unstick ${r.woken.map(i => `L-${i}`).join(',') || '-'}; ` +
+        `needs a person ${r.needs_person.map(i => `L-${i}`).join(',') || '-'}; idle nudges ${r.nudged.length}; ` +
         `decisions withdrawn ${r.decisions_withdrawn}; alerts ${r.notified}`,
       )
     }

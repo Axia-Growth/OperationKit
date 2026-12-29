@@ -41,7 +41,7 @@ Check `$GOOGLE_WORKSPACE_CONNECTION` first:
 See `app/server/src/connectors/defs/google-workspace.ts` and
 `docs/connectors/guides/google-workspace.md`.
 
-This is a generic example Tool definition shipped with Command Center. It
+This is a generic example Tool definition shipped with Operation Kit. It
 documents a real connector already in this repo; add your own the same way
 once you have a connector to wire up (see
 `docs/connectors/TOOLS-LAYER-WIRING.md`).

@@ -15,6 +15,7 @@
  * execution statuses.)
  */
 
+import { runStopOf } from '../../../shared/run-stop.js'
 import { isUnverifiableReviewHandoff } from '@operationkit/shared'
 
 /** The four states. `on_track` and `stalled` are derived; the rest are declared. */
@@ -80,6 +81,8 @@ export interface AccountabilityCard {
   has_blockers?: number | boolean | null
   blocked_reason?: string | null
   ai_review_verdict?: string | null
+  ai_review_findings?: string | null
+  stop_detail?: string | null
   /** JSON array of {name, reason} — a worker waiting on a secret only a human can supply. */
   needs_secret?: string | null
   waiting_on?: string | null
@@ -200,6 +203,11 @@ export function classifyAccountability(
       needs_human: false,
       why: 'Waiting on the owner bot: an independent review (the AI reviewer could not run its checks)',
     }
+  }
+  // obj 904958: a runner stop (time or cost limit) is not a reviewer's verdict and not an ask to the person.
+  const runStop = runStopOf(card)
+  if (runStop && runStop.kind !== 'other') {
+    return { ...base, waiting_on: { party: 'agent', name: null, raw: 'agent' }, state: 'waiting', needs_human: false, why: runStop.text }
   }
   if (card.ai_review_verdict === 'blocked') {
     const detail = card.blocked_reason ? ` (${card.blocked_reason})` : ''

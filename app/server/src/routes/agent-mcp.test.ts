@@ -620,7 +620,7 @@ describe('board tools through a named agent key', () => {
     expect(list.data.agents).toEqual([
       expect.objectContaining({ slug: 'librarian', name: 'Librarian', knowledge_folders: ['team'], tools: ['search', 'read_file'] }),
       // The built-in setup agent ships with every install (obj 900556).
-      expect.objectContaining({ slug: 'kb-setup', name: 'Knowledge Base Setup', knowledge_folders: [], tools: [] }),
+      expect.objectContaining({ slug: 'kb-setup', name: 'Knowledge Base Setup', knowledge_folders: [], tools: ['web_fetch', 'web_search', 'card_browser'] }),
       // ...and so does the Operation Kit Dev bot (obj 900672).
       expect.objectContaining({ slug: 'operation-kit-dev', name: 'Operation Kit Dev' }),
     ])
@@ -705,14 +705,16 @@ describe('tool table', () => {
       // obj 902338: the loops Feed (pinned decision loops, then recency, cursor paged)
       'loop_feed',
       // obj 902337: High Agency (agent-mcp-high-agency.test.ts checks each against its REST route)
-      'get_high_agency', 'list_high_agency', 'set_high_agency'].sort())
+      'get_high_agency', 'list_high_agency', 'set_high_agency',
+      // obj 903028: multiplayer agents phase 7 (agent-chat-mcp.test.ts checks the routes)
+      'list_my_agents', 'message_agent', 'read_agent_thread'].sort())
   })
 
   it('the write set is exactly these — no merge / deploy / spend / delete tool', () => {
     expect(MCP_TOOLS.filter(t => t.access === 'write').map(t => t.name).sort())
       .toEqual([
         'add_loop_helper', 'answer_decision', 'call_with_secret', 'complete_loop', 'create_objective', 'create_workflow', 'draft_workflow_version', 'file_answer', 'flag_knowledge',
-        'fulfill_secret_request', 'handoff_loop', 'link_loop_cards', 'post_loop_update', 'remove_loop_helper', 'request_ai_review', 'run_workflow',
+        'fulfill_secret_request', 'handoff_loop', 'link_loop_cards', 'message_agent', 'post_loop_update', 'remove_loop_helper', 'request_ai_review', 'run_workflow',
         // obj 902337: set_high_agency needs agents:admin (opt-in) + an admin person; there is no wake-now tool.
         'send_message', 'set_high_agency', 'start_loop', 'start_objective', 'stop_objective', 'test_workflow', 'unlink_loop_card', 'update_loop', 'update_objective', 'update_status', 'write_doc',
       ])

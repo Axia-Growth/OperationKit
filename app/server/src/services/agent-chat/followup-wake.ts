@@ -23,7 +23,7 @@
 import { getDb } from '../../db/index.js'
 import { sqlTime } from '../../lib/sqlite-util.js'
 import { frameAndScan } from '../injection-telemetry.js'
-import { addMessage, ChatBusyError, ChatUnavailableError, findAgent, laneTurnState, runTurn, workspaceFor, type ChatMessageRow } from './engine.js'
+import { addMessage, backgroundTurnMustYield, ChatBusyError, ChatUnavailableError, findAgent, runTurn, workspaceFor, type ChatMessageRow } from './engine.js'
 import type { ChatAgent } from './agent-defs.js'
 import type { ProviderDeps } from './providers.js'
 import { getBoardCard } from './board-read-tools.js'
@@ -146,7 +146,7 @@ export function followupBrief(f: FollowupRow, ctx: Pick<ToolContext, 'userId' | 
   if (f.card_id != null) {
     try {
       const c = getBoardCard(ctx, f.card_id)
-      lines.push(`Card #${c.id} now: status ${c.status}${c.ai_review_verdict ? ` · review ${c.ai_review_verdict}` : ''}${c.has_blockers ? ' · has a blocker' : ''}${c.pr_url ? ` · PR ${c.pr_url}` : ''} · ${c.url}`)
+      lines.push(`Card #${c.id} now: status ${c.status}${c.stopped ? ` · ${c.stopped}` : c.ai_review_verdict ? ` · review ${c.ai_review_verdict}` : ''}${c.has_blockers && !c.stopped ? ' · has a blocker' : ''}${c.pr_url ? ` · PR ${c.pr_url}` : ''} · ${c.url}`)
       lines.push(
         frameAndScan(
           {
@@ -245,8 +245,10 @@ async function run(f: FollowupRow, fireReason: string, opts: FollowupDrainOption
       .run(later(nowFn(), BUSY_RETRY_SECONDS), f.id)
     return 'busy' as const
   }
-  // The person (or a queued message) has the lane right now: wait, never interleave.
-  if (laneTurnState(f.user_id, agent.slug, lane).running) return notNow()
+  // obj 904928: a message the person typed always goes first. A turn running in
+  // the lane, or a message of theirs waiting in it, puts this follow-up back to
+  // pending (not an attempt); it fires once, on a later tick, after their turn.
+  if (backgroundTurnMustYield({ userId: f.user_id, username: person, agent, lane, env: opts.env, deps: opts.deps, webDeps: opts.webDeps, now: opts.now })) return notNow()
 
   const maxHops = maxFollowupHops()
   const early = fireReason === 'card_changed' ? ` early (card #${f.card_id} changed)` : ''
@@ -265,7 +267,10 @@ async function run(f: FollowupRow, fireReason: string, opts: FollowupDrainOption
       followup: {
         id: f.id,
         hop: f.hop,
+        // Stored in full: the bot reads it back in later turns and it is the lane's
+        // own record. The person is shown a short status line instead (chat-display.ts).
         triggerLine: `Follow-up #${f.id} fired${early}: ${f.note}`,
+        anchor: row => row.tool_name === 'schedule_followup' && row.meta?.followup_id === f.id,
         brief: ctx => followupBrief(f, ctx, fireReason),
         rules: followupRules({ person, hop: f.hop, maxHops, canSchedule: true }),
       },

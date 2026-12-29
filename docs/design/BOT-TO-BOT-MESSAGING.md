@@ -30,7 +30,7 @@ workspace. Each thing on it is a row in `bot_messages`:
 | kind | written by | delivered? |
 |---|---|---|
 | `message` | the sending bot (`message_bot`) | Yes. It is an outbox row: `pending → delivering → delivered \| failed`. |
-| `reply` | the recipient's final answer during the wake (`in_reply_to` = the message) | No. A reply never wakes anybody. |
+| `reply` | the recipient's final answer during the wake (`in_reply_to` = the message) | Not as a message. Since obj 902860 a reply to a message sent from an ordinary chat turn wakes the ASKING bot once, in the chat it asked from (see "Reply wakes" below). A reply to a wake's, a card wake's or a loop's message wakes nobody. |
 | `tool` | one line for each tool the recipient used while answering | No |
 | `error` / `notice` | a failed wake, a refused delivery | No |
 
@@ -177,7 +177,7 @@ GET /api/agent-chat/bot-conversations/:id
     refusals: self, unknown bot, empty text, kill switch, rate limit.
   - **Wake**: the recipient's model sees the message and the wake rules, the
     reply is stored, and the reply is posted to the origin lane (main or side
-    thread). A reply never wakes, and the tools the recipient used are recorded.
+    thread). The drain itself never re-delivers a reply, and the tools the recipient used are recorded.
   - **Reply on the same thread** from either side, with full history on each
     wake.
   - **Authz**:
@@ -208,3 +208,29 @@ GET /api/agent-chat/bot-conversations/:id
   wake budget.
 - A per-bot "accepts messages from" allowlist on top of workspace access.
 - Exposing threads over the remote Agent API / MCP.
+
+## Reply wakes (obj 902860, L-27 B7)
+
+Before this, Bot B's reply was posted into the asker's chat as a bubble and nothing happened until the person
+wrote again. Now the asking bot carries on by itself, once.
+
+- **Who opts in.** Only `message_bot` called from an ordinary chat turn of the asking bot (a typed message, or a
+  follow-up turn). The message row gets `meta.wake_asker` and `meta.auto_hop`. A message sent from inside a
+  bot-to-bot wake or a card wake, and any message about a loop (the loop has its own wake), never opts in.
+- **Queue.** When the reply is stored, `enqueueReplyWake` (`services/agent-chat/bot-reply-wakes.ts`) writes one
+  `bot_reply_wakes` row (unique on the reply id, so one reply is one wake; the row holds ids only, never text).
+- **Run.** `services/agent-chat/bot-reply-wake.ts` (host only, 15 s + a kick) claims the row, re-checks it, and runs
+  `engine.runTurn` in the lane the message was sent from, for the same person. The reply reaches the model inside
+  an untrusted frame under a server header. Nothing builds a tool list: it is an ordinary turn of that chat.
+- **Hard stops.** (1) `bot_reply_wake_max_hops` (default 2, max 6): automatic turns in a row with no message from
+  the person. Follow-up turns and reply wakes share the one count; a reply past the cap is posted and wakes nobody.
+  (2) `bot_reply_wake_pair_per_hour` (6): wakes between the same two bots for one person, in either direction.
+  (3) `bot_reply_wake_asker_per_hour` (12): wakes of one bot for one person. (4) The existing send limits still
+  apply (rate per minute, conversation size, depth cap). A refused wake is a `skipped` row with the reason and a
+  `bot_reply_wake_skipped` activity line.
+- **Dropped, never retried around a revoke.** Switch off, an agent or person gone, the thread closed, or the chat no
+  longer resolving to the workspace the message was sent in.
+- **Never an approval.** The turn has no browser session and delivers no typed message, so every gate that needs
+  the person's own words (deploys, Dev operator tools, voice walls) stays shut as in a follow-up turn. The wake
+  rules say the reply is another agent's text and approves no merge, deploy, prod migration, send, spend or decision.
+- **Off:** `settings.bot_reply_wakes_enabled='0'` (replies are then posted as before, and waiting wakes are dropped).

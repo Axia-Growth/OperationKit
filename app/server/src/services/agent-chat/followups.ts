@@ -30,6 +30,7 @@ import { sqlTime } from '../../lib/sqlite-util.js'
 import { logActivity } from '../activity-log.js'
 import { laneThreadId, MAIN_LANE, type ChatLane } from './threads.js'
 import { getBoardCard } from './board-read-tools.js'
+import { ALLOWANCE_STOP_LINE, checkSharedAllowance, noteAllowanceUsed } from '../shared-allowance.js'
 import { agentHasTool, ToolUseError, type ToolContext, type ToolOutcome, type ToolSpec } from './tool-types.js'
 
 export const FOLLOWUP_TOOL = 'followups'
@@ -263,6 +264,16 @@ export function scheduleFollowup(p: ScheduleInput): FollowupRow {
     )
   }
   const db = getDb()
+  // obj 904959: the shared allowance sits on top of the two limits above. hop 1 is the
+  // turn a person's typed message started, which is never counted and never refused.
+  if (p.hop > 1) {
+    const cardLoop = p.cardId ? (db.prepare('SELECT loop_id FROM loop_cards WHERE objective_id = ?').get(p.cardId) as { loop_id: number } | undefined)?.loop_id ?? null : null
+    const allowance = checkSharedAllowance(db, { action: 'followup', bot: p.slug, loopId: cardLoop, now: p.now })
+    if (!allowance.allowed) {
+      noteAllowanceUsed(db, allowance, 'followup', p.now)
+      throw new FollowupRefused(`Not scheduled: ${allowance.message}. ${ALLOWANCE_STOP_LINE}`, 'shared_allowance')
+    }
+  }
   const due = new Date(p.now.getTime() + p.inMinutes * 60_000)
   const info = db
     .prepare(
@@ -434,7 +445,7 @@ export async function runFollowupTool(ctx: ToolContext, fnName: string, args: Re
     })
   } catch (err) {
     if (err instanceof FollowupRefused) {
-      if (err.code === 'max_hops' || err.code === 'max_pending') {
+      if (err.code === 'max_hops' || err.code === 'max_pending' || err.code === 'shared_allowance') {
         auditFollowup('bot_followup_refused', `Follow-up refused for ${ctx.agent.slug}: ${err.code}`, { id: 0, agent_slug: ctx.agent.slug, workspace: ctx.workspace, user_id: ctx.userId, card_id: cardId, hop }, { reason: err.code })
       }
       throw new ToolUseError(err.message)

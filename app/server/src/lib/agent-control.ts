@@ -314,6 +314,8 @@ interface AttentionRow {
   ai_review_verdict: string | null
   /** obj 902430: a reviewer-unverifiable handoff is the owner bot's, not the person's. */
   blocked_reason?: string | null
+  /** obj 904958: the runner's own text for a non-review stop. */
+  stop_detail?: string | null
   /** obj 901387: what the shared review-stage rule reads. */
   session_id?: string | null
   has_pr?: number | null
@@ -457,7 +459,7 @@ export function buildAttention(
     : 'NULL'
   const rows = db
     .prepare(
-      `SELECT o.id, o.title, o.status, o.workspace, o.has_blockers, o.ai_review_verdict, o.blocked_reason, o.needs_secret,
+      `SELECT o.id, o.title, o.status, o.workspace, o.has_blockers, o.ai_review_verdict, o.blocked_reason, o.stop_detail, o.needs_secret,
               o.session_id, o.create_pr, o.skip_ai_review, o.owner_bot, o.agent_context,
               (o.pr_number IS NOT NULL OR COALESCE(o.pr_url, '') != '') AS has_pr,
               ${openDecisionSql} AS open_decision,

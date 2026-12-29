@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { OBJECTIVE_STATUSES, type Objective, type ObjectiveStatus } from '@operationkit/shared'
 import { PreviewCard } from '../preview/PreviewCard'
 import { ViewerHeader } from '../components/session-viewer/ViewerHeader'
-import { STATUS_ACTIONS, actionStatusOf, boardCardActionsFor } from './statusActions'
+import { STATUS_ACTIONS, actionStatusOf, boardCardActionsFor, boardCardMenuActionsFor } from './statusActions'
 
 function obj(status: ObjectiveStatus, session_id: string | null = null): Objective {
   return {
@@ -63,7 +63,8 @@ describe('one status-action map', () => {
       const card = cardLabels(o)
       const expected: Record<ObjectiveStatus, string[]> = {
         planning: [], queue: [], working: [], ai_review: [],
-        review: ['Send back', 'Mark done'], done: ['Reopen'], cancelled: ['Reopen'],
+        // obj 904934: Send back and Mark done are in the card's "…" menu, not on its face.
+        review: [], done: ['Reopen'], cancelled: ['Reopen'],
       }
       expect(card).toEqual(expected[status])
       // Never a word the viewer does not use for the same move.
@@ -72,8 +73,13 @@ describe('one status-action map', () => {
   }
 
   it('lane decides the board moves', () => {
-    expect(boardCardActionsFor('needs', 'review').map(a => [a.label, a.target])).toEqual([['Send back', 'working'], ['Mark done', 'done']])
-    expect(boardCardActionsFor('ready', 'review').map(a => a.label)).toEqual(['Send back', 'Mark done'])
+    // obj 904934: a card waiting on a person has no move on its face …
+    expect(boardCardActionsFor('needs', 'review')).toEqual([])
+    expect(boardCardActionsFor('ready', 'review')).toEqual([])
+    // … its two moves are in the "…" menu, with the viewer's words.
+    expect(boardCardMenuActionsFor('needs').map(a => [a.label, a.target])).toEqual([['Send back', 'working'], ['Mark done', 'done']])
+    expect(boardCardMenuActionsFor('ready').map(a => a.label)).toEqual(['Send back', 'Mark done'])
+    for (const lane of ['planning', 'working', 'done', null] as const) expect(boardCardMenuActionsFor(lane)).toEqual([])
     expect(boardCardActionsFor('done', 'done').map(a => [a.label, a.target])).toEqual([['Reopen', 'working']])
     expect(boardCardActionsFor(null, 'cancelled').map(a => [a.label, a.target])).toEqual([['Reopen', 'queue']])
     expect(boardCardActionsFor('planning', 'queue')).toEqual([])

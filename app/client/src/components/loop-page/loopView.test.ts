@@ -163,7 +163,7 @@ describe('Calm loop review (obj 902313)', () => {
   it('one summary line under the title, per state', () => {
     const base = { card_counts: counts, created_at: new Date(2026, 11, 3, 11, 0).toISOString(), completed_at: null, closed_at: null }
     expect(loopSummaryLine({ ...base, state: 'review', completed_at: new Date(2026, 11, 5, 9, 41).toISOString() }, 'Operation Kit', NOW))
-      .toMatch(/^Operation Kit marked this loop complete at 9:41.* · 3 cards · started 2 days ago$/)
+      .toMatch(/^Operation Kit marked this goal complete at 9:41.* · 3 cards · started 2 days ago$/)
     expect(loopSummaryLine({ ...base, state: 'open' }, 'Operation Kit', NOW)).toBe('Owned by Operation Kit · 3 cards · started 2 days ago')
     expect(loopSummaryLine({ ...base, state: 'closed', closed_at: new Date(2026, 11, 4, 9, 0).toISOString() }, 'X', NOW)).toBe('Closed yesterday · 3 cards · started 2 days ago')
     expect(loopSummaryLine({ ...base, state: 'open', card_counts: { ...counts, total: 0 }, created_at: new Date(2026, 11, 5, 8, 0).toISOString() }, 'X', NOW)).toBe('Owned by X · no cards yet · started today')

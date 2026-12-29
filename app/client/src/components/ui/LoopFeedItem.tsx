@@ -1,4 +1,5 @@
 import type { MouseEvent } from 'react'
+import { loopHasPlainSummary, loopPlainSummary } from '../../../../shared/loops'
 import { cn } from './cn'
 import { FOCUS_RING } from './Button'
 import { StatusChip, type ChipTone } from './StatusChip'
@@ -6,13 +7,16 @@ import { StatusChip, type ChipTone } from './StatusChip'
 /* ─────────────────────────────────────────────────────────
    LoopFeedItem (Figma 32:240, obj 902310) — one loop in a feed:
      title ................................ status chip
-     Goal: <one line>          (Operator, comment 5: every loop row has it)
+     <plain summary, one line>   (only when one was written)
      meta: owner · cards · last step · when
-   The goal is ONE line (truncated); the row is a link to the loop page.
+   obj 904932 (Operator's design review, 2026-12-22): the row leads with words a
+   business owner can read. The goal text is written for the bots to check
+   ("PR on … with CI green"), so it is NOT on the row any more: it sits under
+   Details on the goal page. A goal with no plain summary shows its title alone.
    ───────────────────────────────────────────────────────── */
 export function LoopFeedItem({
   title,
-  goal,
+  summary,
   meta,
   tone,
   statusLabel,
@@ -21,8 +25,8 @@ export function LoopFeedItem({
   className,
 }: {
   title: string
-  /** The loop's goal; shown as "Goal: …" on one line. Missing = "No goal written yet". */
-  goal?: string | null
+  /** The stored plain-language summary (`plain_summary`). Empty, or the same as the title = the title leads alone. */
+  summary?: string | null
   /** Parts joined with " · ". */
   meta?: string | Array<string | null | undefined | false>
   tone: ChipTone
@@ -32,16 +36,14 @@ export function LoopFeedItem({
   className?: string
 }) {
   const metaText = Array.isArray(meta) ? meta.filter(Boolean).join(' · ') : meta
-  const goalText = goal?.trim()
+  const summaryText = loopHasPlainSummary({ title, plain_summary: summary }) ? loopPlainSummary({ title, plain_summary: summary }) : null
   const body = (
     <>
       <span className="flex items-start gap-3">
         <span className="min-w-0 flex-1 truncate text-body-strong text-primary">{title}</span>
         <StatusChip tone={tone}>{statusLabel}</StatusChip>
       </span>
-      <span data-testid="loop-goal" className={cn('block truncate text-body-sm', goalText ? 'text-secondary' : 'italic text-tertiary')}>
-        {goalText ? `Goal: ${goalText}` : 'No goal written yet'}
-      </span>
+      {summaryText && <span data-testid="loop-summary" className="block truncate text-body-sm text-secondary">{summaryText}</span>}
       {metaText && <span className="block truncate text-caption text-secondary">{metaText}</span>}
     </>
   )

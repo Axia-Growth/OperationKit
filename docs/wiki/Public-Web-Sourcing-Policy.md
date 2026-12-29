@@ -18,7 +18,7 @@ search. The session hit a Cloudflare *"verify you are human"* interstitial, decl
 bot-check bypass off-limits, and — after the owner explicitly told it to continue —
 **refused again**.
 
-Nothing in Command Center's prompts told it to do that. The refusal came from the model's
+Nothing in Operation Kit's prompts told it to do that. The refusal came from the model's
 own generic caution, which reads the words "scraping" and "bot check" as a policy boundary
 rather than as what they are here: a lead-sourcing card the owner opened, against public
 records, using accounts and vendor contracts the owner pays for.

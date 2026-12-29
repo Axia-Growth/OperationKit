@@ -13,7 +13,7 @@ import type Database from 'better-sqlite3'
 import { LOOP_ORIGIN_EXCERPT_MAX_CHARS, LOOP_ORIGIN_KINDS, type LoopOriginKind, type LoopRow } from '../../../../shared/loops.js'
 import {
   LoopError, checkBotSlug, requiredText, optionalText, nowIso, requireLoop,
-  TITLE_MAX, GOAL_MAX, CONTEXT_MAX, WHY_MAX, type LoopActor,
+  TITLE_MAX, GOAL_MAX, CONTEXT_MAX, WHY_MAX, PLAIN_SUMMARY_MAX, type LoopActor,
 } from './core.js'
 import { appendLoopEvent } from './events.js'
 import { linkCards, type LinkCardsResult } from './cards.js'
@@ -39,6 +39,8 @@ export interface CreateLoopInput {
   originExcerpt?: string | null
   /** The bot's one-line reading of why it was asked. */
   originWhy?: unknown
+  /** obj 904932: one short plain-language line for people; optional (the title shows when empty). */
+  plainSummary?: unknown
   cardIds?: unknown
   includeChildren?: boolean
   /** Extra fields for the `created` event's meta (the REST card's idempotency fingerprint). */
@@ -58,6 +60,7 @@ export function createLoop(db: Db, input: CreateLoopInput): CreateLoopResult {
   const goal = requiredText(input.goal, 'goal', GOAL_MAX)
   const context = optionalText(input.context, 'context', CONTEXT_MAX)
   const why = optionalText(input.originWhy, 'origin_why', WHY_MAX)
+  const plainSummary = optionalText(input.plainSummary, 'plain_summary', PLAIN_SUMMARY_MAX)
   if (!(LOOP_ORIGIN_KINDS as readonly string[]).includes(input.originKind)) throw new LoopError('invalid_input', `Unknown origin_kind "${String(input.originKind)}"`)
 
   let owner: string
@@ -79,10 +82,10 @@ export function createLoop(db: Db, input: CreateLoopInput): CreateLoopResult {
   return db.transaction((): CreateLoopResult => {
     const at = nowIso()
     const r = db.prepare(
-      `INSERT INTO loops (workspace, title, goal, context, state, owner_bot, requested_by_user_id, origin_kind, origin_ref, origin_excerpt, origin_why,
+      `INSERT INTO loops (workspace, title, goal, context, state, owner_bot, requested_by_user_id, origin_kind, origin_ref, origin_excerpt, origin_why, plain_summary,
                           last_activity_at, last_bot_activity_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(workspace, title, goal, context, owner, requestedBy ?? null, input.originKind, originRef, excerpt, why,
+       VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(workspace, title, goal, context, owner, requestedBy ?? null, input.originKind, originRef, excerpt, why, plainSummary,
       at, actor.type === 'bot' ? at : null, at, at)
     const id = Number(r.lastInsertRowid)
     appendLoopEvent(db, { loopId: id, actor, kind: 'created', body: goal, at, meta: { ...(input.eventMeta ?? {}), title, owner_bot: owner, origin_kind: input.originKind, origin_ref: originRef } })

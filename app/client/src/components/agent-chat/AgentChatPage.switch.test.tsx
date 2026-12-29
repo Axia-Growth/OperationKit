@@ -98,7 +98,7 @@ function mount(path: string) {
 }
 
 const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'Content-Type': 'application/json' } })
-const msgGets = (slug: string) => calls.filter(c => c.method === 'GET' && c.url === `/api/agent-chat/agents/${slug}/messages`).length
+const msgGets = (slug: string) => calls.filter(c => c.method === 'GET' && c.url === `/api/agent-chat/agents/${slug}/messages?limit=50`).length
 const rosterGets = () => calls.filter(c => c.url === '/api/agent-chat/agents').length
 const nav = () => host.querySelector('nav[aria-label="Agents"]') as HTMLElement
 const rowButton = (slug: string) => nav().querySelector(`li[data-bot="${slug}"] button`) as HTMLButtonElement
@@ -129,7 +129,7 @@ beforeEach(() => {
       if (rosterHang) return new Promise<Response>(() => {})
       return json({ agents: BOTS, demo: false, providers: { demo: true }, default_provider: null })
     }
-    const m = url.match(/^\/api\/agent-chat\/agents\/([^/]+)\/messages$/)
+    const m = url.match(/^\/api\/agent-chat\/agents\/([^/]+)\/messages(?:\?limit=50)?$/)
     if (m && method === 'GET') {
       const slug = decodeURIComponent(m[1])
       if (offline) return new Promise<Response>(() => {})

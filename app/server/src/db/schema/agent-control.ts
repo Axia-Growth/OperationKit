@@ -93,6 +93,15 @@ export function initAgentControlSchema(db: Database.Database): void {
       UPDATE objectives SET blocked_reason = NULL WHERE id = NEW.id;
     END;
 
+    -- obj 904958: a runner stop (time limit, cost limit, no output) is spent the
+    -- same way once the card goes back to work or into a real AI review.
+    CREATE TRIGGER IF NOT EXISTS trg_objectives_clear_run_stop
+    AFTER UPDATE OF status ON objectives
+    WHEN NEW.blocked_reason IN ('time-limit', 'cost-limit', 'runner-stop') AND NEW.status IN ('planning', 'queue', 'working', 'ai_review')
+    BEGIN
+      UPDATE objectives SET blocked_reason = NULL, stop_detail = NULL WHERE id = NEW.id;
+    END;
+
     CREATE TRIGGER IF NOT EXISTS trg_objective_events_verdict
     AFTER UPDATE OF ai_review_verdict ON objectives
     WHEN NEW.ai_review_verdict IS NOT NULL AND OLD.ai_review_verdict IS NOT NEW.ai_review_verdict

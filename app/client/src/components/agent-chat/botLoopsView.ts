@@ -14,8 +14,8 @@ export type BotLoopSection = 'review' | 'running' | 'closed'
 
 export const BOT_LOOP_SECTIONS: ReadonlyArray<{ key: BotLoopSection; title: string; empty: string }> = [
   { key: 'review', title: 'Ready to close', empty: 'Nothing is waiting for you to close.' },
-  { key: 'running', title: 'Running', empty: 'No loops are running.' },
-  { key: 'closed', title: 'Closed', empty: 'No closed loops yet.' },
+  { key: 'running', title: 'Running', empty: 'No goals are running.' },
+  { key: 'closed', title: 'Closed', empty: 'No closed goals yet.' },
 ]
 
 /** Rows a section shows before "View all". */

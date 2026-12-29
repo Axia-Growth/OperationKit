@@ -134,8 +134,8 @@ Three consequences, each pinned by a test in
    the *receiver's* job.
 2. **"Unowned → General" is a sentence, not a second delivery.** `needRecipientLabel()`
    writes `an agent (unowned — routed to the General)` into `summary` when `owner_bot` is NULL.
-   The server has no CoS endpoint and sends nothing extra. The CoS routine is expected to
-   read that body off the shared webhook and act. A "missing CoS delivery" is therefore only
+   The server has no General endpoint and sends nothing extra. The General routine is expected to
+   read that body off the shared webhook and act. A "missing General delivery" is therefore only
    a defect if the *shared key's* delivery is missing — see §5.
 3. **A card with `agent_key_id IS NULL` IS delivered to (obj 900553).** Before obj 900553 the
    JOIN above yielded zero rows for it, so every browser-created card (`POST /api/objectives`
@@ -149,7 +149,7 @@ Three consequences, each pinned by a test in
    | Tier | Recipient | `owner_bot` |
    | --- | --- | --- |
    | 1 `owner_bot` | the webhook whose key label resolves (bot registry: id / name / alias) to the card's owner bot | set |
-   | 2 CoS fallback | the General's key, then General's | empty, unknown, or the owner has no in-scope webhook |
+   | 2 General fallback | the General's key, then General's | empty, unknown, or the owner has no in-scope webhook |
    | 3 shared fallback | a key whose label names **no** registry bot — the shared connection, i.e. where an unowned API card goes | as tier 2 |
 
    Lowest key id wins inside a tier, so a need is exactly **one** delivery. A key labelled for
@@ -161,8 +161,8 @@ Three consequences, each pinned by a test in
 | --- | --- | --- | --- | --- |
 | Agent API (`origin='agent_api'`) | the filing key | ✅ delivers to the filing key | — | covered |
 | Child of an agent-filed card | inherited (`lib/objective-ownership.ts`) | ✅ delivers to the filing key | — | covered |
-| Bot chat (obj 900323) | NULL | ✅ obj 900553 — owner_bot / CoS | ✅ `services/bots/bot-thread-delivery.ts` | covered, both paths |
-| Browser / UI (`origin='manual'`) | NULL | ✅ obj 900553 — owner_bot / CoS | ❌ no origin row | covered (webhook) |
+| Bot chat (obj 900323) | NULL | ✅ obj 900553 — owner_bot / General | ✅ `services/bots/bot-thread-delivery.ts` | covered, both paths |
+| Browser / UI (`origin='manual'`) | NULL | ✅ obj 900553 — owner_bot / General | ❌ no origin row | covered (webhook) |
 
 `objectives-status.ts` still back-fills `agent_key_id` on the first agent touch
 (`UPDATE … SET agent_key_id = ? WHERE id = ? AND agent_key_id IS NULL`); from that moment the
@@ -242,7 +242,7 @@ as §3 — "more notifications" is not the goal.
 
 Before obj 900553 this was "0 rows is expected". It is now a pass/fail check: a keyless
 card that completes (or needs an agent, or has its PR merge) must produce exactly one
-`needs_agent` row, routed by `owner_bot` with the CoS fallback (§2.3).
+`needs_agent` row, routed by `owner_bot` with the General fallback (§2.3).
 
 ```bash
 # 1. A recent UI/chat-created card that reached done without passing through review.
@@ -268,7 +268,7 @@ q "SELECT k.id, k.label, k.workspaces, w.enabled, w.events, k.revoked_at
 | --- | --- |
 | **PASS** | Exactly **one** row, `event_id = 'cc_completed_<card>_k<key>'`. If `owner_bot` is set and a candidate's label names that bot, `<key>` is that bot's key; otherwise it is the General's key (then General's), otherwise the shared connection's key. `owner` in the payload equals the card's `owner_bot` (`null` when unowned). |
 | **PASS (degraded)** | The row exists but is `pending`/`failed` — a delivery fault, go to §6. |
-| **FAIL** | **No row** while query 3 lists at least one candidate whose `workspaces` is NULL or includes the card's workspace (and whose owning user is an admin or a member of it), and that candidate is the owner's bot, the CoS/General, or a key whose label names no registry bot. |
+| **FAIL** | **No row** while query 3 lists at least one candidate whose `workspaces` is NULL or includes the card's workspace (and whose owning user is an admin or a member of it), and that candidate is the owner's bot, the General or General, or a key whose label names no registry bot. |
 | **FAIL** | **Two or more** `cc_completed_<card>_k*` rows for one card — the keyless path must pick ONE recipient. |
 | **NOT A FAIL** | No row because no candidate covers the card's workspace, or the only in-scope candidates are keys labelled for a *different* bot (they are never a fallback), or the card's last move to `done` came from `review` (§3b). |
 
@@ -321,7 +321,7 @@ is the **symptom**, not a second bug — fix the recording first.
 
 ---
 
-## 5. Control test — dedupe on replay, and owner vs CoS fallback
+## 5. Control test — dedupe on replay, and owner vs General fallback
 
 ### 5a. Dedupe
 
@@ -344,7 +344,7 @@ webhook delivery UI (this sends to *our* receiver, not out to anyone — it is n
 confirm the counts above are unchanged and `pr_terminal_states.delivery_id` still names the
 first delivery.
 
-### 5b. Owner named vs unowned → CoS
+### 5b. Owner named vs unowned → General
 
 ```bash
 q "SELECT json_extract(payload,'\$.owner_bot') AS owner,
@@ -360,7 +360,7 @@ q "SELECT json_extract(payload,'\$.owner_bot') AS owner,
 | **FAIL** | `owner_bot` absent from the JSON entirely (not `null` — absent). Means a pre-#654 build is serving; return to §1. |
 
 Note what is **not** checkable here: whether the General routine actually picked the
-body up and acted. That hop is in the receiver, off this box. Confirm it in the CoS routine's
+body up and acted. That hop is in the receiver, off this box. Confirm it in the General routine's
 own run log; a delivered 2xx on our side plus silence on theirs is a *receiver* finding.
 
 ---
@@ -400,7 +400,7 @@ cd app && npx vitest run --root server \
 
 | Gap | Status |
 | --- | --- |
-| ~~Browser/UI-created cards (`origin='manual'`, `agent_key_id IS NULL`) are reachable by **neither** notifier, even when `owner_bot` is set.~~ | **Closed by obj 900553**: keyless cards get the `needs_agent` family routed by `owner_bot` → CoS → shared connection. Pinned by `agent-webhooks-routing.test.ts`; verify with §3c. |
+| ~~Browser/UI-created cards (`origin='manual'`, `agent_key_id IS NULL`) are reachable by **neither** notifier, even when `owner_bot` is set.~~ | **Closed by obj 900553**: keyless cards get the `needs_agent` family routed by `owner_bot` → General → shared connection. Pinned by `agent-webhooks-routing.test.ts`; verify with §3c. |
 | For **keyed** cards `owner_bot` does not select a recipient; fan-out is the receiver's job. (Keyless cards DO route on it — §2.3.) | By design today. Document it anywhere a payload consumer might assume otherwise. |
 | `objective_prs` rows for PRs merged **before** the deploy remain `'open'`. | Backlog; a production data write, out of scope. Replay via `recordPRTerminalState` (idempotent + monotonic) in its own reviewed change. |
 | No kill switch for completion wakes — they ride the shared `needs_agent` subscription. | Open decision carried over from `obj-900309-rollout.md` §5.1. |
@@ -417,5 +417,5 @@ cd app && npx vitest run --root server \
 | Merge recorded durably | §4a–c | `state='merged'` + `pr_terminal_states` row + log line |
 | `pr_merged` wake | §4d | 1 row |
 | Dedupe on replay | §5a | 0 duplicate groups board-wide |
-| Owner named / unowned→CoS | §5b | owner named, or the CoS sentence; never the key label |
-| NULL `agent_key_id` cards (obj 900553) | §3c | exactly 1 `needs_agent` row, to the owner bot's key, else CoS, else shared |
+| Owner named / unowned→General | §5b | owner named, or the General sentence; never the key label |
+| NULL `agent_key_id` cards (obj 900553) | §3c | exactly 1 `needs_agent` row, to the owner bot's key, else General, else shared |

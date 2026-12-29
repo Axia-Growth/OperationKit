@@ -15,6 +15,7 @@ import { Alert, Badge, Button, Card, Input, Skeleton } from '../ui'
 import { Switch } from '../ui/Switch'
 import { errText, formatDateTime } from '../../lib/format'
 import { QUEUE_AUTOSTART_ANCHOR } from '../../lib/routes'
+import { AutonomyLinks } from './AutonomyLinks'
 
 export interface QueueAutostartWorkspace {
   workspace: string
@@ -32,6 +33,11 @@ export interface JobTimeLimit {
   source: 'workspace' | 'global' | 'none'
 }
 
+export interface BotTimeLimitCap {
+  minutes: number | null
+  source: 'cap' | 'default_cap' | 'time_limit' | 'none'
+}
+
 export interface QueueAutostartState {
   workspaces: QueueAutostartWorkspace[]
   max_concurrent: number
@@ -39,6 +45,16 @@ export interface QueueAutostartState {
   in_flight: number
   grace_minutes: number
   time_limits?: Record<string, JobTimeLimit>
+  bot_time_limit_caps?: Record<string, BotTimeLimitCap>
+  /** The install-wide default cap (decision #405); a workspace's own cap overrides it. */
+  default_bot_time_limit_cap?: { minutes: number | null }
+  /** Continue a card its time limit cut off (install-wide switch) and the fixed number of continuations a card gets. */
+  time_limit_auto_continue?: { enabled: boolean; max_continues: number }
+}
+
+function defaultCapLabel(state: QueueAutostartState | null): string {
+  const m = state?.default_bot_time_limit_cap?.minutes
+  return m == null ? '' : String(m)
 }
 
 function minutesLabel(workspace: string, state: QueueAutostartState | null): string {
@@ -47,12 +63,21 @@ function minutesLabel(workspace: string, state: QueueAutostartState | null): str
   return String(tl.minutes)
 }
 
+/** The cap an admin typed for bots; blank when the job time limit stands in or nothing is set. */
+function capLabel(workspace: string, state: QueueAutostartState | null): string {
+  const cap = state?.bot_time_limit_caps?.[workspace]
+  if (cap?.source !== 'cap' || cap.minutes == null) return ''
+  return String(cap.minutes)
+}
+
 export function QueueAutostartPanel() {
   const { slugs, labelOf } = useWorkspaces()
   const [state, setState] = useState<QueueAutostartState | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [drafts, setDrafts] = useState<Record<string, string>>({})
+  const [capDrafts, setCapDrafts] = useState<Record<string, string>>({})
+  const [defaultCapDraft, setDefaultCapDraft] = useState<string | null>(null)
 
   const load = useCallback(() => {
     api.get<QueueAutostartState>('/admin/queue-autostart')
@@ -72,12 +97,24 @@ export function QueueAutostartPanel() {
   // flight (or a value the admin is mid-typing) is never clobbered by a reload.
   useEffect(() => {
     if (!state) return
+    setDefaultCapDraft(prev => (prev === null ? defaultCapLabel(state) : prev))
     setDrafts(prev => {
       let changed = false
       const next = { ...prev }
       for (const ws of rows) {
         if (next[ws] === undefined) {
           next[ws] = minutesLabel(ws, state)
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+    setCapDrafts(prev => {
+      let changed = false
+      const next = { ...prev }
+      for (const ws of rows) {
+        if (next[ws] === undefined) {
+          next[ws] = capLabel(ws, state)
           changed = true
         }
       }
@@ -126,6 +163,73 @@ export function QueueAutostartPanel() {
     }
   }
 
+  const saveDefaultCap = async () => {
+    const trimmed = (defaultCapDraft ?? '').trim()
+    let minutes: number | null
+    if (trimmed === '') {
+      minutes = null
+    } else {
+      const n = Number(trimmed)
+      if (!Number.isInteger(n) || n < 1 || n > 24 * 60) {
+        setError('The longest limit a bot may set in all workspaces must be a whole number of minutes between 1 and 1440 (24 hours), or blank to clear it.')
+        return
+      }
+      minutes = n
+    }
+    setBusy('default-bot-cap')
+    setError('')
+    try {
+      const next = await api.put<QueueAutostartState>('/admin/queue-autostart-default/bot-time-limit-cap', { minutes })
+      setState(next)
+      setDefaultCapDraft(defaultCapLabel(next))
+    } catch (err) {
+      setError(errText(err, 'Saving the longest limit a bot may set in all workspaces failed.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const saveAutoContinue = async (enabled: boolean) => {
+    setBusy('auto-continue')
+    setError('')
+    try {
+      setState(await api.put<QueueAutostartState>('/admin/queue-autostart-default/time-limit-auto-continue', { enabled }))
+    } catch (err) {
+      setError(errText(err, 'Saving "continue a card cut off by its time limit" failed.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const saveBotCap = async (workspace: string) => {
+    const trimmed = (capDrafts[workspace] ?? '').trim()
+    let minutes: number | null
+    if (trimmed === '') {
+      minutes = null
+    } else {
+      const n = Number(trimmed)
+      if (!Number.isInteger(n) || n < 1 || n > 24 * 60) {
+        setError('The longest limit a bot may set must be a whole number of minutes between 1 and 1440 (24 hours), or blank to clear it.')
+        return
+      }
+      minutes = n
+    }
+    setBusy(`${workspace}:bot-cap`)
+    setError('')
+    try {
+      const next = await api.put<QueueAutostartState>(
+        `/admin/queue-autostart/${encodeURIComponent(workspace)}/bot-time-limit-cap`,
+        { minutes },
+      )
+      setState(next)
+      setCapDrafts(prev => ({ ...prev, [workspace]: capLabel(workspace, next) }))
+    } catch (err) {
+      setError(errText(err, 'Saving the longest limit a bot may set failed.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
   return (
     <Card id={QUEUE_AUTOSTART_ANCHOR} className="scroll-mt-4 space-y-3" aria-labelledby="queue-autostart-title">
       <div className="space-y-1">
@@ -137,6 +241,9 @@ export function QueueAutostartPanel() {
         </p>
       </div>
 
+      {/* obj 904936: the other two places autonomy is set. Links only. */}
+      <AutonomyLinks current="workspace" />
+
       {error && <Alert tone="alarm">{error}</Alert>}
 
       {!state ? (
@@ -146,6 +253,34 @@ export function QueueAutostartPanel() {
         </div>
       ) : (
         <>
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="bot-cap-default" className="text-xs text-fg-3">Longest limit a bot may set, all workspaces (minutes)</label>
+            <Input
+              id="bot-cap-default"
+              size="sm"
+              className="w-24"
+              type="number"
+              min={1}
+              max={24 * 60}
+              step={1}
+              inputMode="numeric"
+              placeholder="Not set"
+              value={defaultCapDraft ?? ''}
+              onChange={e => setDefaultCapDraft(e.target.value)}
+              disabled={busy !== null}
+              aria-label="Longest time limit a bot may set in minutes, all workspaces"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void saveDefaultCap()}
+              disabled={busy !== null || (defaultCapDraft ?? '').trim() === defaultCapLabel(state)}
+              loading={busy === 'default-bot-cap'}
+            >
+              Save
+            </Button>
+            <span className="text-xs text-fg-3">A workspace's own value below overrides this.</span>
+          </div>
           <ul className="divide-y divide-line rounded-md border border-line" aria-label="Queue auto-start by workspace">
             {rows.map(ws => {
               const on = byWorkspace.get(ws)
@@ -154,6 +289,9 @@ export function QueueAutostartPanel() {
               const draft = drafts[ws] ?? ''
               const dirty = draft.trim() !== minutesLabel(ws, state).trim()
               const savingTimeLimit = busy === `${ws}:time-limit`
+              const botCap = state.bot_time_limit_caps?.[ws]
+              const capDraft = capDrafts[ws] ?? ''
+              const capDirty = capDraft.trim() !== capLabel(ws, state).trim()
               return (
                 <li key={ws} className="flex flex-col gap-1.5 px-3 py-1.5">
                   <div className="flex min-h-[44px] flex-wrap items-center gap-2">
@@ -202,12 +340,62 @@ export function QueueAutostartPanel() {
                       <span className="text-xs text-fg-3">(from the global default)</span>
                     )}
                   </div>
+                  <div className="flex flex-wrap items-center gap-2 pb-1">
+                    <label htmlFor={`bot-cap-${ws}`} className="text-xs text-fg-3">Longest limit a bot may set (minutes)</label>
+                    <Input
+                      id={`bot-cap-${ws}`}
+                      size="sm"
+                      className="w-24"
+                      type="number"
+                      min={1}
+                      max={24 * 60}
+                      step={1}
+                      inputMode="numeric"
+                      placeholder="Not set"
+                      value={capDraft}
+                      onChange={e => setCapDrafts(prev => ({ ...prev, [ws]: e.target.value }))}
+                      disabled={busy !== null}
+                      aria-label={`Longest time limit a bot may set in minutes for ${labelOf(ws)}`}
+                    />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => void saveBotCap(ws)}
+                      disabled={busy !== null || !capDirty}
+                      loading={busy === `${ws}:bot-cap`}
+                    >
+                      Save
+                    </Button>
+                    {botCap?.source === 'default_cap' && (
+                      <span className="text-xs text-fg-3">Bots may set up to {botCap.minutes} min (all workspaces)</span>
+                    )}
+                    {botCap?.source === 'time_limit' && (
+                      <span className="text-xs text-fg-3">Bots may set up to {botCap.minutes} min (the job time limit)</span>
+                    )}
+                    {(!botCap || botCap.source === 'none') && (
+                      <span className="text-xs text-fg-3">Bots cannot set a limit until one of these is saved</span>
+                    )}
+                  </div>
                 </li>
               )
             })}
           </ul>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-fg-3">
+            <Switch
+              checked={state.time_limit_auto_continue?.enabled === true}
+              onChange={next => void saveAutoContinue(next)}
+              disabled={busy !== null}
+              aria-label="Continue a card cut off by its time limit, all workspaces"
+            />
+            <span>
+              Continue a card cut off by its time limit when its branch has work, all workspaces. A card is continued at most{' '}
+              {state.time_limit_auto_continue?.max_continues ?? 2} times, each time with one more run of its own time limit, so it can run up to{' '}
+              {(state.time_limit_auto_continue?.max_continues ?? 2) + 1} times its limit in total.
+            </span>
+          </div>
           <p className="text-xs text-fg-3">
-            Cards bots start on their own are stopped after this many minutes, counted across every attempt.
+            Cards bots start on their own are stopped after this many minutes, counted across every attempt. A bot may give
+            a card its own, shorter limit when it files it; the second field lets it ask for up to that many minutes instead.
           </p>
           <p className="text-xs text-fg-3">
             At most {state.max_concurrent} auto-started cards run at once ({state.in_flight} running now). A new card waits{' '}

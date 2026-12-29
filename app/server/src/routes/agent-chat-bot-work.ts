@@ -25,6 +25,7 @@ import { Router, type Response } from 'express'
 import type { AuthRequest } from '../middleware/auth.js'
 import { getDb } from '../db/index.js'
 import { findAgent, listAgents } from '../services/agent-chat/engine.js'
+import { callerMayUseAgent } from './agent-chat-access.js'
 import { buildBotActivity, buildBotActivityRun, buildBotStatus, buildBotWork, type BotViewer } from '../services/agent-chat/bot-work.js'
 
 const router: Router = Router()
@@ -44,7 +45,7 @@ function refuseApiKey(req: AuthRequest, res: Response): boolean {
 
 function botOr404(req: AuthRequest, res: Response): { slug: string; name: string } | null {
   const a = findAgent(String(req.params.slug))
-  if (!a) {
+  if (!a || !callerMayUseAgent(req, a.slug, 'viewer')) {
     res.status(404).json({ error: `No bot "${req.params.slug}" on this install` })
     return null
   }
@@ -56,11 +57,18 @@ function failed(res: Response, what: string, err: unknown): void {
   res.status(500).json({ error: 'That did not load. Try again.' })
 }
 
+function workspaceParam(req: AuthRequest): string | null {
+  const raw = req.query.workspace
+  if (typeof raw !== 'string') return null
+  const ws = raw.trim()
+  return ws && ws !== 'all' ? ws : null
+}
+
 router.get('/bot-status', (req: AuthRequest, res) => {
   if (refuseApiKey(req, res)) return
   try {
-    const bots = listAgents().agents.map(a => ({ slug: a.slug, name: a.name }))
-    res.json(buildBotStatus(getDb(), bots, { viewer: viewerOf(req) }))
+    const bots = listAgents().agents.filter(a => callerMayUseAgent(req, a.slug, 'viewer')).map(a => ({ slug: a.slug, name: a.name }))
+    res.json(buildBotStatus(getDb(), bots, { viewer: viewerOf(req), workspace: workspaceParam(req) }))
   } catch (err) {
     failed(res, 'bot status', err)
   }
@@ -71,7 +79,7 @@ router.get('/agents/:slug/work', (req: AuthRequest, res) => {
   const bot = botOr404(req, res)
   if (!bot) return
   try {
-    res.json(buildBotWork(getDb(), bot, { viewer: viewerOf(req) }))
+    res.json(buildBotWork(getDb(), bot, { viewer: viewerOf(req), workspace: workspaceParam(req) }))
   } catch (err) {
     failed(res, 'bot work', err)
   }

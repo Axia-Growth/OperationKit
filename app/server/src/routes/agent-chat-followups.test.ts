@@ -102,15 +102,36 @@ describe('the follow-up line in the chat', () => {
     expect(bot.effective_tools).toContain('followups')
   })
 
-  it('GET messages carries the live state of each follow-up a line points at', async () => {
+  it('GET messages carries the live state of each follow-up a line points at, and never its note (obj 904928)', async () => {
     const f = seed(OWNER, 'check card 12 and report the PR')
     const r = await call('GET', `/agents/${SLUG}/messages`, { as: OWNER })
     expect(r.status).toBe(200)
     const line = (r.json.messages as Loose[]).find(m => m.tool_name === 'schedule_followup')
     expect(line.meta.followup_id).toBe(f.id)
+    // The line is the short status; the note the bot wrote for itself is not in the conversation at all.
+    expect(line.content).toMatch(/^Follow-up scheduled for \d\d:\d\d$/)
     expect(r.json.followups).toEqual([
-      expect.objectContaining({ id: f.id, status: 'pending', note: 'check card 12 and report the PR', due_at: '2026-11-18T12:10:00Z', thread_id: null }),
+      expect.objectContaining({ id: f.id, status: 'pending', due_at: '2026-11-18T12:10:00Z', thread_id: null }),
     ])
+    expect(JSON.stringify(r.json)).not.toContain('report the PR')
+    // The stored row and the person's follow-up log (the audit view) still have it.
+    expect((getDb().prepare("SELECT content FROM agent_chat_messages WHERE tool_name = 'schedule_followup'").get() as Loose).content).toContain('check card 12 and report the PR')
+    const log = await call('GET', `/agents/${SLUG}/followups`, { as: OWNER })
+    expect(log.json.followups[0].note).toBe('check card 12 and report the PR')
+  })
+
+  it('a follow-up that fired reads "Checking on card #N" in GET messages, with the card to link and no note (obj 904928)', async () => {
+    const db = getDb()
+    const cardId = Number(db.prepare(`INSERT INTO objectives (title, description, agent_context, workspace, created_by, status, origin) VALUES ('Fix it', 'd', 'general', 'operationkit', ?, 'working', 'manual')`).run(OWNER).lastInsertRowid)
+    const f = scheduleFollowup({ userId: OWNER, slug: SLUG, lane: MAIN_LANE, workspace: 'operationkit', inMinutes: 10, note: 'card_read and restart the card once', cardId, whenCardChanges: true, hop: 1, now: NOW })
+    const raw = `Follow-up #${f.id} fired early (card #${cardId} changed): card_read and restart the card once`
+    addMessage(OWNER, SLUG, { role: 'tool', content: raw, provider: null, model: null, tool_name: 'followup_wake', meta: { kind: 'followup_fired', ok: true, followup_id: f.id } })
+    const r = await call('GET', `/agents/${SLUG}/messages`, { as: OWNER })
+    const line = (r.json.messages as Loose[]).find(m => m.tool_name === 'followup_wake')
+    expect(line.content).toBe(`Checking on card #${cardId}`)
+    expect(line.meta).toMatchObject({ kind: 'followup_fired', followup_id: f.id, objective_id: cardId })
+    expect(JSON.stringify(r.json)).not.toContain('restart the card once')
+    expect((db.prepare("SELECT content FROM agent_chat_messages WHERE tool_name = 'followup_wake'").get() as Loose).content).toBe(raw)
   })
 
   it('Cancel: the person cancels their own waiting follow-up, once', async () => {

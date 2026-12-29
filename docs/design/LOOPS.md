@@ -232,7 +232,7 @@ you" and shows it separately.
 
 ### 5.1 REST (`routes/loops.ts`, mounted at `/api/loops`)
 
-Callers: a person (cookie), or an agent key (the Command Center connector). Reads need `board:read`;
+Callers: a person (cookie), or an agent key (the Operation Kit connector). Reads need `board:read`;
 bot writes need `board:write`. The **acting bot** for a write is server-derived inside the product:
 the chat bot running the turn (chat tools), or the bot of the High Agency wake or card wake (internal
 routes). An agent key is NOT a bot identity (`bot-authorization.ts`: never infer a bot from a key
@@ -274,7 +274,7 @@ Jailed sessions reach `/api/internal/*` only through `CARD_SESSION_ROUTES`
   in its workspace. Another bot's loop is a 403. `internal-api-gate.card-session.test.ts` must list
   them.
 
-### 5.3 Command Center connector (MCP) and chat tools
+### 5.3 Operation Kit connector (MCP) and chat tools
 
 The same nine operations, as MCP tools in `routes/agent-mcp.ts` (each a loopback call to the REST
 route above, so the REST guard is the one permission check) and as chat tools in a new
@@ -536,7 +536,9 @@ event.
 
 ### 10.3 Bot writes
 
-- Only the owner bot changes the loop (links, helpers, handoff, complete). Helpers post updates only.
+- Only the owner bot changes the loop (helpers, handoff, complete, moving or unlinking any card). Since obj 902860 a
+  helper also files new cards into the loop and links cards that are its own, and unlinks only a card it linked
+  itself. Being a helper opens no workspace, tool, secret or connector.
 - The acting bot is derived by the server (§5.1); a connector key must name it with `as_bot`, which
   is checked, never trusted.
 - Every write checks: the bot is installed and enabled, `botMayUseWorkspace(slug, loop.workspace)`,

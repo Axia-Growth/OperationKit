@@ -170,12 +170,19 @@ export function heartbeatSessionLease(db: Database, leaseKey: string, objectiveI
 /**
  * Refresh the heartbeat for EVERY live lease an objective holds (both its identity
  * and parent-title keys). The state-poller calls this each tick for working non-PR
- * objectives — keyless so callers don't have to reconstruct the keys.
+ * objectives — keyless so callers don't have to reconstruct the keys. (Called for
+ * every working card since obj 715699.)
  */
 export function heartbeatSessionLeasesForObjective(db: Database, objectiveId: number): void {
+  // obj 904957: leases are released the moment a card leaves `working`
+  // (ensureClaimReleaseOnStopTriggers in branch-lease.ts). A card that goes back to
+  // `working` inside its still-running session never passes the spawn chokepoint,
+  // so its own released rows are taken back here, as the heartbeat used to revive
+  // its merely stale ones. A row another card acquired has a different
+  // objective_id and is never touched.
   db.prepare(
-    `UPDATE session_leases SET heartbeat_at = datetime('now')
-       WHERE objective_id = ? AND released_at IS NULL`,
+    `UPDATE session_leases SET heartbeat_at = datetime('now'), released_at = NULL
+       WHERE objective_id = ?`,
   ).run(objectiveId)
 }
 

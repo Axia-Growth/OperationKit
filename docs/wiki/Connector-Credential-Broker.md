@@ -62,9 +62,38 @@ a transcript does not work through the public proxy. Every request re-reads the 
   `gmail_create_draft`; everyone else is `read_and_drafts`. A read-only (AI reviewer) session gets no Google
   tools. No send, no event insert. A JSON-RPC batch is capped at 20 messages.
   Mail and calendar text comes back inside an untrusted-content frame (boundary 19).
+  **Mode `search_and_read_only` (obj 902821):** Gmail query search and thread read and
+  nothing else: `gmail_search` (the query goes to Gmail as written: `after:`, `before:`,
+  `from:`, `to:`, `newer_than:`, free text, `OR`, quoted phrases), `gmail_read_thread`
+  (every message's headers and plain-text body; HTML-only mail is stripped on the server)
+  and `gmail_read_message`. No draft tool, no Calendar, Drive, Docs, Sheets, Slides or
+  Forms. Every other call (send, delete, trash, label, archive, settings, a draft) is
+  refused by name at dispatch with `GMAIL_READ_ONLY`, before any Google request, and the
+  Gmail client used for the two tools passes only a `GET` on `messages` / `threads`. A
+  card gets the mode only when its bot's pack has `gmailSearchRead` (a code constant;
+  today `example-client-success` only), the pack is `drafts_only`, and a grant names that
+  bot, the card's workspace and ONE mailbox that is the card owner's connected address.
+  Grants are data: settings row `google_search_read_grants` or env
+  `CC_GOOGLE_SEARCH_READ_GRANTS`, a JSON array of `{"bot","workspace","mailbox"}`; unset
+  or malformed = no grant. No table, no migration, no new OAuth scope. While a grant
+  applies that bot has no draft tool in that workspace; removing it restores
+  `drafts_only`. The two search tools exist in no other mode. Code:
+  `services/google-search-read-grants.ts`.
 - **Workspace MCP** — `POST|DELETE /mcp/:slug` relays to a server connected in the
   card's workspace and adds its token on the host. `GET` is 405 (no SSE stream through
   the relay). Legacy-SSE servers cannot be relayed and are not offered to sessions.
+
+## Who may use it: scoped bots and "All agents" (obj 902823, obj 904885)
+
+A card of a scoped bot (`EXAMPLE_BOT_PACKS` in `services/bot-session-scope.ts`) gets GitHub or Google
+only when the connector is on the bot's OWN pack (else `bot_scope`) AND the owner's "Who can use it"
+rule covers the bot: the list names it (slug or a pack alias), or the rule is **All agents** (no list).
+All agents counts for the connectors in `EVERYONE_RULE_COVERS_SCOPED_BOTS` (`services/connector-guard.ts`):
+GitHub since obj 902823, Google since obj 904885 (owner decision #2187). Google keeps the pack's own mode
+(`drafts_only` stays drafts only). `settings.connector_access_default_deny='1'` makes the bot need to be
+named again for both. Card spawn, the session broker, card access preflight, the decision Connect buttons
+(`services/decision-access.ts`) and `access_exceptions` in `GET /api/connectors` all read this one rule.
+A list that leaves the bot out is `no_grant`; for Google the worker sees `GOOGLE_WORKSPACE_ABSENT_REASON=access_rule`.
 
 ## Inside the session
 

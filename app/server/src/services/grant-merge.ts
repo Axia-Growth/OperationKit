@@ -47,6 +47,7 @@
  * Every refusal returns a code + a sentence and writes an `approval_denied`
  * delegation audit row; nothing is merged and the card does not move.
  */
+import { reviewVerdictShown, runStopOf, type RunStopInput } from '../../../shared/run-stop.js'
 import type { Objective } from '@operationkit/shared'
 import { updateBehindBranch } from './grant-merge-update-branch.js'
 import { decideAutoMerge } from './auto-merge.js'
@@ -231,12 +232,19 @@ export function precheckGrantMerge(card: GrantMergeCard, reserved: readonly Rese
   }
   // Reuse the auto-merge rules for project-type and verdict; CI/mergeability are
   // supplied as passing here because they are checked live afterwards.
+  // obj 904958: a card the runner stopped (time limit, cost limit) was not
+  // reviewed. Its verdict is read through the shared stop rule, so a stored
+  // `pass` under a stop never opens this gate, and the refusal says why.
+  const stop = runStopOf(card as RunStopInput)
+  if (stop && reviewVerdictShown(card as RunStopInput) !== 'fail') {
+    return refuse(409, 'review_not_passed', `Card #${card.id} has no passing AI review: ${stop.text} Nothing was merged and the card was not closed.`)
+  }
   const policy = decideAutoMerge({
     enabled: true,
     hasPr: true,
     prNumber: Number(card.pr_number),
     harnessStatus: 'success',
-    reviewVerdict: (card.ai_review_verdict ?? null) as 'pass' | 'fail' | 'blocked' | null,
+    reviewVerdict: reviewVerdictShown(card as RunStopInput),
     objectiveType: card.type,
     unsafe: false,
     moneyPath: false,

@@ -46,6 +46,16 @@ import { Select } from '../ui/Select'
        and the confirmation names exactly what was saved.
      - "No workspace it may wake in" offers the grant right here, then retries. */
 
+/** The plain explanation shown at the top of the section (Oz fix 7/8, obj 904181). People asked
+    whether High Agency is like "bypass permissions". It is not: it is a schedule. */
+export const HIGH_AGENCY_EXPLAINER = {
+  title: 'A scheduled wake-up, not a permission',
+  lines: [
+    'High Agency wakes this agent on a schedule, from once a night (level 1) to every hour (level 10). On each wake it checks its open work, moves stuck work forward or asks you a decision, and when nothing is open it looks for the next useful thing to do.',
+    'It does not change what the agent is allowed to do. It can only use the access it already has. How much it may do without asking (Full access, Full Auto, approvals) is set by the autonomy level above.',
+  ],
+} as const
+
 /** "EST" / "EDT" for an IANA zone, falling back to the zone name. */
 function tzShort(tz: string): string {
   try {
@@ -118,6 +128,7 @@ export function HighAgencySection({
   isAdmin,
   accessVersion = 0,
   onAccessChanged,
+  onSaved,
 }: {
   agent: Pick<ChatAgentInfo, 'slug' | 'name'>
   isAdmin: boolean
@@ -125,6 +136,8 @@ export function HighAgencySection({
   accessVersion?: number
   /** Called after this section granted a workspace inline, so Workspace access can re-read. */
   onAccessChanged?: () => void
+  /** Called after a save, so the Autonomy level above (which counts scheduled wakes) re-reads. */
+  onSaved?: () => void
 }) {
   const [info, setInfo] = useState<HighAgencyInfo | null>(null)
   const [workspaces, setWorkspaces] = useState<string[]>([])
@@ -240,6 +253,7 @@ export function HighAgencySection({
       const what = before ? describeHighAgencyChanges(before, after) : []
       const state = after.enabled ? `On at level ${after.level} (${wakesADay(after.level)})` : 'Off'
       setNotice(`Saved High Agency${what.length ? `: ${what.join(', ')}` : ''}. ${state}. Nothing else on this page changed.`)
+      onSaved?.()
     } catch (e) {
       const offer = grantOfferFrom(e)
       if (offer) setGrantOffer(offer)
@@ -313,6 +327,12 @@ export function HighAgencySection({
         >
           {!info ? '…' : info.enabled ? (paused ? 'On · paused' : `On · level ${info.level}`) : 'Off'}{isAdmin && dirty ? ' · unsaved changes' : ''}
         </span>
+      </div>
+      <div className="flex flex-col gap-1 rounded-md border border-line bg-surface-0 px-3 py-2.5" data-testid="high-agency-explainer">
+        <p className="text-sm font-medium text-fg-0">{HIGH_AGENCY_EXPLAINER.title}</p>
+        {HIGH_AGENCY_EXPLAINER.lines.map(line => (
+          <p key={line} className="text-xs leading-relaxed text-fg-2">{line}</p>
+        ))}
       </div>
       <p className="text-xs text-fg-2">
         On each wake this agent runs its area like an owner: it orients on its objectives and data, closes out the cards it owns first, then picks at most one next project and runs it to done — or says nothing is worth doing and stops. No busywork. Each wake is a board card this agent works, on its own model. Off by default.
@@ -445,7 +465,7 @@ export function HighAgencySection({
                 ))}
               </div>
             ) : (
-              <p className="text-xs">Workspace access is the section above this one on this page.</p>
+              <p className="text-xs">Open the Workspace access tab in this agent’s Settings to grant workspace access.</p>
             )}
           </div>
         </Alert>

@@ -92,8 +92,8 @@ beforeEach(() => {
     calls.push({ url, method, body })
     const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } })
     if (url === '/api/agent-chat/agents') return json({ agents: [AGENT], demo: false, providers: { anthropic: true }, default_provider: 'anthropic' })
-    if (url.endsWith('/messages') && method === 'GET') return json(serverThread)
-    if (url.endsWith('/messages') && method === 'POST') {
+    if (url.split('?')[0].endsWith('/messages') && method === 'GET') return json(serverThread)
+    if (url.split('?')[0].endsWith('/messages') && method === 'POST') {
       const text = String(body?.text ?? '')
       if (!finishFirstTurn && !serverThread.turn?.running) {
         // The first message starts a turn: the request stays open until released.

@@ -37,6 +37,7 @@ export const AGENT_SCOPES = [
   'secrets:use',
   'agents:admin',
   'board:decide',
+  'agents:chat',
 ] as const
 export type AgentScope = (typeof AGENT_SCOPES)[number]
 
@@ -76,6 +77,41 @@ export const AGENT_SCOPE_DESCRIPTIONS: Record<AgentScope, string> = {
   // obj 902336: a decision is the person's signature. Never in the default set,
   // never granted by a migration: a person ticks it per key in Settings.
   'board:decide': 'Lets this key answer decisions as you (Needs you). Each answer must quote what you said, and is recorded as this key',
+  // obj 903028 (multiplayer phase 7): never in the default set. Messages a chat
+  // agent you may use, as you; shown to the agent as your tool, never your own words.
+  'agents:chat': 'Lets this key message chat agents you can use and read the threads it started. The agent sees it as your tool, never as you, and it can never approve anything',
+}
+
+/**
+ * The plain name of each scope (obj 904933): what Settings and the consent page
+ * show instead of the raw code. The raw scope stays in a tooltip. The type
+ * makes a new scope without a name a compile error, and plain-names.test.ts
+ * fails on one too.
+ */
+export const AGENT_SCOPE_NAMES: Record<AgentScope, string> = {
+  'board:read': 'Read cards',
+  'board:write': 'Create and edit cards',
+  'board:start': 'Start work on cards',
+  'board:cancel': 'Retire cards',
+  'board:done': 'Mark cards done',
+  'board:delete': 'Delete cards',
+  'vault:read': 'Read Context',
+  'vault:write': 'Write to Context',
+  'board:secrets_request': 'Ask for a secret on a card',
+  'secrets:use': 'Use saved secrets in outside calls',
+  'agents:admin': 'Turn bots\' own wakes on and off',
+  'board:decide': 'Answer decisions as you',
+  'agents:chat': 'Message your chat agents for you',
+}
+
+/**
+ * The plain name of a scope, or the raw text when the scope is not one this
+ * build knows (an older or newer server), so nothing is ever hidden.
+ */
+export function plainScopeName(scope: string): string {
+  return Object.prototype.hasOwnProperty.call(AGENT_SCOPE_NAMES, scope)
+    ? AGENT_SCOPE_NAMES[scope as AgentScope]
+    : scope
 }
 
 /**
@@ -84,6 +120,7 @@ export const AGENT_SCOPE_DESCRIPTIONS: Record<AgentScope, string> = {
  */
 export const AGENT_SCOPE_WARNINGS: Partial<Record<AgentScope, string>> = {
   'board:decide': 'Lets this key answer decisions as you. Only tick it for an assistant you trust to quote your instruction every time.',
+  'agents:chat': 'Lets this key talk to your chat agents for you. Teammates on a Team agent see it as your tool. Only tick it for an assistant you trust.',
 }
 
 /**

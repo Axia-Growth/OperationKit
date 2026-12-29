@@ -1,4 +1,4 @@
-# Command Center: DigitalOcean → OVHcloud Rise-4 migration runbook
+# Operation Kit: DigitalOcean → OVHcloud Rise-4 migration runbook
 
 > **Setting up a NEW install?** Follow [docs/RECOMMENDED-STACK.md](../RECOMMENDED-STACK.md) instead. This page is the
 > runbook we used to move our own, older install from a DigitalOcean droplet to an OVH Rise-4. It is kept for its
@@ -236,7 +236,7 @@ bash scripts/install-disk-cleanup-cron.sh           # every 6h at :25
 bash scripts/migrate/verify.sh --new-ip <ovh-ip> --test-card
 ```
 
-It asks for a `cc_live_` key with input hidden (create one in **Settings → You → API key**). The key reaches curl through a 600 temp file, never argv or the log.
+It asks for a `cc_live_` key with input hidden (create one in **Settings → API & MCP → API key**). The key reaches curl through a 600 temp file, never argv or the log.
 
 - [ ] `command-center`, `litellm`, `litellm-db` running/healthy; local `/api/health`; LiteLLM liveliness
 - [ ] **Board loads**: the HTTPS `/` returns the SPA shell, and `app/client/dist/index.html` is present

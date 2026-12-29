@@ -53,12 +53,16 @@ vi.mock('../context/nav', () => ({ useNavigate: () => navigate }))
 
 const { BoardCardDrawer, buildCardTimeline, needsYouReasonText, timelineTime } = await import('./BoardCardDrawer')
 const { LOOP_EXPLAINER } = await import('../components/ui')
+const { toast } = await import('../components/ui/Toaster')
+const { flushStatusMoves, pendingStatusMove, undoStatusMove } = await import('../lib/undoableStatus')
 
 const settle = () => act(async () => { await new Promise(r => setTimeout(r, 0)) })
 const drawer = () => document.querySelector<HTMLElement>('[data-testid="card-drawer"]')!
 const buttonByText = (t: string) => Array.from(document.querySelectorAll('button')).find(b => b.textContent?.trim() === t) ?? null
 
 afterEach(async () => {
+  flushStatusMoves()
+  toast.dismiss()
   await cleanup()
   loop = { id: 12, title: 'PR chores, end to end' }
   navigate.mockReset()
@@ -87,10 +91,10 @@ describe('BoardCardDrawer (obj 902312)', () => {
   it('has a "Part of this loop" section with the one sentence, linking to the loop', async () => {
     await open()
     const section = drawer().querySelector<HTMLElement>('[data-testid="part-of-this-loop"]')!
-    expect(section.textContent).toContain('Part of this loop')
+    expect(section.textContent).toContain('Part of this goal')
     expect(section.textContent).toContain('PR chores, end to end')
     expect(section.textContent).toContain(LOOP_EXPLAINER)
-    expect(LOOP_EXPLAINER).toBe('A loop is one goal a bot owns from start to finish. This card is one step of it.')
+    expect(LOOP_EXPLAINER).toBe('A goal is one thing, small or large, that a bot keeps moving until a person signs it off. This card is one step of it.')
     const link = section.querySelector('a')!
     expect(link.getAttribute('href')).toBe('/loops/12')
     await click(link)
@@ -118,7 +122,7 @@ describe('BoardCardDrawer (obj 902312)', () => {
     expect(text.some(t => t.includes('Update-branch step · Done') && t.includes('Card #902201'))).toBe(true)
   })
 
-  it('Send back and Mark done move the card; Mark done is the accent button', async () => {
+  it('Send back and Mark done wait behind Undo; Mark done is the accent button (obj 904934)', async () => {
     const h = await open()
     const done = buttonByText('Mark done')!
     const back = buttonByText('Send back')!
@@ -127,9 +131,24 @@ describe('BoardCardDrawer (obj 902312)', () => {
     // The primary move is the last footer button (far right), Send back before it.
     const footer = Array.from(drawer().querySelectorAll('footer button')).map(b => b.textContent?.trim())
     expect(footer.slice(-2)).toEqual(['Send back', 'Mark done'])
+
+    // Send back, then Undo: nothing was sent, the buttons work again.
     await click(back)
-    expect(h.onChangeStatus).toHaveBeenCalledWith(902197, 'working')
-    await click(done)
+    await settle()
+    expect(h.onChangeStatus).not.toHaveBeenCalled()
+    expect(pendingStatusMove(902197)?.label).toBe('Send back')
+    expect(buttonByText('Mark done')?.hasAttribute('disabled')).toBe(true)
+    await act(async () => { undoStatusMove(902197) })
+    flushStatusMoves()
+    expect(h.onChangeStatus).not.toHaveBeenCalled()
+    expect(buttonByText('Mark done')?.hasAttribute('disabled')).toBe(false)
+
+    // Mark done, no Undo: sent once when the window ends.
+    await click(buttonByText('Mark done'))
+    await settle()
+    expect(h.onChangeStatus).not.toHaveBeenCalled()
+    await act(async () => { flushStatusMoves() })
+    expect(h.onChangeStatus).toHaveBeenCalledTimes(1)
     expect(h.onChangeStatus).toHaveBeenCalledWith(902197, 'done')
   })
 
@@ -149,20 +168,33 @@ describe('BoardCardDrawer (obj 902312)', () => {
   })
 
   it('a refused move shows the error in the drawer instead of an unhandled rejection (obj 902470)', async () => {
+    // Reopen is sent at once (no Undo window), so its refusal lands in the drawer.
     const onChangeStatus = vi.fn(() => Promise.reject(new Error('Card is locked by a running review')))
-    await open({ onChangeStatus })
-    await click(buttonByText('Mark done'))
+    await open({ onChangeStatus, objective: { ...card, status: 'done' } as Objective })
+    await click(buttonByText('Reopen'))
     await settle()
-    expect(onChangeStatus).toHaveBeenCalledWith(902197, 'done')
+    expect(onChangeStatus).toHaveBeenCalledWith(902197, 'working')
     const err = drawer().querySelector('[data-testid="drawer-move-error"]')
     expect(err?.getAttribute('role')).toBe('alert')
     expect(err?.textContent).toContain('Card is locked by a running review')
     // The buttons are usable again.
+    expect(buttonByText('Reopen')?.hasAttribute('disabled')).toBe(false)
+  })
+
+  it('a Mark done the server refuses after the Undo window is reported in a toast (obj 904934)', async () => {
+    const onChangeStatus = vi.fn(() => Promise.reject(new Error('Card is locked by a running review')))
+    await open({ onChangeStatus })
+    await click(buttonByText('Mark done'))
+    await settle()
+    await act(async () => { flushStatusMoves() })
+    await settle()
+    expect(onChangeStatus).toHaveBeenCalledWith(902197, 'done')
+    expect(JSON.stringify(toast.toasts().filter(t => t.type === 'error'))).toContain('Card is locked by a running review')
     expect(buttonByText('Mark done')?.hasAttribute('disabled')).toBe(false)
   })
 
   it('a card in the orange lane says why it needs you', async () => {
-    await open({ objective: { ...card, ai_review_verdict: 'fail' } as Objective })
+    await open({ objective: { ...card, bot_owner: null, bot_owner_name: null, ai_review_verdict: 'fail' } as Objective })
     const d = drawer()
     expect(d.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('needs')
     expect(d.querySelector('[data-testid="drawer-needs-you"]')?.textContent).toContain('The AI review failed')

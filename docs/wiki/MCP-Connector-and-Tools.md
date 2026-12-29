@@ -7,7 +7,7 @@ This is the concrete form of the "bring your own agent" claim (see [Why Own Your
 ## What it is
 
 A single MCP server at `POST /api/mcp` on your OperationKit instance: knowledge base **and** board, one connector.
-Every call authenticates with a `cc_live_…` key. Use a **named agent key** (Settings → You → Agent keys), one per
+Every call authenticates with a `cc_live_…` key. Use a **named agent key** (Settings → API & MCP → Agent keys), one per
 agent. Its scopes and workspace allowlist bind every tool exactly as they bind the REST API, because each tool call
 is re-issued to the REST route it wraps with the same key. On the legacy full-access key the connector is
 read-only. Write tools need a named key, so one connector shared by several agents can't hand all of them full
@@ -51,6 +51,8 @@ its key's scopes allow. Every write answers with a one-line confirmation plus th
 If the agent reports zero tools from the connector, the most common cause is the custom `Authorization` header not saving, or the agent not being reopened in a fresh session after the connector was added. If a call 403s, the key's workspace scope doesn't include the content being asked for — that's the connector correctly inheriting the same scoping the REST API would enforce, not a bug.
 
 **Never share one key across two agents or paste a key into an agent's instruction text** — each key already carries its own workspace scope, and a leaked key is a workspace-wide read exposure until it's revoked.
+
+**Hosted agents (Claude.ai, ChatGPT)** cannot send a custom header. Give them only the URL: they connect over OAuth and you approve the workspaces and permissions on a consent screen. It is off by default; an admin turns it on in Settings → API & MCP → Connected apps. See [MCP OAuth](./MCP-OAuth).
 
 ## What this is not
 

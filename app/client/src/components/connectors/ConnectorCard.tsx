@@ -6,7 +6,7 @@
  * server accepts it, then it is cleared. Nothing the server returns contains
  * one, and nothing here renders one.
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ConnectorAccess, ConnectorStatus, ConnectorSummary } from '@operationkit/shared'
 import { ChevronDown } from 'lucide-react'
 import { Alert, Badge, Button, Card, Field, Input } from '../ui'
@@ -29,6 +29,21 @@ function accessSummary(a: ConnectorAccess): string {
   return `Used by ${agents} in ${ws}${delegated}`
 }
 
+/**
+ * Bots the saved rule does not reach (obj 902823), so "all agents" is never
+ * shown without the bots it leaves out. Null when the rule means what it says.
+ */
+export function accessExceptionText(c: Pick<ConnectorSummary, 'name' | 'access_exceptions'>): string | null {
+  const ex = c.access_exceptions ?? []
+  const names = (reason: string) => ex.filter(e => e.reason === reason).map(e => e.name).join(', ')
+  const offList = names('bot_scope')
+  const unnamed = names('no_grant')
+  const parts: string[] = []
+  if (offList) parts.push(`Not ${offList}: ${c.name} is not on the agent's own connector list, so this rule cannot give it.`)
+  if (unnamed) parts.push(`Not ${unnamed} until picked by name: "All agents" does not cover ${c.name} for them.`)
+  return parts.length ? parts.join(' ') : null
+}
+
 export interface ConnectorActions {
   /** Resolves true when the server accepted it (or sent the browser off to sign in). */
   connect: (id: string, fields?: Record<string, string>) => Promise<boolean>
@@ -46,7 +61,10 @@ export function ConnectorCard({
   agents,
   workspaces,
   isAdmin = false,
+  openAccess = false,
 }: {
+  /** obj 905149: opened from a Needs access banner: start with "Who can use it" open and in view. */
+  openAccess?: boolean
   connector: ConnectorSummary
   actions: ConnectorActions
   agents: { value: string; label: string }[]
@@ -55,7 +73,13 @@ export function ConnectorCard({
 }) {
   const [fields, setFields] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState<'connect' | 'check' | 'disconnect' | null>(null)
-  const [showAccess, setShowAccess] = useState(false)
+  const [showAccess, setShowAccess] = useState(openAccess)
+  const accessRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!openAccess) return
+    setShowAccess(true)
+    accessRef.current?.scrollIntoView?.({ block: 'center' })
+  }, [openAccess])
   const [showWizard, setShowWizard] = useState(false)
   const connected = c.status.state !== 'not_connected'
   const hasGuidedWizard = c.auth_path === 'oauth_guided' && c.oauth_setup !== null
@@ -101,6 +125,13 @@ export function ConnectorCard({
           {connected ? (
             <div className="space-y-4">
               {c.status.error && <Alert tone="alarm" title={c.status.error} />}
+              {/* obj 902591: connected, but the grant lacks something agents need
+                  (e.g. Google Forms). One button re-runs the connector's sign-in. */}
+              {c.status.reconnect && !c.status.error && (
+                <Alert tone="amber" title={c.status.reconnect.label} data-testid={`connector-${c.id}-reconnect`}>
+                  {c.status.reconnect.reason}
+                </Alert>
+              )}
               <dl className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
                 <div>
                   <dt className="text-xs uppercase tracking-eyebrow text-fg-3">Connected as</dt>
@@ -122,6 +153,16 @@ export function ConnectorCard({
                 </div>
               </dl>
               <div className="flex flex-wrap gap-2">
+                {c.status.reconnect && c.connect.kind === 'oauth' && c.available && (
+                  <Button
+                    variant="primary"
+                    loading={busy === 'connect'}
+                    disabled={busy !== null}
+                    onClick={() => run('connect', () => actions.connect(c.id))}
+                  >
+                    {c.status.reconnect.label}
+                  </Button>
+                )}
                 {c.can_check && (
                   <Button
                     loading={busy === 'check'}
@@ -202,7 +243,7 @@ export function ConnectorCard({
           />
         )}
 
-        <div className="border-t border-line-soft">
+        <div ref={accessRef} className="border-t border-line-soft" data-testid={`connector-access-section-${c.id}`}>
           <button
             type="button"
             aria-expanded={showAccess}
@@ -213,6 +254,11 @@ export function ConnectorCard({
             <span>
               <span className="block text-sm font-medium text-fg-0">Who can use it</span>
               <span className="block text-xs text-fg-3">{accessSummary(c.access)}</span>
+              {accessExceptionText(c) && (
+                <span className="mt-0.5 block text-xs text-warning" data-testid={`connector-access-exceptions-${c.id}`}>
+                  {accessExceptionText(c)}
+                </span>
+              )}
             </span>
             <ChevronDown aria-hidden="true" className={`h-4 w-4 shrink-0 text-fg-3 transition-transform duration-fast ease-out ${showAccess ? 'rotate-180' : ''}`} />
           </button>

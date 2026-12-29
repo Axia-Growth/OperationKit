@@ -10,6 +10,8 @@ import {
   type Workspace,
 } from '@operationkit/shared'
 import { useObjectives } from '../hooks/useObjectives'
+import { subscribeServerMessages } from '../hooks/useWebSocket'
+import { NEEDS_YOU_CHANGED_EVENT } from '../components/decisions/DecisionQA'
 import { useSlashSearch } from '../hooks/useSlashSearch'
 import { useIsBoardMobile } from '../hooks/useMediaQuery'
 import { useAuth } from '../context/AuthContext'
@@ -42,12 +44,15 @@ import { SessionViewer } from '../components/SessionViewer'
 import { ObjectiveModal } from '../components/ObjectiveModal'
 import { ObjectiveSearchPanel } from '../components/lazy-overlays'
 import { NewWorkflowDialog } from '../components/jobs/NewWorkflowDialog'
-import { Button, StatusChip, Tabs } from '../components/ui'
+import { Button, StatusChip, Tabs, Tooltip } from '../components/ui'
 import { PreviewCard } from './PreviewCard'
 import { NeedsYouTriageBar } from '../components/NeedsYouTriageBar'
+import { useNeedsYouTotal } from '../components/decisions/useNeedsYouTotal'
+import { NeedsYouPartsStrip } from '../components/decisions/NeedsYouPartsStrip'
 import { pruneSelection, toggleSelection } from '../lib/triage'
 import { ColumnScroller } from './ColumnScroller'
 import { BoardCardDrawer } from './BoardCardDrawer'
+import { BoardStatus } from './BoardStatus'
 
 interface PreviewBoardProps {
   /** Selected org slugs. Empty = All organizations. */
@@ -57,7 +62,7 @@ interface PreviewBoardProps {
 /** Empty-lane copy (polish F8): a calm line about what lands here, instead
  *  of a blank strip under the lane header. */
 const LANE_EMPTY: Record<BoardLane, { title: string; description: string }> = {
-  planning: { title: 'Nothing waiting to start', description: 'Press New and describe the outcome you want. Cards wait here until a session starts.' },
+  planning: { title: 'Nothing waiting to start', description: 'Press New card and describe the outcome you want. Cards wait here until a session starts.' },
   working: { title: 'Nothing running', description: 'Cards a bot is working on show up here.' },
   needs: { title: 'Nothing needs you', description: 'Cards a bot is stuck on, or that ask you to decide, land here.' },
   ready: { title: 'Nothing to review', description: 'Finished work waits here for you to look at it.' },
@@ -119,6 +124,14 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
   })()
   const modalWorkspace: Workspace = effectiveOrg ?? 'all'
   const wsKey = workspaces.slice().sort().join(',')
+
+  // obj 904952: the ONE Needs-you total (decisions + cards to sign off +
+  // goals to close) — the same number the sidebar, Goals page and
+  // Notifications show. Replaces this header's own "N need you" / "N to
+  // review" lane counts (obj 900669's header==lane invariant no longer
+  // applies: the header now agrees across every screen instead, see the
+  // obj 904952 PR description for the tradeoff).
+  const { total: needsYouTotal, parts: needsYouParts } = useNeedsYouTotal(effectiveOrg)
 
   const [assigneeSel, setAssigneeSel] = useState<string[]>(
     () => loadAssigneeSelection(wsKey || 'all') ?? defaultAssigneeSelection(user?.username)
@@ -216,6 +229,19 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
     // "could not load" state, and Retry loads both again.
     if (!loading && !loadError && !doneLoaded && !doneLoading) loadMoreDone()
   }, [loading, loadError, doneLoaded, doneLoading, loadMoreDone])
+
+  // L-27 A5: keep Board's orange Needs you lane in sync when open decisions change.
+  useEffect(() => {
+    const onDecision = () => { void reload() }
+    window.addEventListener(NEEDS_YOU_CHANGED_EVENT, onDecision)
+    const off = subscribeServerMessages(msg => {
+      if ((msg as { type?: string }).type === 'decisions_changed') void reload()
+    })
+    return () => {
+      window.removeEventListener(NEEDS_YOU_CHANGED_EVENT, onDecision)
+      off()
+    }
+  }, [reload])
 
   const { childrenByParent, topLevel } = useMemo(() => {
     const live = groupObjectives(scopeObjectives(objectives, workspaces))
@@ -383,9 +409,10 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
         aria-label={LANE_META[lane].label}
         className={mobile
           ? 'cc-ws-col min-h-0 w-full flex-1 overflow-hidden'
-          // Five lanes share the width (all five fit at 1440); below ~256px each the
-          // strip scrolls sideways with the ColumnScroller arrows.
-          : 'cc-ws-col max-h-full w-[256px] max-w-[360px] flex-1 shrink-0 overflow-hidden'}
+          // Lanes share the width, 288px at the narrowest (obj 904934: was 256px,
+          // which squeezed titles); below that the strip scrolls sideways with
+          // the ColumnScroller arrows.
+          : 'cc-ws-col max-h-full w-[288px] max-w-[360px] flex-1 shrink-0 overflow-hidden'}
       >
         {/* Header text sits on the same left edge as the card text below:
             the list's px-2 + the card's 1px border + its px-3 (polish F4). */}
@@ -395,17 +422,21 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
             <h2 className="text-label text-primary">{LANE_META[lane].label}</h2>
             <LaneCount lane={lane} count={cards.length} />
             {waitsOnPerson && cards.length > 0 && !triageMode && (
-              <Button
-                size="xs"
-                variant="ghost"
-                onClick={() => setTriageMode(true)}
-                data-testid="triage-toggle"
-                title="Select cards that wait on you to approve, reassign or dismiss them in a batch"
-                leftIcon={<ListChecks className="h-3.5 w-3.5" aria-hidden="true" />}
-                className="-my-1 ml-auto text-secondary"
-              >
-                Select
-              </Button>
+              // obj 904935: the name says WHICH lane ("Select cards in Needs you");
+              // the tip (hover and keyboard focus) says what selecting is for.
+              <Tooltip content="Select cards here to mark done, reassign or dismiss them together" type="description">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setTriageMode(true)}
+                  data-testid="triage-toggle"
+                  aria-label={`Select cards in ${LANE_META[lane].label}`}
+                  leftIcon={<ListChecks className="h-3.5 w-3.5" aria-hidden="true" />}
+                  className="-my-1 ml-auto text-secondary"
+                >
+                  Select
+                </Button>
+              </Tooltip>
             )}
           </div>
         </div>
@@ -473,7 +504,7 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* ── One-line board header (obj 900666) ─────────────────────────────
           Project ▾ and Owner ▾ on the left, Search / Archive / New on the
           right — everything on one line, then the board. The organization is
@@ -483,14 +514,22 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
           rows (filters, then actions), so the top bar + this header took ~140px
           before the first card. The filters now scroll sideways in their own
           strip (its right edge fades, so it reads as scrollable); the actions
-          stay pinned on the right. */}
+          stay pinned on the right.
+          obj 902678: that strip now holds up to `lg`, and the two counts wait for
+          `md`: at 669px (an unfolded foldable held upright) the row was wider
+          than the page and New was cut off at the right edge. */}
+      {/* obj 902749: container-queried header (.board-header-box in index.css) so
+          labels, counts and filter-strip overflow respond to the BOARD PANE width
+          rather than the window width (sidebar open or safe-area insets active on
+          unfolded foldables and landscape phones never clip "+ New"). */}
+      <div className="board-header-box shrink-0">
       <div
         data-testid="board-header"
         className="flex flex-nowrap items-center gap-2 border-b border-line px-3 py-2 sm:px-4"
       >
         <div
           data-testid="board-filters"
-          className="-my-1 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-1 pr-4 [mask-image:linear-gradient(to_right,#000_calc(100%-24px),transparent)] [scrollbar-width:none] sm:flex-none sm:overflow-visible sm:pr-0 sm:[mask-image:none] [&::-webkit-scrollbar]:hidden"
+          className="board-header-filters -my-1 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-1 pr-4 [mask-image:linear-gradient(to_right,#000_calc(100%-24px),transparent)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
         <ProjectFilterBar
           projects={projects}
@@ -515,91 +554,85 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
         </div>
 
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          {/* obj 900669 / 902312 — each count is its lane's own length (same
-              array, same filters), so the header can never disagree with the
-              lanes. Needs you is orange, Ready for review is violet. Cards with
-              an agent still running on them sit in Working (boardColumnOf). */}
-          {grouped.needs.length > 0 && (
-            <span
-              data-testid="board-needs-you-count"
-              className="hidden items-center gap-1 whitespace-nowrap text-caption text-secondary sm:inline-flex"
-            >
-              <span className="font-mono font-semibold text-sig-needs-text">{grouped.needs.length}</span>
-              need you
-            </span>
-          )}
-          {grouped.ready.length > 0 && (
-            <span
-              data-testid="board-ready-count"
-              className="hidden items-center gap-1 whitespace-nowrap text-caption text-secondary sm:inline-flex"
-            >
-              <span className="font-mono font-semibold text-sig-review-text">{grouped.ready.length}</span>
-              to review
-            </span>
-          )}
-          <span
-            className="hidden items-center gap-1.5 whitespace-nowrap text-xs text-fg-3 lg:inline-flex"
-            title={connectionState === 'connected' ? 'Live updates on' : 'Live updates paused'}
-          >
-            <span
-              aria-hidden="true"
-              className={`h-1.5 w-1.5 rounded-full ${
-                connectionState === 'connected' ? 'bg-[color:var(--ok-verify)]'
-                  : connectionState === 'reconnecting' ? 'bg-[color:var(--ok-amber)]'
-                  : 'bg-[color:var(--ok-alarm)]'
-              }`}
-            />
-            {connectionState === 'connected' ? '' : connectionState === 'reconnecting' ? 'Reconnecting… · ' : 'Disconnected · '}
-            {loadError
-              ? 'Cards not loaded'
-              : filteredTopLevel.length === topLevel.length
-              ? `${topLevel.length} cards`
-              : `${filteredTopLevel.length} of ${topLevel.length} cards`}
-          </span>
+          {/* obj 904952: the shared Needs-you total (decisions + cards to sign
+              off + goals to close) — the same number on every screen. */}
+          <NeedsYouPartsStrip
+            total={needsYouTotal}
+            parts={needsYouParts}
+            workspace={effectiveOrg}
+            testIdPrefix="board-needs-you"
+            className="board-header-count whitespace-nowrap text-caption text-secondary"
+          />
+          {/* obj 904935: "to review", the live-updates dot and the card count
+              moved behind one quiet status menu; only "need you" stays loud.
+              Its Need you row repeats the shared total above (obj 904952), so
+              the menu and the header never show two different numbers. */}
+          <BoardStatus
+            needs={needsYouTotal}
+            ready={grouped.ready.length}
+            shown={filteredTopLevel.length}
+            total={topLevel.length}
+            connectionState={connectionState}
+            loadError={!!loadError}
+          />
           {/* The ONE card search. It is not the top bar's "Jump to" (⌘K),
               which goes to pages; this one finds cards — so it says so. */}
           {/* Header actions are all Button sm (32px), so New (primary, no
               visible border) is the same height as its neighbours (polish F4). */}
-          <Button
-            size="sm"
-            onClick={() => setSearchOpen(true)}
-            aria-label="Search cards"
-            title={`Search cards — every stage, including done. Press /. (To go to a page, use Jump to ${commandPaletteShortcut()} in the top bar.)`}
-            leftIcon={<Search className="h-4 w-4" />}
-          >
-            <span className="hidden md:inline">Search cards</span>
-            <kbd className="hidden font-mono text-xs text-fg-3 md:inline">/</kbd>
-          </Button>
-          <Button
-            size="sm"
-            onClick={() => navigate('/archive')}
-            aria-label="Archive"
-            title="Full done / retired library"
-            leftIcon={<Archive className="h-4 w-4" />}
-          >
-            <span className="hidden md:inline">Archive</span>
-          </Button>
-          {orgRecords.length > 0 && (
+          {/* obj 904935: each tip shows on hover AND on keyboard focus (the native
+              title= showed on hover only), and names the button when a narrow
+              header hides its text. */}
+          <Tooltip content={`Search cards in every stage, including done. Press /. To go to a page, use Search ${commandPaletteShortcut()} in the sidebar.`} type="description" side="bottom">
             <Button
               size="sm"
-              onClick={() => setWorkflowOpen(true)}
-              title="New workflow: describe a goal and a builder agent drafts and self-tests it"
-              aria-label="New workflow"
-              data-testid="board-new-workflow"
-              leftIcon={<Workflow className="h-4 w-4" />}
+              onClick={() => setSearchOpen(true)}
+              aria-label="Search cards"
+              leftIcon={<Search className="h-4 w-4" aria-hidden="true" />}
             >
-              <span className="hidden md:inline">Workflow</span>
+              <span className="board-header-label">Search cards</span>
+              <kbd className="board-header-label font-mono text-xs text-fg-3">/</kbd>
             </Button>
+          </Tooltip>
+          <Tooltip content="Archive: every done and retired card" type="description" side="bottom">
+            <Button
+              size="sm"
+              onClick={() => navigate('/archive')}
+              aria-label="Archive"
+              leftIcon={<Archive className="h-4 w-4" aria-hidden="true" />}
+            >
+              <span className="board-header-label">Archive</span>
+            </Button>
+          </Tooltip>
+          {orgRecords.length > 0 && (
+            <Tooltip content="New workflow: describe a goal and a builder agent drafts and tests it" type="description" side="bottom">
+              <Button
+                size="sm"
+                onClick={() => setWorkflowOpen(true)}
+                aria-label="New workflow"
+                data-testid="board-new-workflow"
+                leftIcon={<Workflow className="h-4 w-4" aria-hidden="true" />}
+              >
+                <span className="board-header-label">Workflow</span>
+              </Button>
+            </Tooltip>
           )}
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={handleNewObjective}
-            leftIcon={<Plus className="h-4 w-4" />}
-          >
-            New
-          </Button>
+          {/* obj 904935: the button says what it makes. On a very narrow pane
+              (under 340px, a folded cover screen) the words give way to the
+              plus alone; the name still says "New card" and the tip says what it does. */}
+          <Tooltip content="Create a new card" type="description" side="bottom">
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={handleNewObjective}
+              aria-label="New card"
+              data-testid="board-new-card"
+              leftIcon={<Plus className="h-4 w-4" aria-hidden="true" />}
+            >
+              <span className="board-header-new-label">New card</span>
+            </Button>
+          </Tooltip>
         </div>
+      </div>
       </div>
       {error && !loadError && (
         <div className="border-b border-line px-4 py-1.5 text-xs text-[color:var(--ok-alarm)]">{error}</div>
@@ -653,7 +686,7 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
       )}
       {isMobile ? (
         // Phone (Figma 38:395): one lane at a time under a tab row.
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <Tabs
             label="Board lanes"
             items={columns.map(l => ({ key: l, label: LANE_META[l].short, count: grouped[l].length }))}
@@ -667,7 +700,7 @@ export function PreviewBoard({ workspaces }: PreviewBoardProps) {
           </Tabs>
         </div>
       ) : (
-        <ColumnScroller className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-3 sm:p-4">
+        <ColumnScroller className="relative flex min-h-0 min-w-0 flex-1 gap-3 overflow-x-auto overscroll-x-contain p-3 sm:p-4">
           {columns.map(lane => renderLane(lane, false))}
         </ColumnScroller>
       )}

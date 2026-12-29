@@ -27,7 +27,9 @@ The tools exist only in a chat turn (and in a follow-up turn, which is one). A c
 1. The drain (host only, every 15 seconds and once at boot) claims the row.
 2. It re-checks that the follow-up may still run (see "Dropped" below).
 3. It runs `engine.runTurn`: the same function a typed message runs, in the same chat (main conversation or the side thread it was set in), for the same person.
-4. The chat gets one line "Follow-up #N fired: <note>" and then the bot's answer.
+4. The chat gets one short status line ("Checking on card #N", linked to the card, or "Running a scheduled check") and then the bot's answer. The stored row still holds "Follow-up #N fired: <note>" for the bot's later turns; the person is not shown the note (obj 904928).
+
+**A person's message always goes first (obj 904928).** If a message the person typed is waiting in the same chat when a follow-up comes due, the follow-up stands aside: the person's message runs as its own turn, and the follow-up fires once on a later tick (about 30 seconds on). If a follow-up is already running when the person writes, their message is the very next turn, ahead of any other follow-up or wake that is due. Standing aside is not an attempt, so nothing is lost or run twice. The same rule covers bot-reply wakes and card wakes (`backgroundTurnMustYield` in `engine.ts`).
 
 The model is handed the bot's own note and, with `card_id`, the card's current status, PR link, title and latest result. The note and the card text reach it inside untrusted-content frames (`docs/security/untrusted-content.md`, row 14).
 
@@ -40,13 +42,13 @@ If a turn is already running in that chat, the follow-up waits 30 seconds and tr
 - **Limits.** At most 5 follow-ups wait in one chat (`settings.bot_followups_max_pending`). A follow-up turn may schedule another, but a chain stops after 6 in a row without a message from the person (`settings.bot_followups_max_hops`); the bot is then told to say it has stopped and why. Both are read at point of use, no restart.
 - **Restart safe.** A follow-up is a database row. One that came due while the server was down fires once on the first drain after boot. One the server died in the middle of is taken back when its 15-minute lease runs out (three attempts at most).
 - **Dropped, and logged,** when: the bot was deleted, the bot no longer has the `followups` tool, the person no longer exists, the side thread was closed or deleted, the chat was cleared, or the chat would no longer run in the workspace the follow-up was set in (the bot or the person lost it).
-- **The note is stored text.** `bot_followups` is in `SCRUBBED_TABLES`, so a secret-shaped value is redacted before it is stored. The note is shown to the person.
+- **The note is stored text.** `bot_followups` is in `SCRUBBED_TABLES`, so a secret-shaped value is redacted before it is stored. The note is not shown in the conversation (obj 904928); the person can read it on the bot's Activity tab.
 
 Kill switch: `settings.bot_followups_enabled = '0'` hides the tools and parks the drain. Waiting follow-ups stay as they are.
 
 ## What the person sees
 
-- In the chat: **Follow-up scheduled for HH:MM: <note>** with **Cancel**. After it ran, was cancelled or was dropped, the same line says so and has no button.
+- In the chat: **Follow-up scheduled for HH:MM** (with the card linked when it is about one) and **Cancel**. The note text is not shown. After it ran, was cancelled or was dropped, the same line says so and has no button.
 - On the bot's **Activity** tab: "Follow-ups in your chat", the person's own follow-ups with that bot (waiting, ran, cancelled, dropped, failed).
 - In the install activity log: `metadata.kind` = `bot_followup_scheduled`, `bot_followup_fired`, `bot_followup_cancelled`, `bot_followup_dropped`, `bot_followup_failed`, `bot_followup_refused`.
 

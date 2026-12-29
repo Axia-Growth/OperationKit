@@ -3,6 +3,7 @@
  * Verdict parse, screenshot upload, cap-out, watchdog force-route, harness status,
  * PR-linkage sweep, and pollAIReviewSessions. The worker poll loop stays in the facade.
  */
+import { handBackReviewToOwnerBot } from './review-handback.js'
 import fs from 'fs'
 import path from 'path'
 import { execFile } from 'child_process'
@@ -33,6 +34,7 @@ import { evaluateAutoMerge } from './auto-merge.js'
 import { holdForOpenPr } from './pr-merge-hold.js'
 
 import { kickStandingMerge } from './standing-merge.js'
+import { kickDeliveryLoop } from './delivery-loop/sweep.js'
 import { TRANSCRIPT_DIR } from '../config.js'
 import { deriveWorktreeBranchName } from './branch-scope.js'
 import { appendTranscriptSync, readReviewShotSync } from './jail-path-guard.js'
@@ -84,9 +86,10 @@ import { readCiTestEvidence } from './reviewer-ci-evidence.js'
 import type { ExecFn as CiExecFn } from './ci-green-gate-decide.js'
 import {
   decideUnverifiableNext, isUnverifiableRetrySession, noteUnverifiableHandoff, retryUnverifiableReview,
+  retryPartialPassReview, isPartialPassRetrySession,
   type RetryResult,
 } from './reviewer-unverifiable-retry.js'
-import { decidePassOverFail, type PassOverFailDecision } from './verdict-stickiness.js'
+import { carryUncheckedFails, decidePassOverFail, partialPassNextStep, type PassOverFailDecision } from './verdict-stickiness.js'
 
 /**
  * obj 902428: the `gh` runner for the CI-as-test-evidence read. A test that
@@ -382,10 +385,30 @@ export function escalateCapOut(
     console.error(`[state-poller] Failed to log activity for cap-out on obj ${obj.id}:`, err)
   }
 
-  // Telegram escalation — fire and forget; the warning event is the fallback.
-  void sendTelegram(
-    `Objective #${obj.id} ("${obj.title}") capped out of AI review: ${reasonText}. Spend $${spend.toFixed(2)} — needs human review.`
-  )
+  // obj 902837: a bot's card goes back to its OWNER BOT (re-run the worker with
+  // the findings, give its own independent review, or request a fresh one), not
+  // to the person. Only a card with no owner bot to wake escalates to a person.
+  const handback = handBackReviewToOwnerBot(obj.id, `AI review stopped on card #${obj.id}: ${reasonText}`, { db, key: `capout_${iteration}_${reason}` })
+  if (handback.woken) {
+    try {
+      db.prepare(
+        `INSERT INTO activity_log (project, workspace, objective_id, event_type, title, detail, metadata)
+         VALUES (?, ?, ?, 'decision', ?, ?, ?)`
+      ).run(
+        obj.project || 'unknown',
+        obj.workspace,
+        obj.id,
+        `Review rounds used up: handed to the owner bot ${handback.slug}, not to a person`,
+        `AI review stopped (${reasonText}). ${handback.slug} re-runs the worker with the findings, gives its own independent review, or requests a fresh one.`,
+        JSON.stringify({ kind: 'review_handback', reason, iteration, bot: handback.slug }),
+      )
+    } catch { /* the wake is what matters */ }
+  } else {
+    // Telegram escalation — fire and forget; the warning event is the fallback.
+    void sendTelegram(
+      `Objective #${obj.id} ("${obj.title}") capped out of AI review: ${reasonText}. Spend $${spend.toFixed(2)} — needs human review.`
+    )
+  }
 
   console.log(`[state-poller] Reviewer FAIL on objective ${obj.id} capped out (${reason}, spend $${spend.toFixed(2)}) → ${nextStatus}`)
 }
@@ -872,7 +895,26 @@ export async function pollAIReviewSessions(): Promise<void> {
         console.error(`[state-poller] prior review read failed for obj ${obj.id} (pass-over-fail check skipped):`, err)
       }
     }
-    const rowFindings = partialPass.hold ? `> ${partialPass.reason}\n\n${findings ?? ''}` : findings
+    // obj 902852 — a held partial pass gets ONE automatic full re-review (once
+    // per streak: the re-review's own result is never retried). It is started
+    // BEFORE the hold is written, while the card is still on the reviewer that
+    // just ended. Starting it lifts nothing: the row stored below keeps every
+    // unchecked criterion as `fail`, so only a review that marks each of them
+    // PASS can replace the fail.
+    let partialPassRetry: RetryResult | null = null
+    if (partialPass.hold) {
+      criteriaResultsToStore = carryUncheckedFails(criteriaResultsToStore, partialPass.unchecked)
+      if (!isPartialPassRetrySession(db, obj.id, obj.ai_review_session_id)) {
+        partialPassRetry = await retryPartialPassReview(db, obj, partialPass.unchecked, {
+          spawnReviewer: spawnReviewerSession,
+          stopSession: async (sid) => { await stopSession(sid) },
+          captureHead: (o, sid) => { void captureReviewHeadSha(db, o, sid) },
+        })
+      }
+    }
+    const rowFindings = partialPass.hold
+      ? `> ${partialPass.reason}\n> ${partialPassNextStep(!!partialPassRetry?.ok)}\n\n${findings ?? ''}`
+      : findings
 
     // Persist per-iteration review row. The reviewer was incremented to
     // `ai_review_iteration` when it was spawned, so that's the iteration this
@@ -991,10 +1033,17 @@ export async function pollAIReviewSessions(): Promise<void> {
       })
     }
 
-    if (partialPass.hold) {
+    if (partialPass.hold && partialPassRetry?.ok) {
+      // obj 902852 — the fail is kept (the review row above says so) and one
+      // full new review is already running on the card. Nothing to park.
+      console.warn(`[state-poller] Reviewer PASS on objective ${obj.id} did not re-check ${JSON.stringify(partialPass.unchecked)} from the earlier FAIL — fail kept, one automatic full re-review started`)
+    } else if (partialPass.hold) {
       // obj 901975 — partial pass over a fail. Keep the fail, park the card in
-      // review for a person (no worker bounce: nothing new was found wrong, the
-      // review just did not cover it), and make it loud.
+      // review (no worker bounce: nothing new was found wrong, the review just
+      // did not cover it), and make it loud. obj 902852: this is reached only
+      // when the automatic full re-review was partial too, or could not start;
+      // the findings say what to do next, and a new review may be asked for on
+      // the same commit (ai-review-backfill.ts `recheckKindFor`).
       runMachineStatusUpdate(
         db,
         "UPDATE objectives SET status = 'review', ai_review_verdict = 'fail', ai_review_findings = ?, updated_at = datetime('now') WHERE id = ?",
@@ -1055,6 +1104,9 @@ export async function pollAIReviewSessions(): Promise<void> {
       // without asking me each time" on. A no-op without such a grant; never
       // reads auto_merge_enabled. All guards are mergeUnderGrant's.
       if (passed.status === 'review') kickStandingMerge(passed.id)
+      // obj 902598: the delivery loop (independent review, guarded merge). A no-op
+      // while delivery_loop_enabled is off or off the host.
+      if (passed.status === 'review') kickDeliveryLoop(passed.id)
     } else if (unverifiableRetry?.ok) {
       // obj 902430: the reviewer could not check the work. That is its tooling,
       // not the work, so the card got ONE automatic re-review (same card, even
@@ -1065,9 +1117,13 @@ export async function pollAIReviewSessions(): Promise<void> {
       // the card — it waits in review to be checked again.
       // obj 902430: ...and it waits for its OWNER BOT (independent review), never
       // a person: the retry above is spent or could not start.
+      // obj 902852: with NO owner bot nobody would be woken, so that card is
+      // written as an ordinary `blocked` (no blocked_reason) and is the person's.
+      let handoffOwnerBot: string | null = null
       if (unverifiableBy.length > 0) {
         const failedRetry = unverifiableRetry && !unverifiableRetry.ok ? unverifiableRetry.detail : undefined
-        const { note } = noteUnverifiableHandoff(db, obj, unverifiableBy, failedRetry ? 'retry_failed' : 'retry_spent', failedRetry)
+        const { note, ownerBot } = noteUnverifiableHandoff(db, obj, unverifiableBy, failedRetry ? 'retry_failed' : 'retry_spent', failedRetry)
+        handoffOwnerBot = ownerBot
         findings = `${note}\n\n${findings ?? ''}`
       }
       let nextStatus: ObjectiveStatus = (obj.type === 'task' && delegatorParent == null && unverifiableBy.length === 0) ? 'done' : 'review'
@@ -1078,7 +1134,7 @@ export async function pollAIReviewSessions(): Promise<void> {
       // when the block is a dead preview HOST, not an app bug. Tag that distinctly so the
       // preview-infra-resurrect sweep can find it later without re-parsing findings prose.
       // Any other blocked reason (findings don't start with the marker) stays NULL.
-      const blockedReason = unverifiableBy.length > 0 ? 'reviewer-unverifiable'
+      const blockedReason = unverifiableBy.length > 0 ? (handoffOwnerBot ? 'reviewer-unverifiable' : null)
         : isPreviewInfraBlockedFindings(findings) ? 'preview-infra' : null
       const blockedWrite = runMachineStatusUpdate(
         db,

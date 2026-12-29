@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { render, cleanup, click } from '../../test/render'
 import { paintTheme } from '../../lib/theme'
 import { resetBotAvatars } from '../../lib/botAvatars'
@@ -171,9 +171,165 @@ describe('the loop page (§9.3)', () => {
     expect(text(inline[1])).toContain('Re-run the review or accept it?')
     expect([...needs.querySelectorAll('[data-testid="loop-needs-card"]')].map(x => x.getAttribute('data-card-id'))).toEqual(['902185'])
     expect(text(q(needs, 'loop-needs-card'))).toContain('Blocked')
-    // The CARDS section shows the same decision on the card's row, answerable there too.
+    // obj 904932: the CARDS section does not repeat it; the card's row links to the one above.
     const row = container.querySelector('[data-testid="loop-card"][data-card-id="902433"]')!
-    expect(row.querySelector('[data-testid="inline-decision"]')?.getAttribute('data-decision-id')).toBe('88')
+    expect(row.querySelector('[data-testid="inline-decision"]')).toBeNull()
+    expect(row.querySelector('[data-testid="loop-card-decision-link"]')?.getAttribute('data-decision-id')).toBe('88')
+  })
+
+  // obj 904932 (Operator's design review, 2026-12-22: on L-60 decision #2206 showed under Needs you AND under Cards).
+  describe('a decision is shown once (obj 904932)', () => {
+    const cardDec = () => openDecision({ id: 2206, objective_id: 902433, loop_id: null, briefing: { ...openDecision().briefing, question: 'Which scorecard layout?', context: 'Two drafts are ready.' } })
+    const withCardDecision = (ids: number[] = [2206]) => detail({ display_status: 'needs_you', status_label: 'Needs you', open_decisions: ids.length, decisions: [],
+      cards: [...detail().cards,
+        { ...detail().cards[1], id: 902433, title: 'Scorecard', status: 'review', group: 'needs_you', needs_you: ['decision'], decision_ids: ids, inherited_from: null, parent_id: null },
+      ] })
+
+    it('a goal with one open card decision renders it once, with a link on the card row', async () => {
+      serve(withCardDecision(), r => (/\/decisions\/2206$/.test(r.url) ? json(200, { decision: cardDec() }) : null))
+      const { container } = await mount()
+      await wait(0)
+      // Once on the whole page, and that one is under Needs you with its answer buttons.
+      const all = [...container.querySelectorAll('[data-testid="inline-decision"]')]
+      expect(all.map(x => x.getAttribute('data-decision-id'))).toEqual(['2206'])
+      expect(q(container, 'loop-needs-you')!.contains(all[0])).toBe(true)
+      expect(text(container).split('Which scorecard layout?')).toHaveLength(2)
+      expect([...all[0].querySelectorAll('[data-testid="inline-decision-option"]')].map(b => b.getAttribute('data-key'))).toEqual(['A', 'B'])
+      // The card row: a short link to the decision above, no second copy.
+      const row = container.querySelector('[data-testid="loop-card"][data-card-id="902433"]')!
+      const link = row.querySelector<HTMLAnchorElement>('[data-testid="loop-card-decision-link"]')!
+      expect(text(link)).toContain('Decision waiting')
+      expect(link.getAttribute('href')).toBe('#loop-decision-2206')
+      expect(link.getAttribute('title')).toBe('Which scorecard layout?')
+      const target = container.querySelector('#loop-decision-2206')!
+      expect(target.getAttribute('data-testid')).toBe('loop-decision')
+      expect(target.contains(all[0])).toBe(true)
+      // The link moves focus to the decision (and scrolls there in a browser).
+      await click(link)
+      expect(document.activeElement).toBe(target)
+    })
+
+    it('answering still works from the one place, and the link leaves with the decision', async () => {
+      let decided = false
+      serve(withCardDecision(), r => {
+        if (r.method === 'POST' && /\/decisions\/2206\/decide$/.test(r.url)) { decided = true; return json(200, { decision: { ...cardDec(), state: 'decided', chosen: 'A' }, outcome: 'delivered', outcome_text: 'Sent.', can_reopen: false }) }
+        if (/\/decisions\/2206$/.test(r.url)) return json(200, { decision: decided ? { ...cardDec(), state: 'decided', chosen: 'A' } : cardDec() })
+        return null
+      })
+      const { container } = await mount()
+      await wait(0)
+      await click(container.querySelector('[data-testid="loop-needs-you"] [data-testid="inline-decision-option"][data-key="A"]'))
+      await wait(0)
+      await wait(0)
+      expect(requests.find(r => r.method === 'POST')?.body).toEqual({ choice: 'A' })
+      expect(container.querySelector('[data-testid="inline-decision"]')).toBeNull()
+      expect(container.querySelector('[data-testid="loop-card-decision-link"]')).toBeNull()
+    })
+
+    it('a decision raised on the goal itself, with no card, still shows once', async () => {
+      const dec = openDecision()
+      serve(detail({ display_status: 'needs_you', open_decisions: 1, decisions: [{ id: 77, objective_id: null, loop_id: 12, created_at: null }] }), r => {
+        if (r.url.includes('/decisions?loop_id=12')) return json(200, { loop_id: 12, decisions: [dec] })
+        if (/\/decisions\/77$/.test(r.url)) return json(200, { decision: dec })
+        return null
+      })
+      const { container } = await mount()
+      await wait(0)
+      expect([...container.querySelectorAll('[data-testid="inline-decision"]')].map(x => x.getAttribute('data-decision-id'))).toEqual(['77'])
+      expect(container.querySelector('[data-testid="loop-card-decision-link"]')).toBeNull()
+    })
+
+    it('a decision the page could not read above is still shown once, answerable, on its card row', async () => {
+      // The page's own read fails; the card row then reads the decision itself, so there is one place to answer it.
+      let reads = 0
+      serve(withCardDecision(), r => {
+        if (!/\/decisions\/2206$/.test(r.url)) return null
+        reads += 1
+        return reads === 1 ? json(500, { error: 'boom' }) : json(200, { decision: cardDec() })
+      })
+      const { container } = await mount()
+      await wait(0)
+      await wait(0)
+      const all = [...container.querySelectorAll('[data-testid="inline-decision"]')]
+      expect(all.map(x => x.getAttribute('data-decision-id'))).toEqual(['2206'])
+      const row = container.querySelector('[data-testid="loop-card"][data-card-id="902433"]')!
+      expect(row.contains(all[0])).toBe(true)
+      expect([...all[0].querySelectorAll('[data-testid="inline-decision-option"]')].map(b => b.getAttribute('data-key'))).toEqual(['A', 'B'])
+      expect(row.querySelector('[data-testid="loop-card-decision-link"]')).toBeNull()
+    })
+
+    it('two decisions on one card: each shows once above and gets its own numbered link', async () => {
+      const second = { ...cardDec(), id: 2207, briefing: { ...cardDec().briefing, question: 'Ship it this week?' } }
+      serve(withCardDecision([2206, 2207]), r => {
+        if (/\/decisions\/2206$/.test(r.url)) return json(200, { decision: cardDec() })
+        if (/\/decisions\/2207$/.test(r.url)) return json(200, { decision: second })
+        return null
+      })
+      const { container } = await mount()
+      await wait(0)
+      expect([...container.querySelectorAll('[data-testid="inline-decision"]')].map(x => x.getAttribute('data-decision-id'))).toEqual(['2206', '2207'])
+      const links = [...container.querySelectorAll('[data-testid="loop-card-decision-link"]')]
+      expect(links.map(l => l.getAttribute('href'))).toEqual(['#loop-decision-2206', '#loop-decision-2207'])
+      expect(text(links[0])).toContain('Decision waiting (1 of 2)')
+    })
+  })
+
+  // obj 904932: the page leads with plain words; the goal the bots check against stays under Details.
+  describe('plain summary first, the full goal under Details (obj 904932)', () => {
+    const MACHINE_GOAL = 'One open PR on **operationkit** with `gate` green:\n- tests added\n- not merged'
+
+    it('leads with the stored plain summary; the full goal is still reachable under Details, rendered', async () => {
+      serve(detail({ goal: MACHINE_GOAL, plain_summary: 'Memory search gives **one** answer from one place.' }))
+      const { container } = await mount()
+      const lead = q(container, 'loop-plain-summary')!
+      expect(text(lead)).toBe('Memory search gives one answer from one place.')
+      expect(lead.getAttribute('data-source')).toBe('summary')
+      const details = q(container, 'loop-goal-details') as HTMLDetailsElement
+      expect(details.tagName).toBe('DETAILS')
+      expect(details.open).toBe(false)
+      expect(text(details.querySelector('summary'))).toContain('Details')
+      // The whole goal is there, as rendered markdown: no raw markers.
+      const full = q(details, 'loop-goal-full')!
+      expect(text(full)).toContain('One open PR on operationkit with gate green:')
+      expect(text(full)).toContain('tests added')
+      expect(text(full)).toContain('not merged')
+      expect(text(full)).not.toMatch(/\*\*|`/)
+      expect(full.querySelector('strong')?.textContent).toBe('operationkit')
+      expect(full.querySelector('code')?.textContent).toBe('gate')
+      // The lead line is before the Details in the goal card, and is not the machine goal.
+      expect(lead.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(text(lead)).not.toContain('PR')
+    })
+
+    it('a goal with no plain summary falls back to its title', async () => {
+      for (const plain_summary of [undefined, null, '', '   ']) {
+        serve(detail({ goal: MACHINE_GOAL, plain_summary }))
+        const { container } = await mount()
+        const lead = q(container, 'loop-plain-summary')!
+        expect(text(lead)).toBe('Knowledge base update')
+        expect(lead.getAttribute('data-source')).toBe('title')
+        expect(text(q(container, 'loop-goal-full'))).toContain('One open PR on operationkit')
+        await cleanup()
+      }
+    })
+
+    it('in review the full goal stays next to what was done, with the plain summary above it', async () => {
+      serve(detail({ state: 'review', display_status: 'review', status_label: 'Complete, waiting for review', goal: MACHINE_GOAL, plain_summary: 'Memory search gives one answer.', completed_at: '2026-12-04T10:00:00Z', completion_summary: 'Done.', completion_outcomes: [] }))
+      const { container } = await mount()
+      const goalCol = q(container, 'loop-review-goal')!
+      expect(text(q(goalCol, 'loop-plain-summary'))).toBe('Memory search gives one answer.')
+      expect(text(q(goalCol, 'loop-goal-full'))).toContain('One open PR on operationkit with gate green:')
+    })
+
+    it('a timeline update is shown in full with its markdown rendered', async () => {
+      const d = detail()
+      d.timeline.events[0] = { ...d.timeline.events[0], body: '**Store merged**; `ingest` next.' }
+      serve(d)
+      const { container } = await mount()
+      const body = q(container, 'loop-timeline-body')!
+      expect(text(body)).toBe('Store merged; ingest next.')
+      expect(body.querySelector('strong')?.textContent).toBe('Store merged')
+    })
   })
 
   it('answering inline uses the decide route and the item leaves Needs you at once (obj 902452)', async () => {
@@ -237,7 +393,7 @@ describe('the loop page (§9.3)', () => {
     await click(q(container, 'inline-decision-full'))
     const dialog = document.querySelector('[data-testid="loop-decision-dialog"]')!
     expect(text(dialog)).toContain('Also migrate the old notes?')
-    expect(text(dialog)).toContain('Loop: Knowledge base update')
+    expect(text(dialog)).toContain('Goal: Knowledge base update')
     // Decided ones.
     const attached = q(container, 'loop-decisions-attached')!
     expect([...attached.querySelectorAll('[data-testid="loop-decided"]')].map(x => x.getAttribute('data-decision-id'))).toEqual(['70'])
@@ -263,7 +419,7 @@ describe('the loop page (§9.3)', () => {
 })
 
 describe('the review view (§9.4)', () => {
-  const review = () => detail({
+  const review = (over: Partial<LoopDetail> = {}) => detail({
     state: 'review', display_status: 'review', status_label: 'Complete, waiting for review', completed_at: '2026-12-04T11:00:00Z',
     completion_summary: 'The event log is live and memory search reads it.',
     completion_outcomes: [
@@ -272,6 +428,7 @@ describe('the review view (§9.4)', () => {
     ],
     goal_changes: [{ id: 9, at: '2026-12-02T10:00:00Z', actor_type: 'bot', actor: 'operation-kit-dev', old_goal: 'Fix memory', new_goal: 'Memory search answers from the event log' }],
     cards: [detail().cards[0], { ...detail().cards[1], status: 'cancelled', group: 'cancelled' }],
+    ...over,
   })
 
   it('opens on the goal next to what was done, with warnings, above everything else', async () => {
@@ -295,10 +452,37 @@ describe('the review view (§9.4)', () => {
     expect(text(panel)).toContain('Shipped the event log.')
   })
 
+  it('lists a card still in review with its summary, and an opened card shows the verification strip (obj 902848)', async () => {
+    const verification = (id: number) => ({ objective_id: id, status: 'review', prs: [{ number: 77, url: 'https://github.com/acme/app/pull/77', repo: 'acme/app', title: 'The work', state: 'open', checks: { state: 'failed', failed: ['gate'], pending: [], merge_state: 'BLOCKED', checked_at: '2026-12-11T06:00:00Z' } }], review: { verdict: 'fail', findings: '[FAIL] The export button does nothing.', findings_truncated: false, pending: false, iteration: 1, head_sha: null }, artifact: { exists: true, preview: '# Delivered', truncated: false, size: 11, modified_at: null } })
+    const inReview = { ...detail().cards[1], id: 902181, title: 'Ingest', status: 'review', group: 'review' as const, final_summary: 'Opened PR 77, waiting for sign-off.' }
+    serve(review({ cards: [detail().cards[0], inReview] }), r => {
+      const m = r.url.match(/\/objectives\/(\d+)\/verification$/)
+      return m ? json(200, verification(Number(m[1]))) : null
+    })
+    const { container } = await mount()
+    const panel = q(container, 'loop-review')!
+    expect(text(q(panel, 'loop-review-card-counts'))).toBe('1 done · 0 cancelled · 1 ready for review')
+    const rows = [...panel.querySelectorAll('[data-testid="loop-review-card"]')]
+    expect(rows.map(r => r.getAttribute('data-card-status'))).toEqual(['review', 'done'])
+    expect(text(rows[0])).toBe('#902181 Ingest (ready for review)')
+    // Nothing is asked of GitHub until a card is opened.
+    expect(requests.some(r => r.url.includes('/verification'))).toBe(false)
+    await click(rows[0])
+    await wait(0)
+    await wait(0)
+    const open = q(panel, 'loop-review-card-detail')!
+    expect(text(open)).toContain('Opened PR 77, waiting for sign-off.')
+    expect(requests.filter(r => r.url.includes('/verification')).map(r => r.url)).toEqual(['/api/objectives/902181/verification'])
+    const strip = q(open, 'verification-strip')!
+    expect([...strip.querySelectorAll('[data-chip]')].map(c => c.textContent)).toEqual(['PR 77 open, not merged', '1 check failed', 'AI review failed', 'ARTIFACT.md'])
+    // Opened from the review panel, the proof is already unfolded.
+    expect(text(q(strip, 'verification-findings'))).toBe('[FAIL] The export button does nothing.')
+  })
+
   it('puts the goal and what was done side by side, with a summary line and the review footer (obj 902313)', async () => {
     serve(review())
     const { container } = await mount()
-    expect(text(q(container, 'loop-summary-line'))).toMatch(/^Operation Kit Dev marked this loop complete .* · 2 cards · started /)
+    expect(text(q(container, 'loop-summary-line'))).toMatch(/^Operation Kit Dev marked this goal complete .* · 2 cards · started /)
     const pill = q(container, 'loop-status-pill')!
     expect(text(pill)).toBe('Ready for review')
     expect(pill.querySelector('[data-tone]')!.getAttribute('data-tone')).toBe('review')
@@ -311,9 +495,9 @@ describe('the review view (§9.4)', () => {
     // The goal is in the panel, so the separate goal block is not repeated.
     expect(q(container, 'loop-goal')).toBeNull()
     const footer = q(container, 'loop-review-actions')!
-    expect(text(footer)).toContain('Closing moves the loop to Done. Its cards stay on the board.')
+    expect(text(footer)).toContain('Closing moves the goal to Done. Its cards stay on the board.')
     expect(text(q(footer, 'loop-review-send-back'))).toBe('Send back with a note')
-    expect(text(q(footer, 'loop-review-close'))).toBe('Close loop')
+    expect(text(q(footer, 'loop-review-close'))).toBe('Close goal')
     // Breadcrumb back to the feed.
     expect(container.querySelector('nav[aria-label="Breadcrumb"] a')!.getAttribute('href')).toBe('/loops')
   })
@@ -342,6 +526,60 @@ describe('the review view (§9.4)', () => {
     expect(post?.body).toEqual({ note: 'Looks right.' })
     expect(q(container, 'loop-review')).toBeNull()
     expect(text(q(container, 'loop-ended'))).toContain('Closed by operator')
+  })
+
+  it('Close loop offers "Also mark N review cards done", ticked by default, and lists the cards that stay open (obj 902832)', async () => {
+    const closeCards = {
+      eligible: [{ id: 902180, title: 'Event-log store', reasons: [] }, { id: 902181, title: 'Ingest', reasons: [] }],
+      held: [{ id: 902177, title: 'Memory redesign', reasons: ['its pull request is not merged'] }],
+    }
+    serve(review({ close_cards: closeCards }), r => {
+      if (r.method === 'POST' && r.url.endsWith('/loops/12/close')) return json(200, { ok: true, loop: { ...review(), state: 'closed' }, closed_cards: [902180, 902181], held_cards: closeCards.held })
+      return null
+    })
+    const { container } = await mount()
+    await click(q(container, 'loop-review-close'))
+    const modal = document.querySelector('[data-testid="loop-action-modal"]') as HTMLFormElement
+    const box = document.querySelector('[data-testid="loop-close-cards-checkbox"]') as HTMLInputElement
+    expect(box.checked).toBe(true)
+    expect(text(document.querySelector('[data-testid="loop-close-cards-option"]'))).toBe('Also mark 2 review cards done')
+    const held = text(document.querySelector('[data-testid="loop-close-held"]'))
+    expect(held).toContain('#902177 Memory redesign')
+    expect(held).toContain('its pull request is not merged')
+    await act(async () => { modal.requestSubmit() })
+    await wait(0)
+    await wait(0)
+    expect(requests.find(r => r.method === 'POST' && r.url.endsWith('/loops/12/close'))?.body).toEqual({ close_review_cards: true })
+  })
+
+  it('unticking the box closes the loop and leaves its cards alone (obj 902832)', async () => {
+    serve(review({ close_cards: { eligible: [{ id: 902180, title: 'Event-log store', reasons: [] }], held: [] } }), r => {
+      if (r.method === 'POST' && r.url.endsWith('/loops/12/close')) return json(200, { ok: true, loop: { ...review(), state: 'closed' }, closed_cards: [], held_cards: [] })
+      return null
+    })
+    const { container } = await mount()
+    await click(q(container, 'loop-review-close'))
+    const modal = document.querySelector('[data-testid="loop-action-modal"]') as HTMLFormElement
+    expect(text(document.querySelector('[data-testid="loop-close-cards-option"]'))).toBe('Also mark 1 review card done')
+    await click(document.querySelector('[data-testid="loop-close-cards-checkbox"]'))
+    expect((document.querySelector('[data-testid="loop-close-cards-checkbox"]') as HTMLInputElement).checked).toBe(false)
+    await act(async () => { modal.requestSubmit() })
+    await wait(0)
+    await wait(0)
+    expect(requests.find(r => r.method === 'POST' && r.url.endsWith('/loops/12/close'))?.body).toEqual({})
+  })
+
+  it('Send back shows no card checkbox, and a loop completed as an FYI says so (obj 902832)', async () => {
+    serve(review({ close_cards: { eligible: [{ id: 902180, title: 'Event-log store', reasons: [] }], held: [] } }))
+    const a = await mount()
+    await click(q(a.container, 'loop-review-send-back'))
+    expect(document.querySelector('[data-testid="loop-action-modal"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="loop-close-cards-option"]')).toBeNull()
+    await cleanup()
+    serve(detail({ state: 'closed', display_status: 'closed', status_label: 'Completed (FYI)', completion_kind: 'fyi' }))
+    const b = await mount()
+    expect(text(q(b.container, 'loop-fyi'))).toBe('Completed (FYI)')
+    expect(q(b.container, 'loop-review-close')).toBeNull()
   })
 
   it('a loop action tells the Feed, nav badge and strips (cc:loops-changed) (obj 902470)', async () => {
@@ -387,6 +625,100 @@ describe('the review view (§9.4)', () => {
     expect(q(container, 'loop-review-close')).toBeNull()
     expect(q(container, 'loop-review-send-back')).toBeNull()
     expect(text(q(container, 'loop-review-no-close'))).toContain('Only an admin of this workspace or the person who asked')
+  })
+})
+
+describe('Back to Loops on a closed or dropped loop (obj 902675)', () => {
+  const closed = (over: Partial<LoopDetail> = {}) => detail({
+    state: 'closed', display_status: 'closed', status_label: 'Closed',
+    closed_by: { id: 1, username: 'operator' }, closed_at: new Date().toISOString(), close_note: 'Looks right.',
+    viewer: { can_close: true, can_edit: true }, ...over,
+  })
+
+  function Where() {
+    const l = useLocation()
+    return <p data-testid="where">{l.pathname + l.search}</p>
+  }
+  async function mountFrom(entry: string | { pathname: string; state: unknown }, element = <LoopPage />) {
+    const r = await render(
+      <MemoryRouter initialEntries={[entry]}>
+        <Routes>
+          <Route path="/loops/:id" element={element} />
+          <Route path="*" element={<Where />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await wait(0)
+    await wait(0)
+    return r
+  }
+  const back = (c: ParentNode) => q(c, 'loop-back-to-feed') as HTMLButtonElement | null
+
+  it('a closed loop opened by its address shows Back to Loops beside Reopen, and it opens Loops', async () => {
+    serve(closed())
+    const { container } = await mountFrom('/loops/12')
+    const banner = q(container, 'loop-ended')!
+    expect(text(banner)).toContain('Closed by operator')
+    expect(text(banner)).toContain('Looks right.')
+    expect(text(back(banner))).toBe('Back to Goals')
+    // Reopen is still there, before the new button; the breadcrumb is kept.
+    expect(q(banner, 'loop-reopen-open')).not.toBeNull()
+    expect(container.querySelector('nav[aria-label="Breadcrumb"]')).not.toBeNull()
+    await act(async () => { back(banner)!.click() })
+    expect(text(q(container, 'where'))).toBe('/feed')
+  })
+
+  it('goes back to Loops with the filters it had when the loop was opened from it', async () => {
+    serve(closed())
+    const { container } = await mountFrom({ pathname: '/loops/12', state: { feedSearch: '?bot=legal&asked=me&loop=9&x=1' } })
+    await act(async () => { back(container)!.click() })
+    expect(text(q(container, 'where'))).toBe('/feed?bot=legal&asked=me')
+  })
+
+  it('right after Close loop the page shows Back to Loops', async () => {
+    let isClosed = false
+    const inReview = detail({ state: 'review', display_status: 'review', status_label: 'Ready for review', completion_summary: 'Done.', viewer: { can_close: true, can_edit: true } })
+    serve(inReview, r => {
+      if (r.method === 'POST' && r.url.endsWith('/loops/12/close')) { isClosed = true; return json(200, { ok: true, loop: closed() }) }
+      if (r.method === 'GET' && /\/loops\/12$/.test(r.url) && isClosed) return json(200, closed())
+      return null
+    })
+    const { container } = await mountFrom('/loops/12')
+    expect(back(container)).toBeNull()
+    await act(async () => { (q(container, 'loop-review-close') as HTMLButtonElement).click() })
+    await act(async () => { (document.querySelector('[data-testid="loop-action-modal"]') as HTMLFormElement).requestSubmit() })
+    await wait(0)
+    await wait(0)
+    expect(q(container, 'loop-review-actions')).toBeNull()
+    expect(text(back(container))).toBe('Back to Goals')
+  })
+
+  it('a dropped loop has it too, and a person who may not reopen still gets it', async () => {
+    serve(closed({ state: 'dropped', display_status: 'dropped', status_label: 'Dropped', viewer: { can_close: false, can_edit: false } }))
+    const { container } = await mountFrom('/loops/12')
+    expect(text(q(container, 'loop-ended'))).toContain('Dropped by operator')
+    expect(q(container, 'loop-reopen-open')).toBeNull()
+    expect(back(container)).not.toBeNull()
+  })
+
+  it('open and ready-for-review loops have no Back to Loops', async () => {
+    serve(detail())
+    const open = await mountFrom('/loops/12')
+    expect(q(open.container, 'loop-ended')).toBeNull()
+    expect(back(open.container)).toBeNull()
+  })
+
+  it('in the Feed drill-in it is the same Back as the header; in the side pane there is none', async () => {
+    serve(closed())
+    const onBack = vi.fn()
+    const drill = await mountFrom('/loops/12', <LoopPage id={12} onBack={onBack} />)
+    await act(async () => { back(drill.container)!.click() })
+    expect(onBack).toHaveBeenCalledTimes(1)
+    expect(q(drill.container, 'where')).toBeNull()
+    await cleanup()
+    const pane = await mountFrom('/loops/12', <LoopPage id={12} pane />)
+    expect(q(pane.container, 'loop-reopen-open')).not.toBeNull()
+    expect(back(pane.container)).toBeNull()
   })
 })
 
@@ -446,5 +778,79 @@ describe('Link cards for a person (§6)', () => {
     expect(q(container, 'loop-link-cards-open')).toBeNull()
     expect(q(container, 'loop-handoff-open')).toBeNull()
     expect(q(container, 'loop-drop-open')).toBeNull()
+  })
+})
+
+describe('Unstick (obj 902669)', () => {
+  const stuck = (over: Partial<LoopDetail> = {}) => detail({
+    display_status: 'stuck', status_label: 'Stuck', health: 'stuck', stuck_reason: 'no card is open and operation-kit-dev has done nothing on it for 67 hours',
+    can_unstick: true, unstick_stage: null, needs_person_reason: null, ...over,
+  })
+
+  it('a loop that is not stuck has no Unstick button', async () => {
+    serve(detail())
+    const { container } = await mount()
+    expect(q(container, 'loop-unstick')).toBeNull()
+    expect(q(container, 'loop-needs-person')).toBeNull()
+  })
+
+  it('a Stuck loop shows Unstick beside the reason; pressing it posts to /unstick, reloads and tells the Feed', async () => {
+    let pressed = false
+    const after = stuck({
+      unstick_stage: 'owner',
+      timeline: { events: [{ id: 9, loop_id: 12, at: '2026-12-08T10:00:00Z', actor_type: 'person', actor: '1', kind: 'unstick_wake', body: 'Woken to unstick: operation-kit-dev was asked to get this loop moving (Unstick was pressed).', meta: { bot: 'operation-kit-dev', trigger: 'button' } }], next_before: null },
+    })
+    serve(stuck(), r => {
+      if (r.method === 'POST' && r.url.endsWith('/loops/12/unstick')) {
+        pressed = true
+        return json(200, { ok: true, unstick: { stage: 'owner', bot: 'operation-kit-dev', reason: null, woken: true, message: 'operation-kit-dev was woken to unstick it.' }, loop: after })
+      }
+      if (pressed && r.method === 'GET' && /\/loops\/12$/.test(r.url)) return json(200, after)
+      return null
+    })
+    const { LOOPS_CHANGED_EVENT } = await import('../loops/loops-api')
+    let fired = 0
+    const onChange = () => { fired += 1 }
+    window.addEventListener(LOOPS_CHANGED_EVENT, onChange)
+    try {
+      const { container } = await mount()
+      expect(text(q(container, 'loop-stuck-reason'))).toContain('Stuck: no card is open')
+      const button = q(container, 'loop-unstick') as HTMLButtonElement
+      expect(text(button)).toBe('Unstick')
+      expect(q(container, 'loop-unstick-waking')).toBeNull()
+      await click(button)
+      await wait(0)
+      await wait(0)
+      const post = requests.find(r => r.method === 'POST' && r.url.endsWith('/loops/12/unstick'))
+      expect(post).toBeTruthy()
+      expect(fired).toBe(1)
+      // The page now says the bot was woken, and the timeline records who pressed.
+      expect(text(q(container, 'loop-unstick-waking'))).toContain('Operation Kit Dev was woken to unstick this goal')
+      const item = container.querySelector('[data-testid="loop-timeline-item"][data-kind="unstick_wake"]')
+      expect(text(item)).toContain('Pressed Unstick: operation-kit-dev woken to unstick')
+      expect(text(item)).toContain('(Unstick was pressed)')
+    } finally {
+      window.removeEventListener(LOOPS_CHANGED_EVENT, onChange)
+    }
+  })
+
+  it('a loop no bot could take reads Needs you with the reason, and offers to try again', async () => {
+    serve(stuck({
+      display_status: 'needs_you', status_label: 'Needs you', unstick_stage: 'person',
+      needs_person_reason: 'no bot could take this loop: its owner bot operation-kit could not be woken (operation-kit has card wakes switched off), and there is no fallback bot for the operationkit workspace.',
+    }))
+    const { container } = await mount()
+    const note = q(container, 'loop-needs-person')!
+    expect(text(note)).toContain('This goal needs you.')
+    expect(text(note)).toContain('operation-kit has card wakes switched off')
+    expect(text(note.querySelector('[data-testid="loop-unstick"]'))).toBe('Try Unstick again')
+    expect(container.querySelectorAll('[data-testid="loop-unstick"]')).toHaveLength(1)
+  })
+
+  it('a viewer who may not act on the loop sees the reason but no button', async () => {
+    serve(stuck({ viewer: { can_close: false, can_edit: false } }))
+    const { container } = await mount()
+    expect(q(container, 'loop-stuck-reason')).toBeTruthy()
+    expect(q(container, 'loop-unstick')).toBeNull()
   })
 })

@@ -117,7 +117,7 @@ function Divider({ seg }: { seg: Extract<ThreadSegment, { type: 'divider' }> }) 
   const relayed = !!seg.sender && seg.sender.kind !== 'owner' && seg.sender.kind !== 'member'
   return (
     <div className="my-1 flex flex-col items-end gap-1">
-      {seg.sender && <SenderTag sender={seg.sender} />}
+      {seg.sender && <SenderTag sender={seg.sender} body={seg.text} />}
       <div
         className={relayed
           ? 'overflow-hidden break-words rounded-lg border border-line bg-surface-2 px-4 py-3 text-base leading-relaxed text-fg-1'

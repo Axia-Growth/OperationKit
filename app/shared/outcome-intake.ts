@@ -76,6 +76,13 @@ export interface OutcomeProposal {
    * apply to these cards. Default empty = every saved rule applies.
    */
   skip_rule_ids: number[]
+  /**
+   * obj 902704: an open loop (owned by the proposing bot, in this proposal's
+   * workspace) this outcome attaches to on approval, instead of opening a new
+   * one. Checked against the live loop at approve time, not just here; null =
+   * open and link a new loop.
+   */
+  loop_id?: number | null
 }
 
 export interface OutcomeRule {
@@ -91,9 +98,80 @@ export interface OutcomeRule {
   revisit?: string | null
   /** When a person last confirmed it (SQLite UTC time). NULL = unknown. */
   last_confirmed?: string | null
+  /**
+   * obj 904956. Who wrote it, from server data: `person` (a signed-in user saved it,
+   * `created_by` set) or `system` (no person did). Only a `system` rule ends.
+   */
+  author?: 'person' | 'system'
+  /** The saver's username, when known (for "who wrote it" in the list). */
+  author_name?: string | null
+  /** When it stops applying (ISO). NULL = does not end (every rule a person saved). */
+  ends_at?: string | null
+  /** True when `ends_at` has passed: the rule no longer applies. It is still listed. */
+  ended?: boolean
+  /** The user who last renewed it (id and username). NULL = never renewed. */
+  renewed_by?: number | null
+  renewed_by_name?: string | null
+}
+
+/**
+ * The line under a rule wherever rules are listed (obj 904956): who wrote it, why,
+ * and when it ends. A rule a person saved "does not end".
+ */
+export function ruleProvenanceLine(r: Pick<OutcomeRule, 'author' | 'author_name' | 'why' | 'revisit' | 'ends_at' | 'ended' | 'renewed_by_name'>): string {
+  const who = r.author === 'system' ? 'Written by a bot or the system' : `Written by ${r.author_name || 'a person'}`
+  const why = r.why ? `Why: ${r.why}` : 'No reason recorded'
+  const day = r.ends_at ? r.ends_at.slice(0, 10) : ''
+  const ends = !r.ends_at ? 'Does not end' : r.ended ? `Ended ${day}` : `Ends ${day}`
+  return [who, why, ...(r.revisit ? [`Revisit: ${r.revisit}`] : []), ends, ...(r.renewed_by_name ? [`Renewed by ${r.renewed_by_name}`] : [])].join(' · ')
 }
 
 export type ProposalStatus = 'pending' | 'approving' | 'approved' | 'discarded'
+
+// ── file and start (obj 904926) ──
+
+/** `outcome_proposals.start_mode` for a breakdown filed and started from the person's first message, with no approval click. */
+export const FILE_AND_START_MODE = 'file_and_start'
+
+/**
+ * The ONE rule for "clear": the person's own message names all three of these.
+ * A bot that asks to file and start (`propose_outcome` with `start_now`) must
+ * say where in the message it found each one (`clear_request`); a request that
+ * misses any of them keeps the approval step.
+ */
+export const CLEAR_REQUEST_RULE =
+  'A request is clear and specific when the person\'s own message names all three: WHAT to build or change, ' +
+  'WHERE (the repo, project, page, file or system it lives in), and what DONE looks like (a result someone can check). ' +
+  'If any one is missing or you would have to guess it, the request is vague.'
+
+/** Where in the person's message the bot found each part of a clear request. */
+export interface ClearRequest {
+  what: string
+  where: string
+  done: string
+}
+
+export const MAX_CLEAR_PART_CHARS = 500
+const CLEAR_PARTS: readonly { key: keyof ClearRequest; min: number; missing: string }[] = [
+  { key: 'what', min: 8, missing: 'what to build or change' },
+  { key: 'where', min: 2, missing: 'where it lives (repo, project, page, file or system)' },
+  { key: 'done', min: 8, missing: 'what done looks like (a result someone can check)' },
+]
+/** Answers that mean "the person did not say". */
+const NOT_STATED = /^(?:n\/?a|none|unknown|unclear|not (?:stated|given|said|specified|clear|sure)|unspecified|tbd|to be decided|\?+|-+)\.?$/i
+
+/**
+ * Check the bot's `clear_request`. Each part must be given and must not be a
+ * "not stated" answer. This is the server's half of the rule: it cannot read
+ * the person's mind, so it refuses the cases it can see (a part left out) and
+ * the approval step stays the fallback for every one of them.
+ */
+export function clearRequestGaps(raw: unknown): { ok: boolean; clear: ClearRequest; gaps: string[] } {
+  const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const clear: ClearRequest = { what: oneLine(o.what, MAX_CLEAR_PART_CHARS), where: oneLine(o.where, MAX_CLEAR_PART_CHARS), done: oneLine(o.done, MAX_CLEAR_PART_CHARS) }
+  const gaps = CLEAR_PARTS.filter(p => clear[p.key].length < p.min || NOT_STATED.test(clear[p.key])).map(p => p.missing)
+  return { ok: gaps.length === 0, clear, gaps }
+}
 
 export const MAX_OUTCOME_CHARS = 2000
 export const MAX_TITLE_CHARS = 200
@@ -256,6 +334,10 @@ export function normalizeProposal(raw: unknown): NormalizeResult {
     skip_rule_ids: (Array.isArray(o.skip_rule_ids) ? o.skip_rule_ids : [])
       .map(Number)
       .filter((n): n is number => Number.isInteger(n) && n > 0),
+    loop_id: (() => {
+      const n = Number(o.loop_id)
+      return Number.isInteger(n) && n > 0 ? n : null
+    })(),
   }
   const errors: string[] = []
   if (!proposal.outcome) errors.push('outcome is required: the person\'s own words for what they want')
@@ -311,9 +393,12 @@ export function withRuleCriteria(criteria: OutcomeCriterion[], rules: Pick<Outco
  * own column, rendered to the worker as "Approved Plan — EXECUTE THIS").
  * `childIds` are the card numbers the children were filed as, in order.
  */
-export function renderApprovedBreakdown(p: OutcomeProposal, opts: { approvedBy: string; childIds?: number[] }): string {
+export function renderApprovedBreakdown(p: OutcomeProposal, opts: { approvedBy: string; childIds?: number[]; filedBy?: string }): string {
   const lines: string[] = [
-    `Approved by ${opts.approvedBy} from the outcome they stated:`,
+    // obj 904926: a clear request is filed and started by the bot from the person's first message.
+    opts.filedBy
+      ? `Filed and started by ${opts.filedBy} from ${opts.approvedBy}'s first message (a clear, specific request, so there was no approval click; ${opts.approvedBy} can edit or stop it from the chat). The outcome they stated:`
+      : `Approved by ${opts.approvedBy} from the outcome they stated:`,
     '',
     ...p.outcome.split('\n').map(l => `> ${l}`),
     '',

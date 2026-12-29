@@ -688,6 +688,14 @@ export interface BrokerUseIdentity {
   /** Short, non-secret handle: key last4, `obj:<id>`, `bot:<slug>`. */
   key_last4: string | null
   username: string
+  /**
+   * The person a call was made for when the caller acts as someone else (obj 903028
+   * phase 9: a Team agent's chat call runs as the agent's identity user, for the
+   * person who asked). Omitted = the caller is the person.
+   */
+  acting_for_user_id?: number
+  /** That person's username, so `username` can be the caller's own (obj 903501, review F4). */
+  acting_for_username?: string
 }
 
 /**
@@ -707,6 +715,8 @@ export function recordBrokerUse(outcome: BrokerHttpOutcome, caller: Caller, id: 
     username: id.username,
     auth: id.auth,
     key_last4: id.key_last4,
+    ...(id.acting_for_user_id !== undefined ? { acting_for_user_id: id.acting_for_user_id } : {}),
+    ...(id.acting_for_username !== undefined ? { acting_for_username: id.acting_for_username } : {}),
   }
   try {
     getDb().prepare(

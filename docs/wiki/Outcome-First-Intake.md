@@ -24,8 +24,92 @@ work gets done is the bot's and the worker's job.
    lists what is missing before you can approve (a card with no done-when or no criterion).
 4. Press **Approve and start**. Nothing is filed before that. **Discard** files nothing.
 
+This approval step is for a request that is not yet clear. A clear, specific request skips it:
+see "A clear request is filed and started straight away" below.
+
+You can also **Reply** to a waiting panel in words instead of editing it line by line
+("drop part 1 and add a criterion about mobile"). Press **Reply** on the panel, type (or
+dictate) what to change and press **Send reply**. The agent changes that same panel in place
+and it is marked **Revised after your reply** with one line on what changed; no second panel
+appears. Edits you made by hand in the fields are kept unless your reply asked to change them.
+A reply is never an approval: nothing is filed until you press **Approve and start**. A panel
+that was approved or discarded has no Reply.
+
 If an open card already looks like the same work, the panel says which one and the button
 becomes **File anyway and start**.
+
+## A clear request is filed and started straight away (obj 904926)
+
+A request does not always need the approval step. The bot picks the path by one rule, and the
+server checks it.
+
+**The rule for "clear".** A request is clear and specific when the person's own message names
+all three:
+
+1. **What** to build or change.
+2. **Where** it lives: the repo, project, page, file or system.
+3. What **done** looks like: a result someone can check.
+
+If any one is missing, or the bot would have to guess it, the request is vague.
+
+| Request | Path |
+|---|---|
+| Clear (all three named) | The bot calls `propose_outcome` with `start_now: true` and `clear_request {what, where, done}`. The cards are filed and started in the same turn. No click. |
+| Vague (one is missing) | The bot calls `propose_outcome` without `start_now`. The **Proposed work** panel waits for **Approve and start**, as above. |
+
+After a clear request is filed, the same panel is headed **Work started** and shows the
+breakdown as information: your outcome, the title, brief, done when, acceptance criteria, stop
+conditions, and the filed cards with their numbers and links. It has two controls:
+
+- **Edit** opens the same fields. **Save changes to the card** writes the new title, brief,
+  done when, criteria and stop conditions to the filed cards that are still in planning, queue or
+  working. A card that is already running is told its brief changed. Parts cannot be added or
+  removed after filing, and standing rules frozen into a card stay as they were.
+- **Stop** asks once ("Stop this work? It cancels #N"), then cancels every card of the breakdown
+  that is still in planning, queue or working, through the board's own cancel. Cards already in
+  review, done or cancelled are left alone and listed.
+
+Both are recorded as the person's action: an `edit` row (actor `user:<name>`, pathway
+`outcome-intake-edit-filed`) or the cancel's `status_change` row (actor `user:<name>`, pathway
+`outcome-intake-stop`) in `objective_audit`, an activity line, and one line in the chat. The
+filing itself is an `agent_action` row with the bot as actor and the three parts of
+`clear_request` as the reason.
+
+**The server decides, not the model.** A `start_now` call is filed without a click only when
+all of these hold (`fileAndStartCheck`, `services/agent-chat/objective-create-tool.ts`).
+Otherwise it becomes an ordinary proposal waiting for approval, and the bot is told why:
+
+- the turn delivers a message the person typed in their signed-in browser (not dictated, not a
+  queued message drained later, not an API key, not a follow-up nobody typed);
+- `clear_request` gives all three parts, and none is a "not stated" answer;
+- no new standing rule rides along (a rule is saved only by the person's own click);
+- no open card looks like the same work (the panel then offers **File anyway and start**);
+- the switch is on: setting `outcome_file_and_start_enabled` (default on; `0` puts every
+  request back on the approval step).
+
+A card wake, a bot-to-bot wake and an outside agent's turn cannot use it at all.
+
+**What it cannot do.** It files and starts cards the bot could already file with
+`create_objective`, through the same `createCard` path, and nothing else. It never merges,
+deploys, answers a decision, spends money, deletes anything or widens access: those keep
+their own approvals. Every card still lands in an open loop. The start is the board's own
+Start behind the finite time limit rule every bot-filed card has (`guardAutoStartCeiling`):
+with no time limit on the card or the workspace, the card is filed and waits for a person to
+press Start, and the chat says so. `time_limit_minutes` and `merge_hold` on the call are passed
+to the filed cards exactly as on `create_objective`.
+
+**How it is built.** One server path: `runProposeOutcomeStartNow` stores the proposal and calls
+`approveProposal`, the function the Approve click calls, with `mode: 'file_and_start'`. Cards,
+parts, the fan-out, loops, frozen standing rules and the approved plan come out the same. Five
+additive nullable columns on `outcome_proposals` record it: `start_mode`, `edited_at`,
+`edit_count`, `stopped_at`, `stopped_by`. Routes: `PUT /outcome-proposals/:id/filed {proposal}`
+and `POST /outcome-proposals/:id/stop`, both for the proposal's own person in a signed-in
+browser only. A breakdown the person approved by click has neither control; its cards are
+changed on the board as before.
+
+Tests: `app/server/src/routes/agent-chat-file-and-start.test.ts`,
+`app/client/src/components/agent-chat/OutcomeProposal.filed.test.tsx`. Evidence:
+`tests/smoke/file-and-start-904926/`.
 
 ## What happens on approve
 
@@ -110,3 +194,26 @@ The proposal shape and its checks live once in `app/shared/outcome-intake.ts`
 - Not self-grading: criteria are locked at approval; the AI reviewer (PR cards) or the person
   (review column) grades them.
 - Not a parallel board: the cards are ordinary chat-filed cards, owned by the proposing bot.
+
+## Reply to a proposal (obj 902671)
+
+- The reply is an ordinary chat message to the same bot in the same lane, sent with
+  `proposal_reply: {id, proposal?}` on `POST /api/agent-chat/agents/:slug/messages` (signed-in
+  browser only). The route checks the proposal is this lane's own and still pending
+  (`proposalForLane`), saves the person's unsaved hand edits as its current content
+  (`saveReplyDraft`) and tags the message `meta.proposal_reply_id`.
+- The turn that delivers it shows the model the proposal id and its current content
+  (`proposalReplyContext`); later history carries one short label only.
+- The bot edits it with the chat tool `revise_proposed_outcome {proposal_id, change_summary, …}`
+  (offered wherever `propose_outcome` is). It replaces the SAME `outcome_proposals` row; a field
+  left out keeps its value. Additive nullable columns: `revised_at`, `revision_count`,
+  `revision_note`. The chat gets one tool line (`meta.outcome_proposal_revised_id`), which makes
+  the existing panel reload; it never renders a second panel.
+- Refused with a reason: an approved or discarded proposal, a proposal another bot made, one
+  made in another chat lane or for another person, a wake (no person to approve), a revision
+  that leaves a card with no done-when or criterion, and one that changes nothing.
+- Nothing is filed by a reply or a revision. For a proposal that is waiting, Approve is
+  unchanged and still the only thing that files and starts its cards.
+- Tests: `app/server/src/routes/agent-chat-proposal-reply.test.ts`,
+  `app/client/src/components/agent-chat/OutcomeProposal.reply.test.tsx`. Evidence:
+  `tests/smoke/proposal-reply-902671/`.

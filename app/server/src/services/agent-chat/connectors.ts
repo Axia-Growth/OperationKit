@@ -19,6 +19,7 @@ import path from 'path'
 import { getDb } from '../../db/index.js'
 import { DEMO_AGENT_SLUG, DEMO_DIR } from './agent-defs.js'
 import { googleConnectorsFor, googleDelivery } from './google-connectors.js'
+import { agentMailboxUser } from './agent-identity.js'
 
 export interface MailSummary { id: string; from: string; subject: string; received_at: string; unread: boolean; preview: string }
 export interface MailMessage extends MailSummary { body: string }
@@ -124,7 +125,11 @@ export interface ResolveConnectorsOpts {
 export function resolveConnectors(opts: ResolveConnectorsOpts): Connectors {
   if (opts.demo || opts.agentSlug === DEMO_AGENT_SLUG) return { mail: demoMail(opts.now), calendar: demoCalendar(opts.now) }
   if (opts.agentSlug && typeof opts.userId === 'number' && opts.userId > 0) {
-    return googleConnectorsFor({ userId: opts.userId, agent: opts.agentSlug, workspace: opts.workspace ?? null })
+    // obj 903028 phase 6: a Team agent reads and drafts from ITS OWN mailbox only
+    // (never a member's); a Private agent, or the switch off, = the person's own.
+    const mailbox = agentMailboxUser(opts.agentSlug, opts.userId)
+    if (mailbox === null) return { mail: null, calendar: null }
+    return googleConnectorsFor({ userId: mailbox, agent: opts.agentSlug, workspace: opts.workspace ?? null })
   }
   return { mail: null, calendar: null }
 }
@@ -168,10 +173,22 @@ export interface DraftRow {
   status: DraftStatus
   created_at: string
   updated_at: string
+  /** obj 903028 phase 5: the teammate who approved a Team agent's draft; NULL = its own author sent it. */
+  approved_by?: number | null
+  approved_by_name?: string | null
 }
 
 function mapDraft(r: Record<string, unknown>): DraftRow {
-  return { ...(r as unknown as DraftRow), payload: JSON.parse(String(r.payload)) }
+  // A draft nobody approved carries no approved_by key at all, so the response is what it was before phase 5.
+  const { approved_by: approvedBy, ...rest } = r
+  const row: DraftRow = { ...(rest as unknown as DraftRow), payload: JSON.parse(String(r.payload)) }
+  // obj 903028 phase 5: name the teammate who approved a Team agent's draft ("Approved by …").
+  if (typeof approvedBy === 'number') {
+    const u = getDb().prepare('SELECT username FROM users WHERE id = ?').get(approvedBy) as { username?: string } | undefined
+    row.approved_by = approvedBy
+    row.approved_by_name = u?.username ?? null
+  }
+  return row
 }
 
 export function createDraft(userId: number, agentSlug: string, kind: DraftKind, connector: string, payload: EmailDraft | EventDraft): DraftRow {

@@ -718,6 +718,11 @@ come from standing outcome rules saved by an admin in the browser and from `reco
 action and the confirm flow in (a) / (b) above are not built. The `decisions` ingester reads the `decision_changes`
 trigger table described in §5, with one extra `AFTER INSERT` trigger and a one-time backfill seed.
 
+
+#### Rules a bot writes end unless a person renews them (obj 904956)
+
+A rule whose server-derived author is a bot, a worker or the system must carry `why` and gets `meta.ends_at` when `recordRule` saves it (`outcome_rules.ends_at` for the standing-rule list): 30 days from the save by default, read at point of use from the one setting `rule_sunset_days`. Past that date the resolver marks it `ended`: it is left out of the effective set, the worker and reviewer prompts and what a bot is told is in force, and it stays in the history and the rule list. Nothing is deleted and no row is rewritten. Only a person signed in to the app can renew it (`renewRule` appends a `rule.renewed` event; `POST /outcome-rules/:id/renew` sets `ends_at`, `last_confirmed` and `renewed_by`); the rule keeps its author. A rule a person wrote (owner or member) never ends, and ranking (owner > member > bot / worker / system) is unchanged. A non-person rule with a card is scoped to that card; a worker rule with no card is refused. A non-person rule saved before this change has no end date of its own: its window is counted from `rule_sunset_started_at`, written once when the change first starts.
+
 ### Checking a note against the log
 
 `verifyNoteCites(workspace, text)` (no model, card 902187) marks each line:

@@ -56,3 +56,19 @@ export function worktreeHasRealChanges(worktreePath: string, projectDir: string 
     return false
   }
 }
+
+/**
+ * True when the worktree's branch has COMMITS ahead of `origin/main` (obj 904927).
+ * Uncommitted edits do not count: a run continued "from its branch" only has what
+ * was committed. Never throws; any failure reads as "no commits".
+ */
+export function worktreeHasCommitsAhead(worktreePath: string, projectDir: string | null | undefined): boolean {
+  if (!fs.existsSync(worktreePath)) return false
+  const git = (args: string[]) => runSessionGitSync(worktreePath, projectDir, args, { timeoutMs: 5000 })
+  try {
+    git(['rev-parse', '--verify', '--quiet', 'origin/main'])
+    return parseInt(git(['rev-list', '--count', 'origin/main..HEAD']).trim(), 10) > 0
+  } catch {
+    return false
+  }
+}

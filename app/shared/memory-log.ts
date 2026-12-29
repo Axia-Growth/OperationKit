@@ -51,7 +51,7 @@ export const MEMORY_EVENT_KIND_GROUPS = {
    * author and rank come from the SOURCE row (server data), never from the rule text; the
    * resolver (`services/memory-log/rules.ts`) re-derives the rank from the stored row.
    */
-  rule: ['rule.set', 'rule.retired'],
+  rule: ['rule.set', 'rule.retired', 'rule.renewed'],
   setting: ['setting.changed'],
   memory: ['memory.purged'],
   /**
@@ -74,6 +74,8 @@ export const MEMORY_EVENT_KIND_GROUPS = {
     'loop.decision_raised', 'loop.decision_answered', 'loop.helper_added', 'loop.helper_removed',
     'loop.helper_reply', 'loop.handoff', 'loop.goal_changed', 'loop.marked_complete', 'loop.sent_back',
     'loop.closed', 'loop.dropped', 'loop.reopened', 'loop.stuck', 'loop.unstuck',
+    'loop.unstick_wake', 'loop.unstick_failed', 'loop.needs_person',
+    'loop.card_result', 'loop.close_undone',
   ],
 } as const
 
@@ -292,7 +294,52 @@ export type OwnerRuleBasis = typeof OWNER_RULE_BASES[number]
 /** `workspace` (every card), `card:<id>` (one card) or `bot:<slug>` (one bot). */
 export type RuleScope = 'workspace' | `card:${number}` | `bot:${string}`
 
-export type RuleStatus = 'effective' | 'superseded' | 'overruled' | 'retired' | 'applied'
+export type RuleStatus = 'effective' | 'superseded' | 'overruled' | 'retired' | 'applied' | 'ended'
+
+// ── Rules a bot, a worker or the system writes end unless a person renews them (obj 904956) ──
+//
+// A rule whose SERVER-DERIVED author is not a person must carry its `why` and gets an
+// end date when saved (`meta.ends_at` on the event, `outcome_rules.ends_at` in the table).
+// After that date it stops applying (status `ended`); nothing is deleted or rewritten.
+// Only a signed-in person in the browser can renew it (`rule.renewed` event / the
+// `renewed_by` column). A rule a person wrote (owner or member) NEVER ends by itself.
+
+/** Days a bot-, worker- or system-written rule applies before it ends, when the admin setting is unset. */
+export const RULE_SUNSET_DEFAULT_DAYS = 30
+/** The ONE admin setting (settings table) holding the window in days. Read at point of use. */
+export const RULE_SUNSET_DAYS_SETTING = 'rule_sunset_days'
+/**
+ * Settings key holding when this change was first deployed (ISO). A non-person rule saved
+ * BEFORE the change has no end date of its own: its window is counted from this moment,
+ * never from an invented past date. Unset = such a rule does not end.
+ */
+export const RULE_SUNSET_STARTED_SETTING = 'rule_sunset_started_at'
+export const RULE_SUNSET_MAX_DAYS = 3650
+
+/** True for the authors whose rules end unless renewed. Owner and member rules never do. */
+export function ruleAuthorEnds(author: RuleAuthor): boolean {
+  return author === 'bot' || author === 'worker' || author === 'system'
+}
+
+/** The window in days from a stored setting value; anything that is not a whole number 1..3650 is the default. */
+export function ruleSunsetDaysFrom(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\d{1,4}$/.test(raw.trim()) ? Number(raw.trim()) : NaN
+  return Number.isInteger(n) && n >= 1 && n <= RULE_SUNSET_MAX_DAYS ? n : RULE_SUNSET_DEFAULT_DAYS
+}
+
+/** `from` plus `days`, as ISO. `from` unparseable = null (never "now"). */
+export function ruleEndDate(from: number | string, days: number): string | null {
+  const t = typeof from === 'number' ? from : Date.parse(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(from) ? `${from.replace(' ', 'T')}Z` : from)
+  return Number.isFinite(t) ? new Date(t + days * 86_400_000).toISOString() : null
+}
+
+/** True when `endsAt` (ISO or SQLite UTC time) is at or before `now`. No end date = never ended. */
+export function isRuleEnded(endsAt: unknown, now: number | string | Date = Date.now()): boolean {
+  if (typeof endsAt !== 'string' || !endsAt.trim()) return false
+  const end = ruleEndDate(endsAt.trim(), 0)
+  const t = now instanceof Date ? now.getTime() : typeof now === 'string' ? Date.parse(now) : now
+  return !!end && Number.isFinite(t) && Date.parse(end) <= t
+}
 
 // ── Why a rule exists, when to look at it again, when it was last confirmed (obj 902361) ──
 //
@@ -347,7 +394,7 @@ export function isRuleRevisitDue(revisit: unknown, now: number | string | Date =
 export interface RuleView {
   event_id: number
   uid: string
-  action: 'set' | 'retire'
+  action: 'set' | 'retire' | 'renew'
   occurred_at: string
   subject: string
   scope: RuleScope
@@ -363,8 +410,10 @@ export interface RuleView {
    * superseded — replaced by a newer rule of the same (or higher) authority; kept as history.
    * overruled  — conflicts with a higher-ranked rule (an owner rule beats a bot rule).
    * retired    — ended by a `rule.retired` event.
-   * applied    — (retire rows only) this retirement took effect. A retire that tried to
-   *              end a higher-ranked rule is `overruled` instead.
+   * applied    — (retire and renew rows only) this retirement / renewal took effect. A retire that
+   *              tried to end a higher-ranked rule, or a renewal not made by a person, is `overruled`.
+   * ended      — a bot-, worker- or system-written rule whose end date passed with no renewal
+   *              (obj 904956). It no longer applies; it stays here as history.
    */
   status: RuleStatus
   /** The event that superseded / retired / overruled this one. */
@@ -379,6 +428,10 @@ export interface RuleView {
   revisit_due: boolean
   /** When a person last confirmed the rule still holds (ISO). NULL = unknown — never invented for old rules. */
   last_confirmed: string | null
+  /** When the rule stops applying (ISO). NULL = it does not end (every rule a person wrote). obj 904956. */
+  ends_at: string | null
+  /** The person who last renewed it (`user:<name>`), NULL = never renewed. The author is unchanged by a renewal. */
+  renewed_by: string | null
 }
 
 export interface RuleSetResult {

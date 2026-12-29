@@ -6,7 +6,7 @@ import { CalmIcon } from './icons'
    Chat messages (Figma 32:93 User, 32:96 Bot, 32:104 System; obj 902310).
      user    the person's words, right-aligned on bg-inset
      bot     avatar + name + time, then the answer as plain text (no bubble)
-     system  one quiet centred line ("Loop started · Pricing page refresh ·
+     system  one quiet centred line ("Goal started · Pricing page refresh ·
              Fri 9:14 AM"). tone="needs" is the pointer to a decision —
              decisions never live in chat (Operator, comment 1): "One decision
              was sent to your Needs you tab …", with an Open link.

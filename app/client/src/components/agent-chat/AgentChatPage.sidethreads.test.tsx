@@ -171,7 +171,7 @@ describe('side threads inline (obj 902441)', () => {
     expect(link(7)!.textContent).toContain('1 reply')
     expect(link(8)!.textContent).toContain('Supplier audit')
     // Only the main conversation was read for the page itself.
-    expect(urls().filter(u => u.includes('/messages'))).toEqual(['/api/agent-chat/agents/librarian/messages'])
+    expect(urls().filter(u => u.includes('/messages'))).toEqual(['/api/agent-chat/agents/librarian/messages?limit=50'])
   })
 
   it('a link opens THAT lane in the thread pane (?thread=7); the main conversation stays as it is', async () => {
@@ -194,8 +194,8 @@ describe('side threads inline (obj 902441)', () => {
     box.dispatchEvent(new Event('input', { bubbles: true }))
     await settle()
     ;(pane()!.querySelector('form') as HTMLFormElement).requestSubmit()
-    await until(() => calls.some(c => c.method === 'POST' && c.url.endsWith('/messages')))
-    const post = calls.find(c => c.method === 'POST' && c.url.endsWith('/messages'))!
+    await until(() => calls.some(c => c.method === 'POST' && c.url.split('?')[0].endsWith('/messages')))
+    const post = calls.find(c => c.method === 'POST' && c.url.split('?')[0].endsWith('/messages'))!
     expect(JSON.parse(post.body!)).toMatchObject({ text: 'into lane seven', thread_id: 7 })
   })
 

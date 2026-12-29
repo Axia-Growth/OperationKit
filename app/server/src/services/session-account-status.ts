@@ -8,6 +8,10 @@ import {
   startQueueDrain,
 } from './account-router.js'
 import { easternDayKey } from '../lib/eastern-day.js'
+import { effectiveFailover, parseCardFailover, type SeatKind } from './seat-pool.js'
+import { getWorkspaceFailover } from './seat-assign.js'
+import { getModelEngine } from './model-registry.js'
+import { drainEnginesForCard } from './seat-wait.js'
 import {
   extractFinalUsage,
   extractUsageForSessionId,
@@ -225,5 +229,24 @@ export function setQueueDrainCallback(cb: (objectiveId: number) => void): void {
     if (queueDrainCallback) {
       queueDrainCallback(objectiveId)
     }
-  })
+  }, queuedCardEngines)
+}
+
+/**
+ * obj 902850: the engines a queued card can start on, so the drain releases it
+ * only when one of them has a free seat (`planQueueDrain`). A read error is
+ * "unknown" (treated as a Claude card, the old behaviour).
+ */
+export function queuedCardEngines(objectiveId: number): SeatKind[] | null {
+  try {
+    const card = getDb()
+      .prepare('SELECT status, model, workspace, engine_failover FROM objectives WHERE id = ? AND deleted_at IS NULL')
+      .get(objectiveId) as { status: string; model: string | null; workspace: string | null; engine_failover?: string | null } | undefined
+    return drainEnginesForCard(card, getModelEngine, () => {
+      const policy = effectiveFailover(getWorkspaceFailover(card?.workspace), parseCardFailover(card?.engine_failover))
+      return policy.enabled ? policy.order : []
+    })
+  } catch {
+    return null
+  }
 }

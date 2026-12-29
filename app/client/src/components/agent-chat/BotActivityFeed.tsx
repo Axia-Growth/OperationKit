@@ -1,3 +1,4 @@
+import { CardTitleText } from '../CardTitle'
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlarmClock, CheckCircle2, ChevronDown, ChevronRight, CirclePlay, FilePlus2, GitPullRequest, Eye, XCircle } from 'lucide-react'
@@ -41,7 +42,7 @@ function CardRef({ c }: { c: BotActivityCardRef }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
       <Link to={`/o/${c.id}`} className="min-w-0 truncate text-sm text-fg-0 hover:text-accent hover:underline">
-        <span className="font-mono text-fg-2">#{c.id}</span> {c.title}
+        <span className="font-mono text-fg-2">#{c.id}</span> <CardTitleText title={c.title} />
       </Link>
       <span className="shrink-0 text-xs text-fg-3">{c.status}</span>
     </span>

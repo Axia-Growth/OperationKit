@@ -14,7 +14,7 @@ import type Database from 'better-sqlite3'
 import { LOOP_UPDATE_MAX_CHARS, type LoopRow } from '../../../../shared/loops.js'
 import {
   LoopError, activeHelpers, requiredText, optionalText, requireActive, requireLoop, requireOwnerOrPerson,
-  TITLE_MAX, GOAL_MAX, CONTEXT_MAX, type LoopActor,
+  TITLE_MAX, GOAL_MAX, CONTEXT_MAX, PLAIN_SUMMARY_MAX, type LoopActor,
 } from './core.js'
 import { appendLoopEvent } from './events.js'
 
@@ -43,13 +43,16 @@ export interface EditLoopInput {
   title?: unknown
   goal?: unknown
   context?: unknown
+  /** obj 904932: the plain-language line; "" or null clears it (the title shows instead). */
+  plainSummary?: unknown
 }
 
 export function editLoop(db: Db, loopId: number, input: EditLoopInput): LoopRow {
   const title = input.title !== undefined ? requiredText(input.title, 'title', TITLE_MAX) : undefined
   const goal = input.goal !== undefined ? requiredText(input.goal, 'goal', GOAL_MAX) : undefined
   const context = input.context !== undefined ? optionalText(input.context, 'context', CONTEXT_MAX) : undefined
-  if (title === undefined && goal === undefined && context === undefined) throw new LoopError('invalid_input', 'Nothing to change: give title, goal or context')
+  const plainSummary = input.plainSummary !== undefined ? optionalText(input.plainSummary, 'plain_summary', PLAIN_SUMMARY_MAX) : undefined
+  if (title === undefined && goal === undefined && context === undefined && plainSummary === undefined) throw new LoopError('invalid_input', 'Nothing to change: give title, goal, context or plain_summary')
   return db.transaction((): LoopRow => {
     const loop = requireLoop(db, loopId)
     requireActive(loop)
@@ -58,9 +61,10 @@ export function editLoop(db: Db, loopId: number, input: EditLoopInput): LoopRow 
       title: title ?? loop.title,
       goal: goal ?? loop.goal,
       context: context === undefined ? loop.context : context,
+      plainSummary: plainSummary === undefined ? loop.plain_summary ?? null : plainSummary,
     }
-    db.prepare("UPDATE loops SET title = ?, goal = ?, context = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
-      .run(next.title, next.goal, next.context, loop.id)
+    db.prepare("UPDATE loops SET title = ?, goal = ?, context = ?, plain_summary = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+      .run(next.title, next.goal, next.context, next.plainSummary, loop.id)
     if (next.goal !== loop.goal) {
       const meta: Record<string, unknown> = { old_goal: loop.goal, new_goal: next.goal }
       if (next.title !== loop.title) Object.assign(meta, { old_title: loop.title, new_title: next.title })

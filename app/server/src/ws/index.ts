@@ -1,3 +1,5 @@
+import { runStopOf, type RunStopInput } from '../../../shared/run-stop.js'
+import { runtimeWaitFor } from '../services/runtime-wait.js'
 import { WebSocketServer, WebSocket } from 'ws'
 import type { Server } from 'http'
 import type { IncomingMessage } from 'http'
@@ -325,7 +327,22 @@ function notifyEnded(message: ServerMessage): void {
   }
 }
 
-export function broadcast(message: ServerMessage): void {
+/**
+ * obj 902850: most `objective_updated` broadcasts carry a raw row, so the
+ * derived waiting state is attached here, once, for every caller. It is always
+ * set (null = not waiting) so a card that stopped waiting clears on the board.
+ */
+export function withRuntimeWait(message: ServerMessage): ServerMessage {
+  if (message.type !== 'objective_updated' || !message.payload) return message
+  try {
+    return { ...message, payload: { ...message.payload, runtime_wait: runtimeWaitFor(message.payload), run_stop: runStopOf(message.payload as unknown as RunStopInput) } }
+  } catch {
+    return message
+  }
+}
+
+export function broadcast(input: ServerMessage): void {
+  const message = withRuntimeWait(input)
   notifyEnded(message)
   const serialized = JSON.stringify(message)
   for (const client of clients) {

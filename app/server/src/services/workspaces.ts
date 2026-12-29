@@ -19,6 +19,10 @@ export interface WorkspaceRecord {
    * archived list. null = not deleted.
    */
   deleted_at?: string | null
+  /** obj 904925: workspace charter (services/workspace-charter.ts). null = not set. */
+  charter_owns?: string | null
+  charter_never_touches?: string | null
+  charter_source_of_truth?: string | null
   sort_order: number
   created_at: string
   updated_at: string
@@ -36,6 +40,9 @@ interface WorkspaceRow {
   archived: number
   merged_into?: string | null
   deleted_at?: string | null
+  charter_owns?: string | null
+  charter_never_touches?: string | null
+  charter_source_of_truth?: string | null
   sort_order: number
   created_at: string
   updated_at: string
@@ -66,6 +73,9 @@ function rowToRecord(row: WorkspaceRow): WorkspaceRecord {
     archived: !!row.archived,
     merged_into: row.merged_into ?? null,
     deleted_at: row.deleted_at ?? null,
+    charter_owns: row.charter_owns || null,
+    charter_never_touches: row.charter_never_touches || null,
+    charter_source_of_truth: row.charter_source_of_truth || null,
     sort_order: row.sort_order,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -181,6 +191,10 @@ export interface UpsertWorkspaceInput {
   default_agent_pool?: string[]
   sort_order?: number
   archived?: boolean
+  /** obj 904925: charter fields; `null` clears one, `undefined` leaves it as it is. */
+  charter_owns?: string | null
+  charter_never_touches?: string | null
+  charter_source_of_truth?: string | null
 }
 
 export function createWorkspace(input: UpsertWorkspaceInput): WorkspaceRecord {
@@ -223,12 +237,17 @@ export function updateWorkspace(slug: string, patch: Partial<UpsertWorkspaceInpu
     default_agent_pool: patch.default_agent_pool ?? existing.default_agent_pool,
     sort_order: patch.sort_order ?? existing.sort_order,
     archived: patch.archived ?? existing.archived,
+    charter_owns: patch.charter_owns === undefined ? existing.charter_owns ?? null : patch.charter_owns,
+    charter_never_touches: patch.charter_never_touches === undefined ? existing.charter_never_touches ?? null : patch.charter_never_touches,
+    charter_source_of_truth: patch.charter_source_of_truth === undefined ? existing.charter_source_of_truth ?? null : patch.charter_source_of_truth,
   }
   getDb().prepare(
     `UPDATE workspaces SET
        name = ?, short_label = ?, badge_color = ?, vault_path = ?,
        doc_read_roots = ?, doc_write_roots = ?, default_agent_pool = ?,
-       sort_order = ?, archived = ?, updated_at = datetime('now')
+       sort_order = ?, archived = ?,
+       charter_owns = ?, charter_never_touches = ?, charter_source_of_truth = ?,
+       updated_at = datetime('now')
      WHERE slug = ?`
   ).run(
     merged.name,
@@ -240,6 +259,9 @@ export function updateWorkspace(slug: string, patch: Partial<UpsertWorkspaceInpu
     JSON.stringify(merged.default_agent_pool),
     merged.sort_order,
     merged.archived ? 1 : 0,
+    merged.charter_owns ?? null,
+    merged.charter_never_touches ?? null,
+    merged.charter_source_of_truth ?? null,
     slug,
   )
   invalidateWorkspacesCache()

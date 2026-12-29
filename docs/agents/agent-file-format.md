@@ -4,6 +4,11 @@
 > card, approve the plan, and the install handles the rest. The built-in setup bot can also draft a
 > bot file for you from a plain description. This page is for consultants who want to shape an
 > install by hand.
+>
+> **No file needed.** An admin can create an agent with **New agent → Fill in a form** and change it
+> later under the agent's **Settings → Profile**. The form writes this same file for you, with the
+> same checks. Fields the form does not show (tools, model, schedules, and any field you added by
+> hand) are kept exactly as they were. See [Agent builder](../wiki/Agent-Builder.md).
 
 An **agent** is an AI helper with its own instructions, the knowledge-base folders
 it may use, and the tools it may use. Every agent is described by **one file**.
@@ -41,11 +46,11 @@ agent's instructions.
 | `description` | recommended | One or two sentences that help people pick the right agent. |
 | `avatar` | no | One emoji or up to two letters shown on the agent's badge. |
 | `colour` | no | `blue`, `pink`, `green`, `amber` or `grey`. (`color` also works.) |
-| `system_prompt` | yes | The agent's instructions, in plain language. |
+| `system_prompt` | yes | The agent's instructions, in plain language. Up to 60,000 characters. |
 | `knowledge_folders` | no | The knowledge-base folders the agent may read and write, e.g. `clients/example-co`. Always a folder *inside* the knowledge base. |
 | `tools` | no | The tools and connectors the agent may use, by name (see below). |
 | `model` | no | A specific AI model. Leave it out to use the workspace default. |
-| `provider` | no | `claude`, `anthropic`, `openai`, `xai`, `openai-compatible` or `demo`. Leave it out to use the workspace default. |
+| `provider` | no | `claude`, `anthropic`, `openai`, `xai`, `gemini`, `openai-compatible` or `demo`. Leave it out to use the workspace default. |
 | `schedules` | no | Jobs the agent runs on a timetable (see below). |
 | `version` | yes for sharing | The file's version, like `1.0.0`. Raise it when you change the agent. |
 | `author` | yes for sharing | Who made it — a person or a company. |
@@ -60,13 +65,14 @@ agent's instructions.
 | `flag_knowledge` | Report something in the knowledge base that is missing, wrong or out of date (with an optional fix). It lands on the Knowledge base **Cleanup** tab; no page is changed. Any bot that lists `search` or `read_file` gets it automatically. |
 | `create_objective`, `get_objective`, `list_objectives`, `board_briefing` | Create board cards for the coding tools, check on them, and summarise what is waiting on the person. |
 | `raise_decision` | Ask the person to decide something on a card, with a short briefing (question, options, recommendation). It only asks. A bot with `create_objective` gets it automatically. |
-| `propose_outcome` | When the person states an outcome, propose the breakdown: one card, a checkable "done when", acceptance criteria, any child cards and any standing rule ("screenshots on every PR"). Nothing is filed: the person edits it in the chat and presses **Approve and start**. Any bot that lists `create_objective` gets it automatically. See `docs/wiki/Outcome-First-Intake.md`. |
+| `propose_outcome` | When the person states an outcome, propose the breakdown: one card, a checkable "done when", acceptance criteria, any child cards and any standing rule ("screenshots on every PR"). A clear, specific request (it names what, where and what done looks like) is filed and started in the same turn with `start_now`, then shown with **Edit** and **Stop**. A vague one files nothing: the person edits it in the chat and presses **Approve and start**. Any bot that lists `create_objective` gets it automatically. See `docs/wiki/Outcome-First-Intake.md`. |
 | `followups` | Set itself a one-off follow-up in the chat it is in ("check back in 10 minutes") with `schedule_followup`, `list_followups` and `cancel_followup`. When it is due the bot runs an ordinary turn in that chat and posts its answer; the person sees a "Follow-up scheduled for HH:MM" line with **Cancel**. Any bot that lists `create_objective` gets it automatically. See `docs/wiki/Bot-Follow-Ups.md`. |
 | `loops` | Track work as loops (docs/design/LOOPS.md): `list_loops`, `get_loop`, `start_loop`, `post_loop_update`, `link_loop_cards`, `unlink_loop_card`, `add_loop_helper`, `remove_loop_helper`, `handoff_loop` and `complete_loop`. Only while `settings.loops_enabled = '1'`. A bot never closes, drops or reopens a loop: a person does. Any bot that lists `create_objective` gets it automatically. |
 | `attach_image` | Attach a screenshot or image to a reply so it shows in the chat. |
 | `bot_messages` | Message another bot that may work in the same workspace and get its reply on a shared thread. |
 | `email`, `calendar` | Read mail and calendar and prepare **drafts**. Nothing is sent until a person presses Send. |
 | `web_search`, `web_fetch` | Search the public web and read public pages. Search needs a search key on the install (see `docs/product/09-agent-chat.md`). |
+| `setup` | For an **admin** only: `setup_status` (what is set up: branding, email, the built-in bots' tools, the web search key), `branding_read`, `branding_from_website` (read a public company website and show a branding preview: name, colours, logo files; nothing is saved) and `branding_apply` (write that preview after the admin confirms, through the same code as Settings → Branding; env-locked fields are skipped). Never offered to a person who is not an admin, or on a wake. The built-in setup bot has it. See `docs/branding.md`. |
 | `app_routes` | Look up where a page, tab or setting is in this app right now, from the generated app map. Read-only and static. See `docs/wiki/App-Map.md`. |
 | `mcp` | Use the tools of the MCP servers connected in the chat's workspace (Settings → Integrations). See `docs/connectors/MCP-SERVERS.md`. |
 | `secrets` | Call an outside service with a named secret. The server adds the value; the bot never sees it. **Not included in `all`.** |
@@ -227,3 +233,9 @@ For developers: the format is implemented once, in
 `app/server/src/services/agent-file.ts` (`parseAgentFile`, `serializeAgentYaml`),
 and every entry point — the screen, the script, server start-up and the built-in
 chat — goes through it.
+
+## Related format references
+
+- [Skill files (`SKILL.md`) and the `skills:` list](skill-file-format.md)
+- [Workflow file format (`okflow/1`)](../api/WORKFLOW-FORMAT.md)
+- [Tool `run:` format](../connectors/TOOL-RUN-FORMAT.md)

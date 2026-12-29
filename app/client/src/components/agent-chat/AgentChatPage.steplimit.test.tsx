@@ -91,8 +91,8 @@ beforeEach(() => {
     try { body = init?.body ? JSON.parse(String(init.body)) : undefined } catch { body = undefined }
     calls.push({ url, method, body })
     if (url === '/api/agent-chat/agents') return json({ agents: [AGENT], demo: false, providers: { anthropic: true }, default_provider: 'anthropic' })
-    if (url.endsWith('/messages') && method === 'GET') return json(serverThread)
-    if (url.endsWith('/messages') && method === 'POST') return onPost(body ?? {})
+    if (url.split('?')[0].endsWith('/messages') && method === 'GET') return json(serverThread)
+    if (url.split('?')[0].endsWith('/messages') && method === 'POST') return onPost(body ?? {})
     if (url.endsWith('/queued/release') && method === 'POST') {
       const released = serverThread.messages.filter(m => m.meta?.held).length
       serverThread = { ...serverThread, messages: serverThread.messages.map(m => (m.meta?.held ? { ...m, meta: { queued: true } } : m)), turn: { running: true, queued: released, held: 0 } }

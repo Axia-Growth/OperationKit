@@ -2,8 +2,8 @@
  * Follow-up composer — extracted from SessionViewer.tsx (behavior frozen).
  */
 import { useMemo, useState, type ClipboardEvent, type Dispatch, type RefObject, type SetStateAction } from 'react'
-import { FileText, Image as ImageIcon, KeyRound, Paperclip, X } from 'lucide-react'
-import { Badge, Button, IconButton, RowButton } from '../ui'
+import { FileText, Image as ImageIcon, KeyRound, Paperclip, Square, X } from 'lucide-react'
+import { Badge, Button, IconButton, RowButton, useConfirm } from '../ui'
 import { filesFromClipboard, useFileDrop } from '../../hooks/useFileDrop'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { detectSecrets, redactValue, type SecretCandidate } from '../../lib/secretDetect'
@@ -63,7 +63,24 @@ export function Composer({
   secrets?: ComposerSecrets
 }) {
   const canAttach = !inputDisabled && !uploading
-  // At phone width the attach / secret / Stop / Send controls leave the textarea
+  // obj 904934: Stop is a destructive control. It sits in its own row above the
+  // message box, on the opposite side from Send, and asks before it stops.
+  const { confirm, confirmDialog } = useConfirm()
+  // The dialog is a portal on document.body: mounted from the first Stop press,
+  // so the composer still renders where there is no document (server markup).
+  const [stopAsked, setStopAsked] = useState(false)
+  async function confirmStop() {
+    setStopAsked(true)
+    const ok = await confirm({
+      title: 'Stop this card?',
+      message: 'The bot stops straight away and the card moves to review. Work it has not saved may be lost.',
+      confirmLabel: 'Stop card',
+      cancelLabel: 'Keep working',
+      danger: true,
+    })
+    if (ok) handleStop()
+  }
+  // At phone width the attach / Send controls leave the textarea
   // ~140px, so the long placeholder wrapped onto three lines (QA obj 900621).
   const narrow = useMediaQuery('(max-width: 639px)')
   const { isDragging, dropProps } = useFileDrop(handleUpload, canAttach)
@@ -93,8 +110,8 @@ export function Composer({
   }
 
   return (
-    <div className="border-t border-line bg-surface-2">
-      <div className="mx-auto max-w-4xl px-3 py-3">
+    <div className="session-composer-box border-t border-line bg-surface-2">
+      <div className="session-composer-inner mx-auto max-w-4xl px-3 py-3">
         {/* Attached files chips */}
         {attachedFiles.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-1.5">
@@ -157,9 +174,25 @@ export function Composer({
             <IconButton size="sm" label="Dismiss error" onClick={() => setSendError(null)} className="-my-1 ml-2 text-flag-blocked/60 hover:bg-flag-blocked/10 hover:text-flag-blocked"><X className="h-3.5 w-3.5" /></IconButton>
           </div>
         )}
+        {isActive && (
+          <div data-testid="composer-stop-row" className="mb-2 flex min-w-0 items-center gap-2.5">
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() => void confirmStop()}
+              disabled={interrupting}
+              data-testid="composer-stop"
+              leftIcon={<Square aria-hidden="true" className="h-3 w-3 fill-current" />}
+              title="Stop this card. The bot stops and the card moves to review."
+            >
+              {interrupting ? 'Stopping...' : 'Stop'}
+            </Button>
+            <span className="min-w-0 truncate text-body-sm text-secondary">A bot is working on this card.</span>
+          </div>
+        )}
         <div
           {...dropProps}
-          className={`flex items-end gap-2 rounded-lg border bg-surface-0 px-2 py-1.5 transition-colors ${
+          className={`session-composer-row flex items-end gap-2 rounded-lg border bg-surface-0 px-2 py-1.5 transition-colors ${
             isDragging
               ? 'border-dashed border-accent bg-accent/5'
               : 'border-line focus-within:border-accent'
@@ -207,23 +240,14 @@ export function Composer({
             }
             disabled={inputDisabled}
             rows={1}
-            className="min-w-0 flex-1 resize-none bg-transparent py-1.5 font-sans text-lg text-fg-0 placeholder-fg-3 focus:outline-none disabled:opacity-50 sm:text-base"
+            className="session-composer-input min-w-0 flex-1 resize-none bg-transparent py-1.5 font-sans text-lg text-fg-0 placeholder-fg-3 focus:outline-none disabled:opacity-50 sm:text-base"
           />
-          <div className="flex shrink-0 items-center gap-1.5">
-            {isActive && (
-              <Button
-                size="sm"
-                variant="danger"
-                onClick={handleStop}
-                disabled={interrupting}
-                title="Stop this card. The bot stops and the card moves to review."
-              >
-                {interrupting ? 'Stopping...' : 'Stop'}
-              </Button>
-            )}
+          <div className="session-composer-actions flex shrink-0 items-center gap-1.5">
+            {/* Send is the one action beside the message box (obj 904934). */}
             <Button
               size="sm"
               variant="primary"
+              data-testid="composer-send"
               onClick={handleSendMessage}
               disabled={(!message.trim() && attachedFiles.length === 0) || sending}
             >
@@ -232,6 +256,7 @@ export function Composer({
           </div>
         </div>
       </div>
+      {stopAsked && confirmDialog}
     </div>
   )
 }

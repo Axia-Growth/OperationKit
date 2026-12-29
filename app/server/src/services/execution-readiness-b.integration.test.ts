@@ -80,7 +80,7 @@ function writeTranscript(sessionId: string, jsonlLines: string[], logText = ''):
 
 function cardOf(id: number) {
   return getDb().prepare('SELECT * FROM objectives WHERE id = ?').get(id) as {
-    status: string; ai_review_verdict: string | null; ai_review_findings: string | null
+    status: string; ai_review_verdict: string | null; ai_review_findings: string | null; blocked_reason: string | null; stop_detail: string | null
     has_blockers: number; session_id: string | null
   }
 }
@@ -118,12 +118,14 @@ describe('G11 — truthful no-output (C3), through the poller dead branch', () =
     expect(handled).toBe(true)
 
     const card = cardOf(id)
-    expect(card.ai_review_verdict).toBe('blocked')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(card.ai_review_verdict).toBeNull()
+    expect(card.blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
     expect(card.has_blockers).toBe(1)
     // Specific reason, not "ended": cause, exit code and the real stderr.
-    expect(card.ai_review_findings).toContain('workdir_unreachable')
-    expect(card.ai_review_findings).toContain('78')
-    expect(card.ai_review_findings).toContain('Permission denied')
+    expect(card.stop_detail).toContain('workdir_unreachable')
+    expect(card.stop_detail).toContain('78')
+    expect(card.stop_detail).toContain('Permission denied')
 
     // An explicit error record exists — the card is not merely a status write.
     const acts = activityFor(id)
@@ -156,9 +158,11 @@ describe('G11 — truthful no-output (C3), through the poller dead branch', () =
     // Second death hits the bound → blocked, truthfully, with the count.
     expect(await handleDeadSessionOutcome(row())).toBe(true)
     const card = cardOf(id)
-    expect(card.ai_review_verdict).toBe('blocked')
-    expect(card.ai_review_findings).toContain('produced no output')
-    expect(card.ai_review_findings).toContain('2/2')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(card.ai_review_verdict).toBeNull()
+    expect(card.blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
+    expect(card.stop_detail).toContain('produced no output')
+    expect(card.stop_detail).toContain('2/2')
     expect(activityFor(id).some(a => a.event_type === 'error' && a.title === 'session_no_output')).toBe(true)
   })
 
@@ -176,7 +180,9 @@ describe('G11 — truthful no-output (C3), through the poller dead branch', () =
 
     expect(getAttempts(getDb(), id, 'noop_respawn')).toBe(1) // unchanged by the "restart"
     expect(await handleDeadSessionOutcome(row())).toBe(true) // blocks on attempt 2, not 3
-    expect(cardOf(id).ai_review_verdict).toBe('blocked')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(cardOf(id).ai_review_verdict).toBeNull()
+    expect(cardOf(id).blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
   })
 
   it('a session that DID work is never blocked — the dead branch falls through untouched', async () => {
@@ -196,8 +202,10 @@ describe('G11 — truthful no-output (C3), through the poller dead branch', () =
     const { id } = seedObjective({ session_id: 'cc-missing-transcript' })
     expect(await handleDeadSessionOutcome(getDb().prepare('SELECT * FROM objectives WHERE id = ?').get(id) as never)).toBe(true)
     const card = cardOf(id)
-    expect(card.ai_review_verdict).toBe('blocked')
-    expect(card.ai_review_findings).toContain('wrapper_never_started')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(card.ai_review_verdict).toBeNull()
+    expect(card.blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
+    expect(card.stop_detail).toContain('wrapper_never_started')
     expect(getAttempts(getDb(), id, 'noop_respawn')).toBe(0) // environment fault → no budget spent
   })
 

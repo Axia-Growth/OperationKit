@@ -89,7 +89,7 @@ Code: `app/server/src/routes/llm-gateway.ts`, `app/server/src/services/llm-gatew
 ## Seats vs people
 
 - **Seats** = Claude / Grok / Codex subscriptions. Shared, rotated, named on Dashboard.
-- **People** = OperationKit users. GitHub PAT + Google OAuth on Settings → You.
+- **People** = OperationKit users. GitHub + Google on Settings → Integrations; API and agent keys on Settings → API & MCP.
 - A card’s **assignee** is who the session acts as. If nobody is assigned, the creator.
 
 ## Where code lives

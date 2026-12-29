@@ -57,6 +57,8 @@ export function chatMessageEvent(row: Row): { userId: number; event: MemoryEvent
         source: 'agent_chat_messages', bot: slug, role, tool: toolName, provider: str(row.provider), model: str(row.model),
         thread_id: num(row.thread_id), message_kind: typeof meta.kind === 'string' ? meta.kind : null,
         ...(meta.owner_browser === true ? { owner_browser: true } : {}),
+        // obj 904207 (review R6): an outside agent's message (MCP) is marked, not left as the person's own words
+        ...(meta.outside_agent ? { outside_agent: true } : {}),
         ...(typeof meta.client_msg_id === 'string' ? { client_msg_id: meta.client_msg_id } : {}),
       },
     },

@@ -16,7 +16,7 @@ Everything goes through that one address: notes, board cards, and the agents the
 
 ## 1. Make a key for the AI app
 
-Settings → **You** → **Agent keys** → *New agent key*.
+Settings → **API & MCP** → **Agent keys** → *New agent key*.
 
 - Give it a name you will recognise, e.g. `Claude: Jordan` or `Grok: Office`.
 - Tick what it may do. For working with agents and notes: **vault:read** (and **vault:write** if it should save notes). For handing jobs to the board: **board:read** and **board:write**.
@@ -69,6 +69,6 @@ So a question asked in Claude, a request typed into Grok and a message to a buil
 
 ## Good practice
 
-- One key per AI app (and per person), named clearly. You can revoke a key at any time in Settings → You → Agent keys.
+- One key per AI app (and per person), named clearly. You can revoke a key at any time in Settings → API & MCP → Agent keys.
 - Give a key only the ticks it needs. A key without **board:write** cannot create cards; a key without **vault:write** cannot change notes.
 - Never paste a key into a chat message.

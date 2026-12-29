@@ -20,11 +20,11 @@ describe('greeting', () => {
 
 describe('summaryLine', () => {
   it('reads like the design: decisions, loops ready to close, running', () => {
-    expect(summaryLine({ decisions: 3, ready: 2, running: 4, loopsOn: true })).toBe('3 decisions need you. 2 loops are ready to close. 4 are running.')
+    expect(summaryLine({ decisions: 3, ready: 2, running: 4, loopsOn: true })).toBe('3 decisions need you. 2 goals are ready to close. 4 are running.')
   })
   it('singular and zero forms', () => {
-    expect(summaryLine({ decisions: 1, ready: 1, running: 1, loopsOn: true })).toBe('1 decision needs you. 1 loop is ready to close. 1 is running.')
-    expect(summaryLine({ decisions: 0, ready: 0, running: 0, loopsOn: true })).toBe('No decisions need you. No loops are ready to close. None are running.')
+    expect(summaryLine({ decisions: 1, ready: 1, running: 1, loopsOn: true })).toBe('1 decision needs you. 1 goal is ready to close. 1 is running.')
+    expect(summaryLine({ decisions: 0, ready: 0, running: 0, loopsOn: true })).toBe('No decisions need you. No goals are ready to close. None are running.')
   })
   it('with loops off it talks about decisions only', () => {
     expect(summaryLine({ decisions: 2, ready: 5, running: 5, loopsOn: false })).toBe('2 decisions need you.')

@@ -21,7 +21,7 @@ A GitHub Actions workflow (`oss-sync.yml`) mirrors the genericized tracked tree 
 ## What's genuinely shipped (verified against the running code, not a roadmap slide)
 
 - Board / objectives lifecycle with worktree isolation, the AI review gate, and Jobs (scheduled cards) — see [Board & Objectives Lifecycle](./Board-and-Objectives-Lifecycle)
-- Three native coding engines (Claude, Codex, Grok) plus Gemini and local open-weight models via the bundled LiteLLM proxy — see [Model Portability](./Model-Portability)
+- Four card engines (Claude, Codex, Grok, Gemini 4 Neon); bot chats can also use local or open-source models through an OpenAI-compatible endpoint — see [Model Portability](./Model-Portability)
 - Workspaces & RBAC, multi-tenant from the schema up — see [Workspaces & Multi-tenancy](./Workspaces-and-Multi-tenancy)
 - Subscription seat pooling and routing across multiple accounts per engine — see [Accounts, Subscriptions & Seats](./Accounts-Subscriptions-and-Seats)
 - A shared knowledge base plus per-workspace context, loaded automatically before a session starts — see [Knowledge Base & Context Loading](./Knowledge-Base-and-Context-Loading)

@@ -19,7 +19,8 @@
 #      Cloudflare Access sign-in is the only one they need (one login)
 #   8. switches on the STARTER_PACKS (a failure stops the install)
 #   9. schedules the nightly backup (install/backup.sh; off the server when
-#      BACKUP_TARGET is set). Run in a terminal with BACKUP_TARGET empty, it
+#      BACKUP_TARGET is set). Installs the delivery loop's host deploy watcher
+#      (ok-loop-deploy.{path,timer,service}; LOOP_DEPLOY_WATCHER="off" = none). Run in a terminal with BACKUP_TARGET empty, it
 #      offers to set up off-site backups to Backblaze B2 (install/b2-setup.sh;
 #      Enter = skip). Then runs install/verify.sh
 # Re-running is safe: every step checks what is already there. To move an
@@ -65,11 +66,15 @@ while [ $# -gt 0 ]; do
     --skip-verify) SKIP_VERIFY=1 ;;
     --no-backup-prompt) BACKUP_PROMPT=0 ;;
     --swap-gb) shift; BOOT_ARGS+=(--swap-gb "${1:-}") ;;
-    -h|--help) sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown option: $1 (see --help)" ;;
   esac
   shift
 done
+# Any stop from here on ends with a plain "where it stopped, what to do next" box
+# (install/lib.sh ok_fail_help, obj 904177), also for a command that failed with no
+# message of its own.
+trap 'rc=$?; [ "$rc" -eq 0 ] || ok_fail_help install "$rc"' EXIT
 [ -n "$CONFIG" ] || die "--config <file> is required (start from install/client.conf.example)"
 [ -f "$CONFIG" ] || die "config file not found: $CONFIG"
 CONFIG=$(cd "$(dirname "$CONFIG")" && pwd)/$(basename "$CONFIG")   # absolute: the backup cron job re-reads it
@@ -191,12 +196,17 @@ OK_APP_HOME=$APP_HOME
 OK_DOMAIN=${DOMAIN:-localhost}
 OK_LOCAL_ONLY=$SKIP_CF
 OK_GIT_SHA=$(repo_sha)
+OK_UPDATE_REPO=$(ok_update_source)
+OK_UPDATE_BRANCH=$(conf UPDATE_BRANCH main)
+OK_UPDATE_CHECK=$(conf UPDATE_CHECK on)
 OK_BRAND_NAME=$(conf BRAND_NAME OperationKit)
 OK_FALLBACK_GIT_NAME=$(conf FALLBACK_GIT_NAME)
 OK_FALLBACK_GIT_EMAIL=$(conf FALLBACK_GIT_EMAIL)
 OK_TIMEZONE=$(conf TIMEZONE UTC)
 OK_SESSION_ISOLATION=$(conf SESSION_ISOLATION docker)
 OK_JAIL_TMP_SIZE=$(conf JAIL_TMP_SIZE 2g)
+OK_JAIL_MEMORY=$(conf JAIL_MEMORY)
+OK_JAIL_PIDS_LIMIT=$(conf JAIL_PIDS_LIMIT)
 OK_JAIL_CLAUDE_TMPDIR=$(conf JAIL_CLAUDE_TMPDIR)
 OK_DOCKER_BRIDGE_IP=$BRIDGE_IP
 OK_DOCKER_PROXY_LOG_DIR=$OK_DIR/logs/docker-proxy
@@ -209,6 +219,9 @@ OK_BROWSER_ALLOWED_ORIGINS=$(conf BROWSER_ALLOWED_ORIGINS)
 OK_BROWSER_BLOCKED_ORIGINS=$(conf BROWSER_BLOCKED_ORIGINS)
 OK_BROWSER_ALLOW_LOOPBACK=$(conf BROWSER_ALLOW_LOOPBACK on)
 OK_BROWSER_ALLOW_PRIVATE_NETWORK=$(conf BROWSER_ALLOW_PRIVATE_NETWORK off)
+OK_BROWSER_BOTS_PUBLIC_WEB=$(conf BROWSER_BOTS_PUBLIC_WEB on)
+OK_BROWSER_MEMORY=$(conf BROWSER_MEMORY 4g)
+OK_BROWSER_CPUS=$(conf BROWSER_CPUS 2)
 COMPOSE_PROFILES=$profiles
 EOF
 }
@@ -354,6 +367,13 @@ step "9. Nightly backup"
 b_args=(install-cron --config "$CONFIG"); [ "$DRY_RUN" -eq 1 ] && b_args+=(--dry-run)
 bash "$OK_LIB_DIR/backup.sh" "${b_args[@]}"
 audit_retention_cron_ensure
+host_schedules_ensure
+# The delivery loop's host deploy watcher (obj 902638): every install and every
+# update (update.sh re-runs this file) installs, enables and checks it.
+loop_deploy_watch_ensure "$CONFIG"
+# Host retention rules (obj 902830): hourly cleanup of closed cards' folders,
+# old backups, docker build cache and logs, so the disk never fills up again.
+disk_cleanup_ensure "$CONFIG"
 # Optional off-site backups: only asked in a real terminal (never when Claude
 # Code drives the install over plain ssh, never in CI), only while
 # BACKUP_TARGET is empty, and Enter skips. It re-writes the same cron job, so
@@ -401,6 +421,9 @@ EOF
 fi
 cat <<EOF
   Build:       $(repo_sha | cut -c1-12)
+  Updates:     nothing updates by itself. Admins see a notice in the app when a newer
+               version is out. To update: sudo bash $OK_REPO_DIR/install/update.sh
+               (see what is new first: sudo bash $OK_REPO_DIR/install/update.sh --check)
   Backups:     nightly into $OK_DIR/backups$([ -n "$(conf BACKUP_TARGET)" ] && echo " and off the server ($(conf BACKUP_TARGET))" || echo " — on THIS server only: set BACKUP_TARGET for an off-server copy (INSTALL.md, Backups)")
   First admin: $(conf ADMIN_USERNAME admin) — break-glass one-time setup password is in
                $OK_ADMIN_SETUP_FILE (read it in YOUR terminal:

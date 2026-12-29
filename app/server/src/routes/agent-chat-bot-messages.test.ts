@@ -144,3 +144,43 @@ describe('GET /bot-conversations/:id', () => {
     expect((await call(`/bot-conversations/${opsId}`, { key: agentKey })).status).toBe(403)
   })
 })
+
+describe('multiplayer agents switch on (card #903033)', () => {
+  const setFlag = (v: string | null) => {
+    getDb().prepare("DELETE FROM settings WHERE key = 'multiplayer_agents_enabled'").run()
+    if (v !== null) getDb().prepare("INSERT INTO settings (key, value) VALUES ('multiplayer_agents_enabled', ?)").run(v)
+  }
+  const ids = (json: Loose) => (json.conversations as Loose[]).map(c => c.id)
+
+  it('a thread needs viewer level on one of its two bots; workspace alone is no longer enough', async () => {
+    const db = getDb()
+    // alpha: Private, owned by Alice. beta: Private, owned by Bob (not in ops, but owns it).
+    db.prepare(`INSERT INTO agent_chat_bot_meta (slug, visibility, owner_user_id) VALUES ('alpha', 'private', ?), ('beta', 'private', ?)`).run(ALICE, BOB)
+    try {
+      // Switch off first: unchanged.
+      expect(ids((await call('/bot-conversations', { as: ALICE })).json)).toContain(opsId)
+      setFlag('1')
+      // Alice owns alpha: she reads it.
+      expect((await call(`/bot-conversations/${opsId}`, { as: ALICE })).status).toBe(200)
+      expect(ids((await call('/bot-conversations', { as: ALICE })).json)).toEqual([opsId])
+      // Alpha moves to Bob: Alice (same workspace, no level on either bot) gets the 404 and the list drops it.
+      db.prepare(`UPDATE agent_chat_bot_meta SET owner_user_id = ? WHERE slug = 'alpha'`).run(BOB)
+      const gone = await call(`/bot-conversations/${opsId}`, { as: ALICE })
+      expect(gone.status).toBe(404)
+      expect(gone.json).toEqual((await call('/bot-conversations/999999', { as: ALICE })).json)
+      expect(ids((await call('/bot-conversations', { as: ALICE })).json)).toEqual([])
+      // An install admin does not read two Private agents' thread it has no level on.
+      expect((await call(`/bot-conversations/${opsId}`, { as: ADMIN, role: 'admin' })).status).toBe(404)
+      // A Team agent: a live member reads it; a revoked one does not.
+      db.prepare(`UPDATE agent_chat_bot_meta SET visibility = 'team' WHERE slug = 'alpha'`).run()
+      db.prepare(`INSERT INTO agent_chat_bot_members (slug, user_id, level) VALUES ('alpha', ?, 'viewer')`).run(ALICE)
+      expect((await call(`/bot-conversations/${opsId}`, { as: ALICE })).status).toBe(200)
+      db.prepare(`UPDATE agent_chat_bot_members SET revoked_at = datetime('now') WHERE slug = 'alpha' AND user_id = ?`).run(ALICE)
+      expect((await call(`/bot-conversations/${opsId}`, { as: ALICE })).status).toBe(404)
+    } finally {
+      setFlag(null)
+      db.prepare('DELETE FROM agent_chat_bot_members').run()
+      db.prepare('DELETE FROM agent_chat_bot_meta').run()
+    }
+  })
+})

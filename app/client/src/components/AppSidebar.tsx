@@ -9,6 +9,8 @@ import { Menu, MenuContent, MenuGroup, MenuGroupLabel, MenuItem, MenuTrigger } f
 import { OrgSwitcher } from './OrgSwitcher'
 import { AlertBell } from './AlertBell'
 import { UsageChip } from './UsageChip'
+import { UpdateSidebarLink } from './settings/UpdateNotice'
+import { SYSTEM_ROUTE } from '../lib/routes'
 import { displayName } from './decisions/home-view'
 
 /* ─────────────────────────────────────────────────────────────────────────
@@ -100,6 +102,8 @@ export function AppSidebar({
         onClick={onUsageClick}
         className={collapsed ? undefined : 'mb-1 w-full'}
       />
+      {/* A newer version is waiting (obj 904177): admins only, shown only then. */}
+      <UpdateSidebarLink enabled={isAdmin} collapsed={collapsed} href={SYSTEM_ROUTE} onClick={onUsageClick} />
       <AlertBell
         side="right"
         align="end"
@@ -112,10 +116,11 @@ export function AppSidebar({
 
   const footer = username ? (
     <Menu>
+      {/* obj 904935: collapsed = avatar only, so a tip (hover and keyboard focus) says whose menu it is. */}
+      <Tooltip content={`Account menu: ${displayName(username)} · ${workspaceLine}`} side="right" type="description" delay={300} disabled={!collapsed}>
       <MenuTrigger
         aria-label="Account menu"
         data-testid="sidebar-person"
-        title={collapsed ? `${displayName(username)} · ${workspaceLine}` : undefined}
         className={cn(
           'flex w-full items-center gap-2.5 rounded-md py-1 text-left transition-colors duration-fast hover:bg-hover',
           collapsed ? 'justify-center px-0' : 'px-2',
@@ -133,6 +138,7 @@ export function AppSidebar({
           </>
         )}
       </MenuTrigger>
+      </Tooltip>
       <MenuContent aria-label="Account" side={collapsed ? 'right' : 'top'} align={collapsed ? 'end' : 'start'} className="w-56">
         <MenuGroup>
           <MenuGroupLabel className="mb-1 border-b border-line-default px-2.5 pb-2">
@@ -151,7 +157,9 @@ export function AppSidebar({
     <div data-testid="sidebar-workspace" className={collapsed ? 'flex justify-center' : undefined}>
       <OrgSwitcher
         {...org}
-        side="right"
+        // obj 904935: the list opens directly under the switcher, lined up with
+        // its left edge. It used to open to the right, over the board's filters.
+        side="bottom"
         align="left"
         iconOnly={collapsed}
         triggerClassName={collapsed ? 'h-8 w-8 justify-center border-transparent bg-transparent px-0 hover:bg-hover' : 'w-full max-w-none text-xs'}

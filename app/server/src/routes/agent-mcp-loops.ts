@@ -18,6 +18,7 @@ import {
   type Method,
   type RestCall,
 } from './agent-mcp-helpers.js'
+import { LOOP_PLAIN_SUMMARY_HINT, LOOP_PLAIN_SUMMARY_MAX } from '../../../shared/loops.js'
 
 /**
  * The loops model in one paragraph (obj 902335), on the whoami description so a
@@ -183,6 +184,7 @@ export const LOOP_TOOLS: McpTool[] = [
         goal: { type: 'string', maxLength: 2000, description: 'ONE checkable statement: what is true when the loop is done' },
         context: { type: 'string', maxLength: 4000, description: 'Why, constraints, what was agreed' },
         origin_why: { type: 'string', maxLength: 500, description: 'One line: why this was asked' },
+        plain_summary: { type: 'string', maxLength: LOOP_PLAIN_SUMMARY_MAX, description: LOOP_PLAIN_SUMMARY_HINT },
         card_ids: { type: 'array', items: { type: 'integer' }, maxItems: 100, description: 'Cards to link now' },
         include_children: { type: 'boolean', description: 'Link each card\'s child cards too (default true)' },
         owner_bot: { type: 'string', description: 'Acting as the person: the chat slug of the bot that will own the loop, or the name of a registered outside bot (e.g. "Acme Assistant"). Unknown names are refused. Acting as a bot: omit (you own it).' },
@@ -193,7 +195,7 @@ export const LOOP_TOOLS: McpTool[] = [
     },
     run: async (a, rest) => {
       const body: Record<string, unknown> = { title: strArg(a, 'title', true), goal: strArg(a, 'goal', true) }
-      for (const k of ['workspace', 'context', 'origin_why', 'owner_bot', 'idempotency_key'] as const) {
+      for (const k of ['workspace', 'context', 'origin_why', 'plain_summary', 'owner_bot', 'idempotency_key'] as const) {
         const v = strArg(a, k)
         if (v !== undefined) body[k] = v
       }
@@ -228,7 +230,7 @@ export const LOOP_TOOLS: McpTool[] = [
     name: 'link_loop_cards',
     access: 'write',
     scope: 'board:write',
-    description: 'Link cards to a loop (owner bot or a person). A card is in at most one loop: a card in another loop is refused with that loop\'s id unless move: true (a bot may only move a card between two loops it owns). Child cards come along unless include_children is false. Same workspace only.',
+    description: 'Link cards to a loop (owner bot or a person; a helper bot may link its own cards, never with move). A card is in at most one loop: a card in another loop is refused with that loop\'s id unless move: true (a bot may only move a card between two loops it owns). Child cards come along unless include_children is false. Same workspace only.',
     inputSchema: {
       type: 'object',
       required: ['id', 'card_ids'],
@@ -253,7 +255,7 @@ export const LOOP_TOOLS: McpTool[] = [
     name: 'unlink_loop_card',
     access: 'write',
     scope: 'board:write',
-    description: 'Take a card out of a loop (owner bot or a person). Its child cards stay unless include_children is true.',
+    description: 'Take a card out of a loop (owner bot or a person; a helper bot only a card it linked itself, without its children). Its child cards stay unless include_children is true.',
     inputSchema: { type: 'object', required: ['id', 'card_id'], properties: { id: LOOP_ID_SCHEMA, card_id: ID_SCHEMA, include_children: { type: 'boolean' }, as_bot: AS_BOT_SCHEMA } },
     run: async (a, rest) => {
       const id = loopIdArg(a)
@@ -266,7 +268,7 @@ export const LOOP_TOOLS: McpTool[] = [
     name: 'add_loop_helper',
     access: 'write',
     scope: 'board:write',
-    description: 'Bring a helper bot onto a loop (owner bot or a person). A helper can read the loop and post updates; only the owner links cards, hands off or marks complete. The helper must be allowed in the loop\'s workspace.',
+    description: 'Bring a helper bot onto a loop (owner bot or a person). A helper can read the loop, post updates, and file or link its own cards in the loop; only the owner links or unlinks other cards, adds helpers, hands off or marks complete. The helper must be allowed in the loop\'s workspace.',
     inputSchema: { type: 'object', required: ['id', 'bot'], properties: { id: LOOP_ID_SCHEMA, bot: { type: 'string', description: 'The helper\'s chat slug' }, as_bot: AS_BOT_SCHEMA } },
     run: async (a, rest) => {
       const id = loopIdArg(a)
@@ -334,12 +336,13 @@ export const LOOP_TOOLS: McpTool[] = [
             },
           },
         },
+        fyi: { type: 'boolean', description: 'true ONLY when the loop shipped no change (read-only work: no pull request, nothing written, sent or spent outside the cards). The loop is archived as Completed (FYI) and nobody has to close it. The server checks the cards and refuses (409 fyi_not_allowed) when one has a pull request, waits for a sign-off, or may have changed something.' },
         as_bot: AS_BOT_SCHEMA,
       },
     },
     run: async (a, rest) => {
       const id = loopIdArg(a)
-      const r = await loopRest(rest, 'complete_loop', { id }, '', withAsBot(a, { summary: strArg(a, 'summary', true), outcomes: a.outcomes }))
+      const r = await loopRest(rest, 'complete_loop', { id }, '', withAsBot(a, { summary: strArg(a, 'summary', true), outcomes: a.outcomes, ...(a.fyi === undefined ? {} : { fyi: a.fyi }) }))
       return loopReceipt(`Marked ${(r.loop as Record<string, unknown>)?.ref ?? `L-${id}`} complete; it now waits for a person to review it.`, r)
     },
   },
@@ -357,6 +360,7 @@ export const LOOP_TOOLS: McpTool[] = [
         title: { type: 'string', maxLength: 200 },
         goal: { type: 'string', maxLength: 2000, description: 'ONE checkable statement: what is true when the loop is done' },
         context: { type: 'string', maxLength: 4000, description: 'Why, constraints, what was agreed. "" clears it.' },
+        plain_summary: { type: 'string', maxLength: LOOP_PLAIN_SUMMARY_MAX, description: `${LOOP_PLAIN_SUMMARY_HINT} "" clears it.` },
         as_bot: AS_BOT_SCHEMA,
       },
     },
@@ -368,7 +372,8 @@ export const LOOP_TOOLS: McpTool[] = [
         if (v !== undefined) body[k] = v
       }
       if (typeof a.context === 'string') body.context = a.context
-      if (Object.keys(body).length === 0) throw new ToolError(400, 'pass at least one of title, goal or context')
+      if (typeof a.plain_summary === 'string') body.plain_summary = a.plain_summary
+      if (Object.keys(body).length === 0) throw new ToolError(400, 'pass at least one of title, goal, context or plain_summary')
       const r = await loopRest(rest, 'update_loop', { id }, '', withAsBot(a, body))
       return loopReceipt(`Updated ${(r.loop as Record<string, unknown>)?.ref ?? `L-${id}`} (${Object.keys(body).join(', ')}).`, r, { goal: (r.loop as Record<string, unknown> | undefined)?.goal })
     },

@@ -7,6 +7,7 @@
    the page's code), so even a first visit starts with its data in flight. */
 import { api } from './api'
 import { readKbCache, writeKbCache } from './kbCache'
+import { memoryOpensOnGraph } from './memoryViewPref'
 import { prefetchKb, type KbResourceSpec } from './kbResource'
 import type { WorkspaceGraphResponse } from './kbWiki'
 import type { MemoryAccessResponse } from '../../../shared/memory-access'
@@ -118,7 +119,8 @@ export function saveLayout(ws: string, layout: SavedLayout): void {
 
 /**
  * Hover / focus / touch on the Context link: fetch the page's tree, the import
- * flag and the last-shown workspace's graph in parallel. Anything fetched in the
+ * flag and, when Memory will open on the graph, the last-shown workspace's graph
+ * in parallel. Anything fetched in the
  * last 15 s is not asked for again. The page's CODE is warmed by
  * components/contextPrefetch.ts: this lib module must not import the page it
  * feeds (that lazy import made a 9-file import cycle; obj 902489, audit F25).
@@ -126,6 +128,7 @@ export function saveLayout(ws: string, layout: SavedLayout): void {
 export function prefetchContextData(): void {
   void prefetchKb(KB_TREE)
   void prefetchKb(KB_IMPORT_ENABLED)
-  const ws = lastGraphWorkspace()
+  // The graph is fetched ahead only when the page will open on it (obj 904937: Memory opens on the notes list).
+  const ws = memoryOpensOnGraph() ? lastGraphWorkspace() : ''
   if (ws) void prefetchKb(kbGraphSpec(ws, MEMORY_GRAPH_STEP))
 }

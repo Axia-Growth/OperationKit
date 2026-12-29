@@ -22,6 +22,11 @@
  *   last_confirmed (optional) ISO time a person last confirmed it still holds.
  *                 Kept in meta (no `rule.confirmed` kind): the value as of the event.
  *                 Absent = unknown; an old rule is never given an invented date.
+ *   ends_at       (obj 904956) ISO time the rule stops applying. Written by `recordRule`
+ *                 for every rule whose server-derived author is a bot, a worker or the
+ *                 system; NEVER for a rule a person wrote (those do not end).
+ * A `rule.renewed` event (person in the browser only) carries `renews_uid`, the new
+ * `ends_at` and `last_confirmed`; the renewed rule keeps its own row and author.
  * Missing fields are simply not written, so a rule without them is byte-identical
  * to one written before obj 902361. They are prose, so they go through the same
  * writer (`appendEvents` → the §7 redactor) as the rule text.
@@ -62,7 +67,13 @@ import type { MessageSender } from '@operationkit/shared'
 import {
   OWNER_RULE_BASES,
   RULE_AUTHORS,
+  isRuleEnded,
   isRuleRevisitDue,
+  ruleAuthorEnds,
+  ruleEndDate,
+  ruleSunsetDaysFrom,
+  RULE_SUNSET_DAYS_SETTING,
+  RULE_SUNSET_STARTED_SETTING,
   normalizeRuleRevisit,
   normalizeRuleWhy,
   RULE_RANK,
@@ -76,6 +87,8 @@ import {
 } from '../../../../shared/memory-log.js'
 import { withMemoryReader, toMemoryFileRef } from './store.js'
 import { appendScopedEvents, type WriteOutcome } from './ingest/core.js'
+import { getDb } from '../../db/index.js'
+import { readSettingTrimmed, type SettingsDbSource } from '../../lib/settings.js'
 
 /** `YYYY-MM-DD HH:MMZ` (§10 citation format; same as search.ts `citeTime`, kept here so search can import this file). */
 function citeTime(iso: string): string {
@@ -164,7 +177,7 @@ export function ruleAuthorship(db: Database.Database, p: RuleProvenance): RuleAu
       const who = s.username ?? s.label
       if (s.kind === 'owner' && s.verified === true) return { author: 'owner', basis: 'verified_owner_message', actor_type: 'person', actor: `user:${who}` }
       if (s.kind === 'member' && s.verified === true) return { author: 'member', basis: 'verified_member_message', actor_type: 'person', actor: `user:${who}` }
-      if (s.kind === 'agent' || s.kind === 'delegated') return { author: 'bot', basis: `sender_${s.kind}`, actor_type: 'bot', actor: `agent:${s.label}` }
+      if (s.kind === 'agent' || s.kind === 'delegated' || s.kind === 'owner_decision') return { author: 'bot', basis: `sender_${s.kind}`, actor_type: 'bot', actor: `agent:${s.label}` }
       if (s.kind === 'api') return { author: 'bot', basis: 'sender_api', actor_type: 'external', actor: `api:${s.label}` }
       return { author: 'system', basis: `sender_${s.kind || 'unknown'}`, actor_type: 'system', actor: `system:${s.label}` }
     }
@@ -212,6 +225,8 @@ export interface RuleEventInput {
   revisit?: string | null
   /** When a person last confirmed it (ISO / SQLite time). Stored as `meta.last_confirmed`; omitted = unknown. */
   last_confirmed?: string | null
+  /** When the rule stops applying (ISO / SQLite time). Stored as `meta.ends_at`; omitted = no end date. obj 904956. */
+  ends_at?: string | null
   meta?: Record<string, unknown>
 }
 
@@ -225,7 +240,7 @@ export function ruleConfirmedIso(v: unknown): string | null {
 }
 
 /** The optional reason fields, only those present (absent = not written at all). */
-function reasonMeta(input: Pick<RuleEventInput, 'why' | 'revisit' | 'last_confirmed'>): Record<string, string> {
+function reasonMeta(input: Pick<RuleEventInput, 'why' | 'revisit' | 'last_confirmed' | 'ends_at'>): Record<string, string> {
   const out: Record<string, string> = {}
   const why = normalizeRuleWhy(input.why)
   const revisit = normalizeRuleRevisit(input.revisit)
@@ -233,6 +248,8 @@ function reasonMeta(input: Pick<RuleEventInput, 'why' | 'revisit' | 'last_confir
   if (why) out.why = why
   if (revisit) out.revisit = revisit
   if (confirmed) out.last_confirmed = confirmed
+  const ends = ruleConfirmedIso(input.ends_at)
+  if (ends) out.ends_at = ends
   return out
 }
 
@@ -282,9 +299,88 @@ export function buildRuleEvent(input: RuleEventInput, who: RuleAuthorship): Memo
  * scope must be a card in that workspace (`appendScopedEvents` refuses the
  * whole call otherwise). `db` is the MAIN database.
  */
-export function recordRule(db: Database.Database, workspace: string, input: RuleEventInput, by: RuleProvenance): WriteOutcome {
+export function recordRule(db: Database.Database, workspace: string, input: RuleEventInput, by: RuleProvenance, opts: { now?: number } = {}): WriteOutcome {
   const who = ruleAuthorship(db, by)
-  return appendScopedEvents(db, workspace, [buildRuleEvent(input, who)], 'rules')
+  return appendScopedEvents(db, workspace, [buildRuleEvent(sunsetInput(db, input, who, opts.now ?? Date.now()), who)], 'rules')
+}
+
+/** A rule write the service refuses (obj 904956). `code` says which check. */
+export class RuleRefusedError extends Error {
+  constructor(readonly code: 'why_required' | 'card_required' | 'person_required' | 'not_found' | 'does_not_end', message: string) {
+    super(message)
+    this.name = 'RuleRefusedError'
+  }
+}
+
+/** The window in days a non-person rule applies, from the ONE admin setting (default 30). Read at point of use. */
+export function ruleSunsetDays(db: SettingsDbSource | null | undefined): number {
+  return ruleSunsetDaysFrom(readSettingTrimmed(db, RULE_SUNSET_DAYS_SETTING))
+}
+
+/**
+ * The checks every rule a bot, a worker or the system writes goes through
+ * (obj 904956). A person's rule is returned untouched, and `ends_at` is
+ * stripped from it: a person's rule never ends by itself.
+ *  - it must say why;
+ *  - a caution written while on a card stays on that card: a workspace scope
+ *    with a card becomes `card:<id>`, and a WORKER (always on a card) with no
+ *    card is refused. Only a person can make it a workspace rule;
+ *  - it gets an end date, counted from the save.
+ */
+function sunsetInput(db: Database.Database, input: RuleEventInput, who: RuleAuthorship, now: number): RuleEventInput {
+  if ((input.action ?? 'set') !== 'set') return input
+  if (who.actor_type === 'person' || !ruleAuthorEnds(who.author)) return { ...input, ends_at: null }
+  if (!normalizeRuleWhy(input.why)) {
+    throw new RuleRefusedError('why_required', `memory-log: a rule written by a ${who.author} needs its why (one sentence on why it exists)`)
+  }
+  let scope = parseRuleScope(input.scope ?? 'workspace')
+  if (scope === 'workspace') {
+    if (input.card_id) scope = `card:${input.card_id}` as RuleScope
+    else if (who.author === 'worker') {
+      throw new RuleRefusedError('card_required', 'memory-log: a worker rule stays on its card; a workspace rule needs a person to approve it')
+    }
+  }
+  return { ...input, scope: scope ?? input.scope, ends_at: ruleEndDate(now, ruleSunsetDays(db)), last_confirmed: null }
+}
+
+/** True when the provenance is a person signed in to the app in the browser: the only renewer. */
+function isBrowserPersonProvenance(by: RuleProvenance): by is { kind: 'user'; userId: number; browser: boolean } {
+  return by.kind === 'user' && by.browser === true
+}
+
+/**
+ * Renew a rule that ends (obj 904956): a new end date, `last_confirmed` = now,
+ * and who renewed it. ONLY a person signed in to the app in the browser can do
+ * this; a bot, a worker, an agent key, a relayed message or the system is
+ * refused, for its own rule or anyone's. Appends a `rule.renewed` event: the
+ * rule's own row, text and author are not touched.
+ */
+export function renewRule(db: Database.Database, workspace: string, ruleUid: string, by: RuleProvenance, opts: { now?: number } = {}): WriteOutcome & { ends_at: string } {
+  const who = ruleAuthorship(db, by)
+  if (!isBrowserPersonProvenance(by) || who.actor_type !== 'person') {
+    throw new RuleRefusedError('person_required', 'memory-log: only a person signed in to the app can renew a rule')
+  }
+  const now = opts.now ?? Date.now()
+  const target = effectiveRulesIn(workspace, { now }).all.find(v => v.uid === ruleUid && v.action === 'set')
+  if (!target) throw new RuleRefusedError('not_found', `memory-log: no rule ${JSON.stringify(ruleUid)} in this workspace`)
+  if (!ruleAuthorEnds(target.author)) throw new RuleRefusedError('does_not_end', 'memory-log: a rule a person wrote does not end, so there is nothing to renew')
+  const endsAt = ruleEndDate(now, ruleSunsetDays(db))!
+  const at = new Date(now).toISOString()
+  const out = appendScopedEvents(db, workspace, [{
+    uid: `${ruleUid}:renewed:${at}`,
+    occurred_at: at,
+    kind: 'rule.renewed',
+    actor_type: who.actor_type,
+    actor: who.actor,
+    card_id: target.card_id,
+    decision_id: null,
+    title: `Rule renewed by ${who.actor.replace(/^user:/, '')} until ${endsAt.slice(0, 10)}: ${target.text.replace(/\s+/g, ' ').slice(0, 120)}`,
+    body: target.text,
+    raw_ref: target.raw_ref ?? `rule:${ruleUid}`,
+    supersedes: null,
+    meta: { source_kind: 'rule', subject: target.subject, scope: target.scope, author: who.author, author_basis: who.basis, renews_uid: ruleUid, ends_at: endsAt, last_confirmed: at },
+  }], 'rules')
+  return { ...out, ends_at: endsAt }
 }
 
 // ── Reading rows back ──────────────────────────────────────────────────────
@@ -322,7 +418,12 @@ interface Parsed {
   row: MemoryEventRow
   view: RuleView
   supersedesUid: string | null
+  renewsUid: string | null
+  renewalByPerson: boolean
 }
+
+/** The bases `ruleAuthorship` gives a person acting signed in to the app in the browser. */
+const PERSON_CLICK_BASES = new Set<string>(['owner_click', 'member_click'])
 
 const metaText = (m: Record<string, unknown>, key: string, norm: (v: unknown) => string): string | null => {
   const v = norm(m[key])
@@ -330,16 +431,19 @@ const metaText = (m: Record<string, unknown>, key: string, norm: (v: unknown) =>
 }
 
 function parseRow(row: MemoryEventRow, now: number | string): Parsed | null {
-  if (row.kind !== 'rule.set' && row.kind !== 'rule.retired') return null
+  if (row.kind !== 'rule.set' && row.kind !== 'rule.retired' && row.kind !== 'rule.renewed') return null
   const m = metaOf(row)
   const scope = parseRuleScope(m.scope) ?? 'workspace'
   const author = authorOfRow(row)
-  const action = row.kind === 'rule.set' ? 'set' : 'retire'
+  const action = row.kind === 'rule.set' ? 'set' : row.kind === 'rule.retired' ? 'retire' : 'renew'
   const subject = ruleSubjectKey(typeof m.subject === 'string' && m.subject ? m.subject : row.body)
   const revisit = metaText(m, 'revisit', normalizeRuleRevisit)
   return {
     row,
     supersedesUid: typeof m.supersedes_uid === 'string' && m.supersedes_uid ? m.supersedes_uid : null,
+    renewsUid: action === 'renew' && typeof m.renews_uid === 'string' && m.renews_uid ? m.renews_uid : null,
+    // A renewal counts only from a person's browser click, re-derived from the stored row like the rank.
+    renewalByPerson: action === 'renew' && row.actor_type === 'person' && typeof m.author_basis === 'string' && PERSON_CLICK_BASES.has(m.author_basis),
     view: {
       event_id: row.id,
       uid: row.uid,
@@ -360,6 +464,9 @@ function parseRow(row: MemoryEventRow, now: number | string): Parsed | null {
       revisit,
       revisit_due: action === 'set' && isRuleRevisitDue(revisit, now),
       last_confirmed: ruleConfirmedIso(m.last_confirmed),
+      // Only a rule a bot, a worker or the system wrote can end; a person's rule ignores any stored date.
+      ends_at: action === 'renew' || (action === 'set' && ruleAuthorEnds(author)) ? ruleConfirmedIso(m.ends_at) : null,
+      renewed_by: null,
     },
   }
 }
@@ -374,8 +481,13 @@ export interface RuleContext {
 }
 
 export interface RuleReadOptions {
-  /** "Now" for `revisit_due` (ms or ISO). Default the clock; the recall eval pins it. */
+  /** "Now" for `revisit_due` and for end dates (ms or ISO). Default the clock; the recall eval pins it. */
   now?: number | string
+  /**
+   * The end date of a bot / worker / system rule saved BEFORE obj 904956 (no `ends_at`
+   * of its own): the deploy of that change plus the window. Null / absent = it does not end.
+   */
+  legacyEndsAt?: string | null
 }
 
 function applies(scope: RuleScope, ctx: RuleContext): boolean {
@@ -407,8 +519,32 @@ export function resolveRuleSet(rows: MemoryEventRow[], ctx: RuleContext = {}, op
   const byUid = new Map<string, Parsed>()
   for (const p of parsed) { byId.set(p.view.event_id, p); byUid.set(p.view.uid, p) }
 
+  // 0. End dates (obj 904956). A renewal by a person moves the end date; anyone else's is refused.
+  // Then a bot / worker / system rule past its end date is `ended`: it takes no part in
+  // steps 1-3 (it replaces and overrules nothing) and is listed in the history.
+  for (const p of inScope) {
+    if (p.view.action !== 'renew') continue
+    const target = p.renewsUid ? byUid.get(p.renewsUid) : undefined
+    if (!target || target.view.action !== 'set' || !p.renewalByPerson || !ruleAuthorEnds(target.view.author) || !p.view.ends_at) {
+      p.view.status = 'overruled'
+      p.view.by_event_id = target?.view.event_id ?? null
+      continue
+    }
+    // Oldest first, so the newest renewal is the one that stands.
+    target.view.ends_at = p.view.ends_at
+    target.view.last_confirmed = p.view.last_confirmed ?? p.view.occurred_at
+    target.view.renewed_by = p.view.actor
+  }
+  for (const p of inScope) {
+    const v = p.view
+    if (v.action !== 'set' || !ruleAuthorEnds(v.author)) continue
+    if (!v.ends_at) v.ends_at = opts.legacyEndsAt ?? null
+    if (isRuleEnded(v.ends_at, now)) v.status = 'ended'
+  }
+
   // 1. Explicit replacement / retirement.
   for (const p of inScope) {
+    if (p.view.action === 'renew' || p.view.status === 'ended') continue
     const targetRow = p.row.supersedes ? byId.get(p.row.supersedes) : p.supersedesUid ? byUid.get(p.supersedesUid) : undefined
     if (!targetRow || targetRow.view.action !== 'set' || targetRow === p) continue
     const target = targetRow.view
@@ -463,10 +599,43 @@ export const RULE_READ_CAP = 20_000
 export function effectiveRules(workspace: string, ctx: RuleContext = {}, opts: RuleReadOptions = {}): RuleSetResult {
   const ref = toMemoryFileRef({ kind: 'workspace', workspace }) as { kind: 'workspace'; workspace: string }
   const rows = withMemoryReader(ref, db => db
-    .prepare(`SELECT * FROM events WHERE kind IN ('rule.set', 'rule.retired') ORDER BY occurred_at, id LIMIT ${RULE_READ_CAP}`)
+    .prepare(RULE_ROWS_SQL)
     .all() as MemoryEventRow[], [] as MemoryEventRow[])
-  const { effective, history } = resolveRuleSet(rows, ctx, opts)
+  const { effective, history } = resolveRuleSet(rows, ctx, withLegacyEnd(opts))
   return { workspace: ref.workspace, context: { card: ctx.card ?? null, bot: ctx.bot ?? null }, effective, history }
+}
+
+const RULE_ROWS_SQL = `SELECT * FROM events WHERE kind IN ('rule.set', 'rule.retired', 'rule.renewed') ORDER BY occurred_at, id LIMIT ${RULE_READ_CAP}`
+
+/**
+ * The end date of non-person rules saved before obj 904956: the moment that
+ * change was first deployed (a settings row written once by the schema step)
+ * plus the window. No row = they do not end; a past date is never invented.
+ */
+export function legacyRuleEndsAt(db: SettingsDbSource | null | undefined = () => getDb()): string | null {
+  const started = readSettingTrimmed(db, RULE_SUNSET_STARTED_SETTING)
+  return started ? ruleEndDate(started, ruleSunsetDays(db)) : null
+}
+
+function withLegacyEnd(opts: RuleReadOptions): RuleReadOptions {
+  return opts.legacyEndsAt !== undefined ? opts : { ...opts, legacyEndsAt: legacyRuleEndsAt() }
+}
+
+/** Every rule of the workspace in the workspace-wide context plus each rule's own card / bot context (for a lookup by uid). */
+function effectiveRulesIn(workspace: string, opts: RuleReadOptions): { all: RuleView[] } {
+  const rows = withMemoryReader(toMemoryFileRef({ kind: 'workspace', workspace }), db => db.prepare(RULE_ROWS_SQL).all() as MemoryEventRow[], [] as MemoryEventRow[])
+  const o = withLegacyEnd(opts)
+  const all: RuleView[] = []
+  const seen = new Set<string>()
+  for (const r of rows) {
+    const scope = parseRuleScope(metaOf(r).scope) ?? 'workspace'
+    if (seen.has(scope)) continue
+    seen.add(scope)
+    const card = scopeCardId(scope)
+    const res = resolveRuleSet(rows, card ? { card } : scope.startsWith('bot:') ? { bot: scope.slice(4) } : {}, o)
+    all.push(...[...res.effective, ...res.history].filter(v => v.scope === scope))
+  }
+  return { all }
 }
 
 /**
@@ -478,9 +647,10 @@ export function ruleStatusById(workspace: string, ids: number[]): Map<number, Pi
   const out = new Map<number, Pick<RuleView, 'status' | 'by_event_id' | 'author' | 'rank'>>()
   if (ids.length === 0) return out
   const rows = withMemoryReader(toMemoryFileRef({ kind: 'workspace', workspace }), db => db
-    .prepare(`SELECT * FROM events WHERE kind IN ('rule.set', 'rule.retired') ORDER BY occurred_at, id LIMIT ${RULE_READ_CAP}`)
+    .prepare(RULE_ROWS_SQL)
     .all() as MemoryEventRow[], [] as MemoryEventRow[])
   const want = new Set(ids)
+  const sunset = withLegacyEnd({})
   // Each wanted rule is resolved in its OWN context: a card rule with its card, a bot rule with its bot.
   const contexts = new Map<string, RuleContext>()
   for (const r of rows) {
@@ -490,7 +660,7 @@ export function ruleStatusById(workspace: string, ids: number[]): Map<number, Pi
     contexts.set(scope, card ? { card } : scope.startsWith('bot:') ? { bot: scope.slice(4) } : {})
   }
   for (const [scope, ctx] of contexts) {
-    const { effective, history } = resolveRuleSet(rows, ctx)
+    const { effective, history } = resolveRuleSet(rows, ctx, sunset)
     for (const v of [...effective, ...history]) {
       if (want.has(v.event_id) && v.scope === scope) out.set(v.event_id, { status: v.status, by_event_id: v.by_event_id, author: v.author, rank: v.rank })
     }

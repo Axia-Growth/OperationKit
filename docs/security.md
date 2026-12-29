@@ -69,7 +69,7 @@ it at the vendor and store the new one.
 
 Each secret has a scope, and access is checked on the server for every request:
 
-- **Command Center**: shared across the install. Only administrators manage these.
+- **Everywhere**: shared across the install. Only administrators manage these.
 - **Organization**: for everyone working in one organization. Its members manage these.
 - **User**: follows one person into every organization they work in. Only that person manages these.
 - **Organization + User**: one person, inside one organization only.
@@ -217,7 +217,7 @@ Work through this list when you install, and again after any major upgrade.
 
 - [ ] Use a strong, unique password for every admin, and turn on passkeys or MFA when available.
 - [ ] Give people the narrowest role and organization membership that works. Organization members
-      cannot list or manage Command-Center-wide secrets.
+      cannot list or manage install-wide (**Everywhere**) secrets.
 - [ ] Remove people's accounts when they leave. Their audit history stays.
 - [ ] Treat **anyone who can start a session as trusted with the server**. Agents run with broad
       permissions. A client install keeps the Docker socket out of the app (a policy sidecar holds
@@ -228,7 +228,7 @@ Work through this list when you install, and again after any major upgrade.
 **Secrets hygiene**
 
 - [ ] Give every secret a description: what it is for, and who owns it at the vendor.
-- [ ] Prefer **organization** or **user** scope over Command-Center-wide.
+- [ ] Prefer **organization** or **user** scope over install-wide (**Everywhere**).
 - [ ] Mark server-only credentials (OAuth client secrets, shared mailbox tokens) **service-only**.
 - [ ] Prefer vendor keys with the least privilege and an expiry date.
 - [ ] Rotate anything that appears in Settings → Secrets → *Rotate later*, and anything with an

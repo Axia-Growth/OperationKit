@@ -304,7 +304,8 @@ describe('obj 901151: a stop with no briefing, and Approve on a finished bot car
     })
   }
 
-  it('Approve on a finished bot card shows it went to the bot (no dead end), with an optional reopen', async () => {
+  // obj 902869: a delivered answer is with the bot, so no reopen is offered, whatever `can_reopen` says.
+  it('Approve on a finished bot card shows it went to the bot (no dead end) and offers no reopen', async () => {
     const deliveredText = 'You chose A: Send today. Card #900 is already finished, so your answer went straight to Operation Kit Dev: it is in Operation Kit Dev\'s chat, and Operation Kit Dev acts on it in its next session (no reopen needed). Next: I send it and report bounces in an hour.'
     handler = r => r.url.endsWith('/decide')
       ? { body: { decision: decision({ state: 'decided', chosen: 'A', outcome: 'delivered', outcome_text: deliveredText, delivered_to: 'operation-kit-dev', can_reopen: true }), outcome: 'delivered', outcome_text: deliveredText, can_reopen: true } }
@@ -316,7 +317,8 @@ describe('obj 901151: a stop with no briefing, and Approve on a finished bot car
     expect(text(outcome)).toContain(deliveredText)
     expect(text(outcome)).not.toContain('Press Reopen and apply')
     expect(outcome.className).toContain('border-success/40')
-    expect(button(container, 'Also reopen this card')).toBeTruthy()
+    expect(button(container, 'Also reopen this card')).toBeNull()
     expect(button(container, 'Reopen and apply')).toBeNull()
+    expect([...container.querySelectorAll('button')].map(b => b.textContent?.trim()).filter(t => /reopen|leave it closed/i.test(t ?? ''))).toEqual([])
   })
 })

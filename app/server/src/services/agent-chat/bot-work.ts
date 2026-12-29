@@ -120,16 +120,18 @@ export interface BotViewScope {
  * rows are read WITH objective_visibility (middleware getUserWorkspaces drops
  * that column), so 'all' and 'own' memberships are told apart here.
  */
-export function botViewScope(db: Database, slug: string, viewer: BotViewer): BotViewScope {
+export function botViewScope(db: Database, slug: string, viewer: BotViewer, workspace?: string | null): BotViewScope {
   const admin = viewer.role === 'admin'
   const memberships: VisibilityMembership[] = admin
     ? []
     : (db.prepare('SELECT workspace, objective_visibility FROM user_workspaces WHERE user_id = ? ORDER BY workspace').all(viewer.id) as VisibilityMembership[])
   // The one person ∩ bot rule (bot-workspaces.ts, obj 902483).
-  const workspaces = botWorkspacesFor(viewer, slug)
+  const allWorkspaces = botWorkspacesFor(viewer, slug)
+  const ws = workspace && workspace !== 'all' ? workspace : null
+  const workspaces = ws ? allWorkspaces.filter(w => w === ws) : allWorkspaces
   const vis = workspaces.length === 0
     ? null
-    : visibilityClauseFor({ id: viewer.id, role: viewer.role, allowWorkspaces: workspaces }, memberships)
+    : visibilityClauseFor({ id: viewer.id, role: viewer.role, allowWorkspaces: workspaces }, memberships, ws ?? undefined)
   return { workspaces, vis }
 }
 
@@ -145,6 +147,10 @@ export interface CardRow {
   create_pr: number | null
   ai_review_verdict: string | null
   blocked_reason: string | null
+  /** obj 904958: first 200 chars only, enough for shared `runStopOf` to read an OLD limit-stop row. */
+  ai_review_findings?: string | null
+  /** obj 904958: the runner's own text for a non-review stop. */
+  stop_detail?: string | null
   skip_ai_review: number | null
   session_id: string | null
   has_blockers: number | null
@@ -163,9 +169,15 @@ export interface CardRow {
   updated_at: string
 }
 
-export const CARD_COLS = `id, title, status, workspace, pr_url, pr_number, create_pr, ai_review_verdict, blocked_reason, skip_ai_review, session_id, has_blockers, needs_secret, stalled_at,
+export const CARD_COLS = `id, title, status, workspace, pr_url, pr_number, create_pr, ai_review_verdict, blocked_reason, ai_review_findings, stop_detail, skip_ai_review, session_id, has_blockers, needs_secret, stalled_at,
   job_disposition, job_review_note, last_session_summary, owner_bot, agent_context, routine_id,
   source_job_id, parent_id, effort, created_at, updated_at`
+
+/** obj 904958: how a card list reads `ai_review_findings`: its first 200 characters only (enough for shared `runStopOf` to recognise an OLD limit-stop row). */
+export const FINDINGS_HEAD_SQL = (col: string): string => `substr(${col}, 1, 200) AS ai_review_findings`
+
+/** `CARD_COLS` as a SELECT list (plain column names, the findings clipped). `CARD_COLS` itself stays a plain name list: callers split it on commas. */
+export const CARD_SELECT = CARD_COLS.split(',').map(c => c.trim()).map(c => (c === 'ai_review_findings' ? FINDINGS_HEAD_SQL(c) : c)).join(', ')
 
 function placeholders(n: number): string {
   return Array.from({ length: n }, () => '?').join(', ')
@@ -188,7 +200,7 @@ function loadOwnedCards(db: Database, ident: BotIdentity, wakeRoutines: number[]
   const routineClause = wakeRoutines.length ? ` OR o.routine_id IN (${placeholders(wakeRoutines.length)})` : ''
   const rows = db
     .prepare(
-      `SELECT ${CARD_COLS} FROM objectives o
+      `SELECT ${CARD_SELECT} FROM objectives o
         WHERE o.deleted_at IS NULL
           AND ${scope.vis.sql}
           AND (o.status NOT IN ('done', 'cancelled')
@@ -221,9 +233,26 @@ export function measuredSpend(db: Database, ids: number[]): Map<number, number> 
   return out
 }
 
+function hasDecisionAnsweredSince(db: Database, objectiveId: number, since: string): boolean {
+  try {
+    const row = db
+      .prepare(
+        `SELECT 1 FROM decisions
+          WHERE objective_id = ? AND state = 'decided'
+            AND datetime(COALESCE(decided_at, updated_at)) >= datetime(?)
+          LIMIT 1`,
+      )
+      .get(objectiveId, since)
+    return !!row
+  } catch {
+    return false
+  }
+}
+
 /**
  * Cards whose bot asked to approve something its grant does not cover
- * (delegation_audit `approval_denied`) with no approval used on the card since.
+ * (delegation_audit `approval_denied`) with no approval used (or person
+ * decision answered) on the card since.
  */
 export function deniedApprovals(db: Database, ids: number[]): Map<number, string | null> {
   const out = new Map<number, string | null>()
@@ -241,7 +270,11 @@ export function deniedApprovals(db: Database, ids: number[]): Map<number, string
       .all(...ids) as { id: number; denied: number | null; used: number | null }[]
     for (const r of rows) {
       if (r.denied == null || (r.used != null && r.used > r.denied)) continue
-      const a = db.prepare('SELECT action FROM delegation_audit WHERE id = ?').get(r.denied) as { action: string | null } | undefined
+      const a = db.prepare('SELECT action, created_at FROM delegation_audit WHERE id = ?').get(r.denied) as
+        | { action: string | null; created_at?: string | null }
+        | undefined
+      // obj 902783: a person answering a decision on the card after the denial resolves it.
+      if (a?.created_at && hasDecisionAnsweredSince(db, r.id, a.created_at)) continue
       out.set(r.id, a?.action ?? null)
     }
   } catch { /* delegation tables absent */ }
@@ -314,6 +347,8 @@ export function cardSignals(db: Database, rows: CardRow[], opts: CardSignalOptio
       session_id: r.session_id,
       ai_review_verdict: r.ai_review_verdict,
       blocked_reason: r.blocked_reason,
+      ai_review_findings: r.ai_review_findings,
+      stop_detail: r.stop_detail,
       has_pr: !!r.pr_url || r.pr_number != null,
       create_pr: r.create_pr,
       skip_ai_review: r.skip_ai_review,
@@ -358,20 +393,22 @@ const emptyGroups = (): Record<WorkGroup, BotWorkCard[]> => ({ running: [], revi
 export interface BotWorkOptions {
   /** The person looking. Their board visibility bounds every card in the view. */
   viewer: BotViewer
+  /** L-27 A5: optional workspace filter (matches the sidebar/top-bar selection). */
+  workspace?: string | null
 }
 
 /** Internal: owned cards + their signals, shared by the Work tab, status and attention. */
-export function ownedCardsWithSignals(db: Database, bot: BotRef, viewer: BotViewer) {
+export function ownedCardsWithSignals(db: Database, bot: BotRef, viewer: BotViewer, workspace?: string | null) {
   const ident = botIdentity(bot, db)
   const wakes = wakeRoutineIds(db, bot.slug)
-  const scope = botViewScope(db, bot.slug, viewer)
+  const scope = botViewScope(db, bot.slug, viewer, workspace)
   const rows = loadOwnedCards(db, ident, wakes, scope)
   const signals = cardSignals(db, rows, { allBotOwned: true })
   return { ident, wakes, scope, workspaces: scope.workspaces, rows, signals }
 }
 
 export function buildBotWork(db: Database, bot: BotRef, opts: BotWorkOptions): BotWorkView {
-  const { ident, wakes, workspaces, rows, signals } = ownedCardsWithSignals(db, bot, opts.viewer)
+  const { ident, wakes, workspaces, rows, signals } = ownedCardsWithSignals(db, bot, opts.viewer, opts.workspace)
   const groups = emptyGroups()
   for (const r of rows) {
     const group = workGroupOf(r.status)
@@ -472,7 +509,7 @@ function loadWakes(db: Database, wakes: number[], scope: BotViewScope, limit: nu
   const idClause = wakeId != null ? ' AND o.id = ?' : ''
   return db
     .prepare(
-      `SELECT ${CARD_COLS} FROM objectives o
+      `SELECT ${CARD_SELECT} FROM objectives o
         WHERE o.deleted_at IS NULL AND o.routine_id IN (${placeholders(wakes.length)})
           AND ${scope.vis.sql}${idClause}
         ORDER BY o.id DESC LIMIT ?`,
@@ -486,7 +523,7 @@ function loadWakeChildren(db: Database, wakeIds: number[], scope: BotViewScope):
   if (wakeIds.length === 0 || !scope.vis) return out
   const rows = db
     .prepare(
-      `SELECT ${CARD_COLS} FROM objectives o
+      `SELECT ${CARD_SELECT} FROM objectives o
         WHERE o.deleted_at IS NULL
           AND (o.source_job_id IN (${placeholders(wakeIds.length)}) OR o.parent_id IN (${placeholders(wakeIds.length)}))
           AND ${scope.vis.sql}

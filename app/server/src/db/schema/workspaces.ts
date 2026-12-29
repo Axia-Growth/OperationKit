@@ -43,6 +43,12 @@ export function initWorkspacesSchema(db: Database.Database): void {
   if (!wsCols.has('deleted_by')) {
     db.exec('ALTER TABLE workspaces ADD COLUMN deleted_by INTEGER')
   }
+  // obj 904925: the workspace charter — three short admin-written notes that
+  // go into this workspace's bot chat and card worker prompts
+  // (services/workspace-charter.ts). NULL = not set = nothing in any prompt.
+  for (const col of ['charter_owns', 'charter_never_touches', 'charter_source_of_truth']) {
+    if (!wsCols.has(col)) db.exec(`ALTER TABLE workspaces ADD COLUMN ${col} TEXT`)
+  }
 
   // obj 900803 (white-label): a fresh install starts with NO workspaces — the
   // first-run setup / Settings → Workspaces creates the operator's own. This used
@@ -231,14 +237,17 @@ export function initWorkspacesSchema(db: Database.Database): void {
     db.exec('ALTER TABLE users ADD COLUMN password_setup_expires_at TEXT')
   }
 
-  // Backfill NULL created_by on legacy rows (pre-Phase-2 inserts). Assigns to
-  // first admin so subsequent ownership checks resolve cleanly. Idempotent.
+  // A card with no recorded starter (a routine or internal card) gets a REAL
+  // owner and where it came from (obj 905164): its assignee, else who asked for
+  // its goal (loop). Only when neither names a person does it go to the first
+  // admin, and that is recorded as `admin_fallback` so nothing downstream reads
+  // it as "this admin started the card". Idempotent; rows that already have a
+  // starter are never touched.
+  backfillStarterlessCards(db)
   const firstAdmin = db
     .prepare("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")
     .get() as { id: number } | undefined
   if (firstAdmin) {
-    db.prepare('UPDATE objectives SET created_by = ? WHERE created_by IS NULL')
-      .run(firstAdmin.id)
     db.prepare('UPDATE mentor_threads SET created_by = ? WHERE created_by IS NULL')
       .run(firstAdmin.id)
   }
@@ -252,4 +261,39 @@ export function initWorkspacesSchema(db: Database.Database): void {
     WHERE workspace NOT IN (SELECT slug FROM workspaces)
   `)
 
+}
+
+/**
+ * obj 905164: give every card with no starter a real owner and its source
+ * (`objectives.created_by_source`, additive): `assignee`, `goal_requester`, or
+ * `admin_fallback` (the first admin, marked as a fallback). Returns how many
+ * rows were filled per source.
+ */
+export function backfillStarterlessCards(db: Database.Database): { assignee: number; goal_requester: number; admin_fallback: number } {
+  const out = { assignee: 0, goal_requester: 0, admin_fallback: 0 }
+  const cols = new Set((db.prepare('PRAGMA table_info(objectives)').all() as Array<{ name: string }>).map(c => c.name))
+  if (!cols.has('created_by')) return out
+  if (!cols.has('created_by_source')) db.exec('ALTER TABLE objectives ADD COLUMN created_by_source TEXT')
+  const hasTable = (name: string): boolean => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
+  const userCols = new Set((db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>).map(c => c.name))
+  const person = (col: string): string =>
+    `EXISTS (SELECT 1 FROM users pu WHERE pu.id = ${col}${userCols.has('kind') ? " AND COALESCE(pu.kind, 'person') = 'person'" : ''})`
+  if (cols.has('assigned_user_id')) {
+    out.assignee = db.prepare(
+      `UPDATE objectives SET created_by = assigned_user_id, created_by_source = 'assignee'
+        WHERE created_by IS NULL AND assigned_user_id IS NOT NULL AND ${person('objectives.assigned_user_id')}`,
+    ).run().changes
+  }
+  if (hasTable('loop_cards') && hasTable('loops')) {
+    const requester = '(SELECT l.requested_by_user_id FROM loop_cards lc JOIN loops l ON l.id = lc.loop_id WHERE lc.objective_id = objectives.id)'
+    out.goal_requester = db.prepare(
+      `UPDATE objectives SET created_by = ${requester}, created_by_source = 'goal_requester'
+        WHERE created_by IS NULL AND ${person(requester)}`,
+    ).run().changes
+  }
+  const firstAdmin = db.prepare("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1").get() as { id: number } | undefined
+  if (firstAdmin) {
+    out.admin_fallback = db.prepare("UPDATE objectives SET created_by = ?, created_by_source = 'admin_fallback' WHERE created_by IS NULL").run(firstAdmin.id).changes
+  }
+  return out
 }

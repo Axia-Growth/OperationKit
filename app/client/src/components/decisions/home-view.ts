@@ -5,10 +5,10 @@ import type { LoopFeedItem } from '../loops/loops-api'
    Figma "Home / Needs you" 35:2). No React, so the tests read them directly.
 
      Good morning, Operator
-     3 decisions need you. 2 loops are ready to close. 4 are running.
-     Decisions      — each tied to its loop: question, one-line what, bot · loop · when
-     Ready to close — loops their bot marked complete (violet Ready for review)
-     Running        — loops at work, with the goal line and the last action
+     3 decisions need you. 2 goals are ready to close. 4 are running.
+     Decisions      — each tied to its goal: question, one-line what, bot · goal · when
+     Ready to close — goals their bot marked complete (violet Ready for review)
+     Running        — goals at work, with the goal line and the last action
      To General · it hands your request to the right bot              */
 
 /** The person's display name: "operator" → "Operator". */
@@ -27,7 +27,7 @@ export function greeting(now: Date = new Date()): string {
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)
 
 /**
- * The line under the greeting. Loop counts only when loops are on (the
+ * The line under the greeting. Goal counts only when loops are on (the
  * server's loops_enabled switch); with loops off the line is about decisions.
  */
 export function summaryLine({ decisions, ready, running, loopsOn }: { decisions: number; ready: number; running: number; loopsOn: boolean }): string {
@@ -37,7 +37,7 @@ export function summaryLine({ decisions, ready, running, loopsOn }: { decisions:
       : `${decisions} ${plural(decisions, 'decision needs', 'decisions need')} you.`,
   ]
   if (loopsOn) {
-    parts.push(ready === 0 ? 'No loops are ready to close.' : `${ready} ${plural(ready, 'loop is', 'loops are')} ready to close.`)
+    parts.push(ready === 0 ? 'No goals are ready to close.' : `${ready} ${plural(ready, 'goal is', 'goals are')} ready to close.`)
     parts.push(running === 0 ? 'None are running.' : `${running} ${plural(running, 'is', 'are')} running.`)
   }
   return parts.join(' ')

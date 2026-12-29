@@ -78,7 +78,7 @@ export function blockObjectiveForAccountAuth(objective: Objective, accountId: st
 
   const branch = deriveBranchName(objective)
   if (branch) {
-    try { releaseBranchLease(db, branch) } catch { /* non-fatal */ }
+    try { releaseBranchLease(db, branch, objective.id) } catch { /* non-fatal */ }
   }
   try { releaseSessionLeasesForObjective(db, objective.id) } catch { /* non-fatal */ }
 

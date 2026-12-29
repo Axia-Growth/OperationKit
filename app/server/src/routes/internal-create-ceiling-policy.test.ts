@@ -97,7 +97,7 @@ async function postChild(parentId: number, title: string, workspace = 'operation
 function cardOf(id: number) {
   return getDb().prepare('SELECT * FROM objectives WHERE id = ?').get(id) as {
     status: string; session_id: string | null; ai_review_verdict: string | null
-    ai_review_findings: string | null; has_blockers: number
+    ai_review_findings: string | null; blocked_reason: string | null; stop_detail: string | null; has_blockers: number
   }
 }
 
@@ -122,6 +122,7 @@ describe('EXISTING delegate-child automation with NO ceiling configured anywhere
     const card = cardOf(childId)
     expect(card.status).toBe('working')
     expect(card.ai_review_verdict).not.toBe('blocked')
+    expect(card.blocked_reason ?? null).toBeNull()
   })
 
   it('but the missing budget is REPORTED, not swallowed — observe never means silent', async () => {
@@ -165,9 +166,11 @@ describe('OPERATOR OPT-IN — enforcement is a setting an operator turns on', ()
     expect(startSessionMock).not.toHaveBeenCalled()
     const card = cardOf(childId)
     expect(card.status).toBe('review')
-    expect(card.ai_review_verdict).toBe('blocked')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(card.ai_review_verdict).toBeNull()
+    expect(card.blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
     expect(card.has_blockers).toBe(1)
-    expect(card.ai_review_findings).toContain('Auto-start refused')
+    expect(card.stop_detail).toContain('Auto-start refused')
     expect(diagnosticsFor(childId).some(d => d.title === 'job_ceiling_auto_start_refused')).toBe(true)
   })
 
@@ -177,7 +180,9 @@ describe('OPERATOR OPT-IN — enforcement is a setting an operator turns on', ()
     const exampleParent = seedDelegator('example')
     const example = await postChild(exampleParent, 'example child', 'example')
     expect(example.json.started).toBe(0)
-    expect(cardOf(example.childId).ai_review_verdict).toBe('blocked')
+    // obj 904958: a runner stop records its own stop reason, never an AI review verdict.
+    expect(cardOf(example.childId).ai_review_verdict).toBeNull()
+    expect(cardOf(example.childId).blocked_reason).toMatch(/^(time-limit|cost-limit|runner-stop)$/)
 
     const okParent = seedDelegator('operationkit')
     const ok = await postChild(okParent, 'operationkit child')

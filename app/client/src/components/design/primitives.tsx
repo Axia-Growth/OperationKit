@@ -1,5 +1,5 @@
-import { Check, KeyRound } from 'lucide-react'
-import { DELEGATION_ACTION_LABELS, type ObjectiveStatus, type AgentRow, type MessageSender } from '@operationkit/shared'
+import { Bot, Check, KeyRound } from 'lucide-react'
+import { plainSender, type ObjectiveStatus, type AgentRow, type MessageSender } from '@operationkit/shared'
 
 /* ─────────────────────────────────────────────────────────
    Command Center — design primitives (§04, §05, §06, §07)
@@ -213,28 +213,26 @@ export function NeedsSecretFlag({ names }: { names: string[] }) {
 // Server-stamped provenance of a chat message. Only a VERIFIED owner gets the
 // green check; agent/API/system relays read as plainly unverified.
 
-export function SenderTag({ sender }: { sender: MessageSender }) {
-  const verifiedOwner = sender.kind === 'owner' && sender.verified
-  const text =
-    sender.kind === 'owner' ? `${sender.verified ? 'Verified' : 'Unverified'} · ${sender.label} (owner)`
-    : sender.kind === 'member' ? `${sender.verified ? 'Verified' : 'Unverified'} · ${sender.label}`
-    : sender.kind === 'agent' ? `Agent · ${sender.label} · not verified`
-    : sender.kind === 'api' ? `API · ${sender.label} · not verified`
-    // obj 900839: a bot approval the server matched to the owner's grant.
-    : sender.kind === 'delegated' && sender.delegation
-      ? `Approved by ${sender.delegation.bot} on behalf of ${sender.delegation.on_behalf_of} under grant #${sender.delegation.grant_id} (${DELEGATION_ACTION_LABELS[sender.delegation.action] ?? sender.delegation.action})`
-    : sender.kind === 'delegated' ? `Agent · ${sender.label} · not verified`
-    : `System · ${sender.label}`
+export function SenderTag({ sender, body }: { sender: MessageSender; body?: string | null }) {
+  // obj 904933: plain words on the face ("Bot · Operation Kit Dev, acting for
+  // admin"); the not-verified fact and the raw server label stay on hover and
+  // for screen readers. Only a verified owner gets the green check.
+  const plain = plainSender(sender, body)
   return (
     <span
+      data-testid="sender-tag"
+      data-sender-kind={sender.kind}
+      title={plain.detail}
       className={
-        verifiedOwner
-          ? 'inline-flex items-center gap-1 font-mono text-xs text-success'
-          : 'inline-flex items-center gap-1 font-mono text-xs text-fg-2'
+        plain.verifiedOwner
+          ? 'inline-flex items-center gap-1 text-xs text-success'
+          : 'inline-flex items-center gap-1 text-xs text-fg-2'
       }
     >
-      {verifiedOwner && <Check aria-hidden="true" className="h-3 w-3 shrink-0" />}
-      {text}
+      {plain.verifiedOwner && <Check aria-hidden="true" className="h-3 w-3 shrink-0" />}
+      {plain.machine && <Bot aria-hidden="true" className="h-3 w-3 shrink-0" />}
+      {plain.text}
+      <span className="sr-only">. {plain.detail}</span>
     </span>
   )
 }

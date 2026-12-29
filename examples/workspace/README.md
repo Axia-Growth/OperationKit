@@ -1,6 +1,6 @@
 # Example workspace
 
-This is a **generic, self-contained example** of the directory tree Command Center
+This is a **generic, self-contained example** of the directory tree Operation Kit
 expects a workspace to live in. It exists so a fresh self-hosted install has
 something to point at out of the box, and so you can see the shape before wiring
 up your own.

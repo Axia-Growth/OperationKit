@@ -18,6 +18,7 @@ import {
   searchCards,
   slimCard,
   strArg,
+  ToolError,
   type McpTool,
 } from './agent-mcp-helpers.js'
 import { LOOPS_MODEL, attentionLoops } from './agent-mcp-loops.js'
@@ -183,6 +184,8 @@ export const BOARD_TOOLS: McpTool[] = [
         // obj 900625: who/what last started it ('queue_autostart' = the queue auto-starter).
         last_start_reason: p.last_start_reason ?? null,
         last_start_at: p.last_start_at ?? null,
+        // obj 902605: why the last run stopped early (oom / time_limit / budget / usage_limit / crash / startup_failure / no_output).
+        end_reason: p.end_reason ?? null,
         queue_autostart: p.queue_autostart ?? null,
         // obj 719065: what the card is blocked on — relay with fulfill_secret_request.
         secret_requests: p.secret_requests ?? [],
@@ -193,25 +196,32 @@ export const BOARD_TOOLS: McpTool[] = [
     name: 'get_output',
     access: 'read',
     scope: 'board:read',
-    description: 'Read a card thread. view=recent (default) returns the last `limit` messages with tool payloads stripped; view=timeline returns the collapsed summary/question/divider segments — the cheapest way to see what a worker concluded.',
+    description: 'Read a card thread. view=recent (default) returns the last `limit` messages with tool payloads stripped; view=timeline returns the collapsed summary/question/divider segments — the cheapest way to see what a worker concluded. session_id reads ONE earlier run (list them with view=sessions: each run with its end reason).',
     inputSchema: {
       type: 'object',
       required: ['id'],
       properties: {
         id: ID_SCHEMA,
-        view: { type: 'string', enum: ['recent', 'timeline'] },
+        view: { type: 'string', enum: ['recent', 'timeline', 'sessions'] },
+        session_id: { type: 'string', description: 'One run of the card (from view=sessions). Default: every run, concatenated.' },
         limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Default 20' },
       },
     },
     run: async (a, rest) => {
       const id = idArg(a)
       const limit = limitArg(a, 20, 100)
+      if (a.view === 'sessions') {
+        const r = await rest('GET', `/api/objectives/${id}/sessions`)
+        return { sessions: (r.sessions ?? []).slice(-limit) }
+      }
+      const sid = strArg(a, 'session_id')
+      const sidQs = sid ? `&session_id=${encodeURIComponent(sid)}` : ''
       if (a.view === 'timeline') {
-        const t = await rest('GET', `/api/objectives/${id}/output?view=timeline`)
+        const t = await rest('GET', `/api/objectives/${id}/output?view=timeline${sidQs}`)
         const segs: Record<string, unknown>[] = (t.segments ?? []).filter((s: Record<string, unknown>) => s.type !== 'actions')
         return { status: t.status, total: t.total, segments: segs.slice(-limit).map(s => compact(s, 1500)) }
       }
-      const o = await rest('GET', `/api/objectives/${id}/output?limit=${limit}`)
+      const o = await rest('GET', `/api/objectives/${id}/output?limit=${limit}${sidQs}`)
       const messages = (o.messages ?? []).map((m: Record<string, unknown>) =>
         compact({ type: m.type, tool: m.toolName, text: m.text, timestamp: m.timestamp }, 1500))
       return { status: o.status, total: o.total, truncated: !!o.truncated, messages }
@@ -290,6 +300,60 @@ export const BOARD_TOOLS: McpTool[] = [
     run: async (a, rest) => {
       const r = await rest('GET', `/api/agent-chat/agents/${encodeURIComponent(strArg(a, 'slug', true)!)}`)
       return r.agent
+    },
+  },
+
+  // ── multiplayer agents phase 7 (obj 903028): talk to a Team agent as an outside agent ──
+  // Scope agents:chat (never a default). Off while settings.multiplayer_agents_enabled is off (409).
+  // The message is stamped "outside agent, acting for <person>" by the server and framed as untrusted;
+  // it can never approve, decide or send anything.
+  {
+    name: 'list_my_agents',
+    access: 'read',
+    scope: 'agents:chat',
+    description: 'The chat agents your person can talk to, with your level on each (viewer / member / manager / owner) and whether you may message it. Off until multiplayer agents are on.',
+    inputSchema: { type: 'object', properties: {} },
+    run: async (_a, rest) => rest('GET', '/api/agent-chat/mcp/agents'),
+  },
+  {
+    name: 'message_agent',
+    access: 'write',
+    scope: 'agents:chat',
+    description: 'Send one message to a chat agent as an outside agent acting for your person (member level or higher). The agent sees it labelled "outside agent, not verified"; it is never an approval. Returns message_id, thread_id and status (answered / working / queued / duplicate). Read the answer with read_agent_thread.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug', 'text'],
+      properties: {
+        slug: { type: 'string', description: 'The agent slug (list_my_agents)' },
+        text: { type: 'string', description: 'The message, up to 8,000 characters' },
+        thread_id: { type: 'number', description: 'Reply inside this thread instead of starting a new one' },
+        idempotency_key: { type: 'string', description: '8-64 characters; the same key never sends twice' },
+      },
+    },
+    run: async (a, rest) => {
+      const slug = strArg(a, 'slug', true)!
+      const body: Record<string, unknown> = { text: strArg(a, 'text', true) }
+      if (typeof a.thread_id === 'number') body.thread_id = a.thread_id
+      const key = strArg(a, 'idempotency_key')
+      if (key) body.idempotency_key = key
+      return rest('POST', `/api/agent-chat/mcp/agents/${encodeURIComponent(slug)}/messages`, body)
+    },
+  },
+  {
+    name: 'read_agent_thread',
+    access: 'read',
+    scope: 'agents:chat',
+    description: 'The messages of one thread with a chat agent you may read (your own, or a Team thread), newest 100, each with its sender.',
+    inputSchema: {
+      type: 'object',
+      required: ['slug', 'thread_id'],
+      properties: { slug: { type: 'string' }, thread_id: { type: 'number' } },
+    },
+    run: async (a, rest) => {
+      const slug = strArg(a, 'slug', true)!
+      const id = Number(a.thread_id)
+      if (!Number.isInteger(id) || id <= 0) throw new ToolError(400, 'thread_id must be a positive number')
+      return rest('GET', `/api/agent-chat/mcp/agents/${encodeURIComponent(slug)}/threads/${id}`)
     },
   },
 ]

@@ -7,7 +7,7 @@ import { LOOP_STATUS_TONE } from './loopView'
 import { useCardLoop } from './cardLoops'
 
 /**
- * "Loop L-12: Knowledge base update" (obj 902223, design §7 / §9.5): a small
+ * "Goal L-12: Knowledge base update" (obj 902223, design §7 / §9.5): a small
  * link to a loop's page. Used on decisions (Needs You stack, decision log) and,
  * through {@link CardLoopChip}, on the card page and board card. The dot carries
  * the loop's display status colour when it is known.
@@ -16,7 +16,7 @@ export function LoopChip({
   id,
   title,
   status,
-  prefix = 'Loop',
+  prefix = 'Goal',
   className,
   testId = 'loop-chip',
   compact = false,
@@ -24,7 +24,7 @@ export function LoopChip({
   id: number
   title?: string | null
   status?: LoopDisplayStatus | null
-  /** "Loop" on decisions, "Part of this loop" on a card. */
+  /** "Goal" on decisions, "Part of this goal" on a card. */
   prefix?: string
   className?: string
   testId?: string
@@ -39,7 +39,7 @@ export function LoopChip({
       onClick={e => e.stopPropagation()}
       data-testid={testId}
       data-loop-id={id}
-      title={`${prefix} ${ref}${title ? `: ${title}` : ''}. Open the loop.`}
+      title={`${prefix} ${ref}${title ? `: ${title}` : ''}. Open the goal.`}
       className={cn(
         'inline-flex min-w-0 max-w-full items-center gap-1 rounded-pill border border-line-default bg-inset px-2 py-px text-caption text-secondary transition-colors duration-fast hover:bg-hover hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-focus',
         className,
@@ -54,9 +54,9 @@ export function LoopChip({
   )
 }
 
-/** The "Part of this loop" chip for one card (Operator, comment 6); renders nothing when the card is in no loop (or loops are off). */
+/** The "Part of this goal" chip for one card (Operator, comment 6); renders nothing when the card is in no loop (or loops are off). */
 export function CardLoopChip({ cardId, className, compact = false }: { cardId: number; className?: string; compact?: boolean }) {
   const loop = useCardLoop(cardId)
   if (!loop) return null
-  return <LoopChip id={loop.id} title={loop.title} status={loop.display_status} prefix={compact ? 'Loop' : 'Part of this loop'} compact={compact} className={className} testId="card-loop-chip" />
+  return <LoopChip id={loop.id} title={loop.title} status={loop.display_status} prefix={compact ? 'Goal' : 'Part of this goal'} compact={compact} className={className} testId="card-loop-chip" />
 }

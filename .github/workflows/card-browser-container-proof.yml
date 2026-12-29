@@ -46,6 +46,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # obj 904563: pull the base image via a mirror first (Docker Hub as
+      # fallback, both retried with backoff), so this build does not get
+      # 429'd by Docker Hub's token endpoint, and tag it under its Docker Hub
+      # name so both `docker build` steps below resolve it from cache.
+      - name: Pull base image (mirror first, Docker Hub fallback)
+        run: |
+          source scripts/ci-pull-image.sh
+          ci_pull_image node:22-bookworm-slim
+
       - name: Build the app image (row 3 proves it carries no browser)
         run: docker build -t operationkit-app:proof -f app/Dockerfile app
 

@@ -6,6 +6,7 @@
  * the user's role from the DB on every call and intersecting with the bot's
  * workspace allowlist.
  */
+import { reviewStateLabel, reviewVerdictShown, runStopOf } from '../../../../shared/run-stop.js'
 import { getDb } from '../../db/index.js'
 import { validateOwnerBot } from '@operationkit/shared'
 import { getDefaultModelId } from '../model-registry.js'
@@ -101,7 +102,12 @@ export interface BoardCard {
   status: string
   workspace: string
   has_blockers: boolean
+  /** The AI review verdict. obj 904958: null when the runner stopped the card (a stop is not a verdict). */
   ai_review_verdict: string | null
+  /** obj 904958: the review state in plain words: `pass` / `fail` / `blocked` / `not reviewed`, or the runner stop sentence. */
+  review_state: string
+  /** obj 904958: set when the runner stopped the card (time limit, cost limit): the plain sentence. */
+  stopped: string | null
   pr_url: string | null
   updated_at: string
   url: string
@@ -109,19 +115,21 @@ export interface BoardCard {
   from_this_chat: boolean
 }
 
-interface BoardRow { id: number; title: string; status: string; workspace: string; has_blockers: number; ai_review_verdict: string | null; pr_url: string | null; updated_at: string; mine: number }
+export interface BoardRow { id: number; title: string; status: string; workspace: string; has_blockers: number; ai_review_verdict: string | null; ai_review_findings: string | null; blocked_reason: string | null; stop_detail: string | null; pr_url: string | null; updated_at: string; mine: number }
 
-const BOARD_ROW_SQL = `o.id, o.title, o.status, o.workspace, o.has_blockers, o.ai_review_verdict, o.pr_url, o.updated_at,
+const BOARD_ROW_SQL = `o.id, o.title, o.status, o.workspace, o.has_blockers, o.ai_review_verdict, substr(o.ai_review_findings, 1, 200) AS ai_review_findings, o.blocked_reason, o.stop_detail, o.pr_url, o.updated_at,
   EXISTS (SELECT 1 FROM agent_chat_cards c WHERE c.objective_id = o.id AND c.user_id = ? AND c.agent_slug = ?) AS mine`
 
-function toBoardCard(r: BoardRow): BoardCard {
+export function toBoardCard(r: BoardRow): BoardCard {
   return {
     id: r.id,
     title: oneLine(r.title, 160) ?? '',
     status: r.status,
     workspace: r.workspace,
     has_blockers: Number(r.has_blockers) > 0,
-    ai_review_verdict: r.ai_review_verdict ?? null,
+    ai_review_verdict: reviewVerdictShown(r),
+    review_state: reviewStateLabel(r),
+    stopped: runStopOf(r)?.text ?? null,
     pr_url: r.pr_url ?? null,
     updated_at: r.updated_at,
     url: cardUrl(r.id),

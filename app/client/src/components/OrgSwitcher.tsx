@@ -25,9 +25,9 @@ interface OrgSwitcherProps {
   loading?: boolean
   /** Extra trigger classes (the mobile bar uses a tighter trigger). */
   triggerClassName?: string
-  /** Panel alignment. */
+  /** Panel alignment. Default: lined up with the trigger's left edge (obj 904935). */
   align?: 'left' | 'right' | 'center'
-  /** Panel side: the sidebar opens it to the right (obj 902359). */
+  /** Panel side. Default: directly under the trigger (obj 904935). */
   side?: 'bottom' | 'right'
   /** Icon-only trigger for the collapsed sidebar. */
   iconOnly?: boolean
@@ -61,7 +61,7 @@ export function slugifyOrg(name: string): string {
  */
 export function OrgSwitcher({
   organizations, selected, onChange, canCreate = false, onCreate, loading = false,
-  triggerClassName, align = 'center', side, iconOnly,
+  triggerClassName, align = 'left', side, iconOnly,
 }: OrgSwitcherProps) {
   const [creating, setCreating] = useState(false)
   const [draft, setDraft] = useState('')

@@ -5,7 +5,7 @@ OperationKit runs coding sessions through subscriptions you already pay for — 
 ## Two different things named "account"
 
 - **Seats** — the Claude / Codex / Grok subscription logins OperationKit spawns sessions under. Managed in **Settings → Models** (admin only; the old `/settings/seats` URL redirects there). A seat is infrastructure, not a person.
-- **People** — OperationKit users. Each person connects their own GitHub (fine-grained PAT) and Google Workspace account on Settings → You, so a card assigned to them opens PRs and sends mail as themselves, not as a shared bot identity.
+- **People** — OperationKit users. Each person connects their own GitHub (fine-grained PAT) and Google Workspace account on Settings → Integrations, so a card assigned to them opens PRs and sends mail as themselves, not as a shared bot identity.
 
 A card's assignee is who the session acts as for GitHub/Google purposes; which seat it runs the model on is a separate, independent choice.
 
@@ -34,6 +34,12 @@ A pasted setup token goes straight into the secrets store (AES-256-GCM, every wr
 Codex and Grok seats are connected with the official CLI's own device login: press **Add**, open the link shown, enter the code, and the login lands in that seat's own home directory.
 
 Google AI seats (Gemini 4 Neon, obj 901948) use `agy`'s own sign-in the other way round: open the Google link, sign in with the AI Ultra account, and paste the code Google shows back into the seat. Neon cards never fail over to another engine. Full page: [Gemini 4 Neon on a Google AI subscription](./Gemini-4-Neon-Google-AI-Seats).
+
+### Adding more than one account (obj 904178)
+
+There is no limit on how many seats you add, of one provider or several. The top of the seat list in **Settings → Models** has an **Add a model account** bar: **Add a Claude account**, **Add an OpenAI (ChatGPT) account** (a Codex seat: ChatGPT Plus, Pro or Team), **Add a Grok account** and **Add a Google AI account**. Each opens the same add flow as that engine's own **Add … seat** button further down, so there is still one way to add a seat. Why add more: more seats give cards more room before a usage limit (a limited seat rests and the next one takes over), and a seat of a second provider can take over through Engine failover when one provider is down.
+
+**The second account of the same provider.** The sign-in link opens the provider's site in your browser, which signs you in as whoever is already signed in there. If that is the account you added first, you get a second seat on the SAME account (no extra capacity). So for the second account, open the link in a private window, or sign out on claude.ai / ChatGPT first. Every new-seat sign-in step shows this hint. The server cannot tell two Claude sign-ins of the same account apart (the token exchange returns no account id), so it does not warn after the fact; the same pasted setup token is still caught (`duplicate: true`).
 
 ### Adding a Claude seat (no terminal)
 
@@ -87,7 +93,7 @@ The seat summary carries `credential.source`: `oauth` (connected with Sign in wi
 Seats are managed only in **Settings → Models** (`/settings/models`; Sprint 4b renamed Settings → Seats, and `/settings/seats` redirects there). The **System** page (formerly Dashboard) shows no seat widgets; it carries one link, *Manage AI accounts in Settings > Models* (obj 900495). There is no second "accounts" flow, in the UI or the API: the pre-v2 Dashboard write routes `POST /api/admin/accounts`, `POST /api/admin/accounts/:id/connect/{start,submit,status}` and `PUT /api/admin/accounts/:id/label` are retired and answer **410** `{ code: "seat_route_moved", manage: "/settings/models", use: "<replacement route>" }` (obj 720330). They wrote seats with no audit row, no idempotency and no jail rule. Read-only `GET /api/admin/accounts` (System page totals) and the operator escape hatches `clear-bench` / `recheck` stay.
 
 - **Every card names its engine** (`CLAUDE`, `CODEX`, `GROK`) next to the seat's label.
-- **Add** exists for every engine: **Add Claude seat**, **Add Codex seat**, **Add Grok seat**. Claude opens Sign in with Claude. Codex and Grok create the seat and start the device login.
+- **Add** exists for every engine: **Add Claude seat**, **Add Codex seat**, **Add Grok seat**, plus the **Add a model account** bar at the top (see [Adding more than one account](#adding-more-than-one-account-obj-904178)). Claude opens Sign in with Claude. Codex and Grok create the seat and start the device login.
 - **Remove** works for every seat; see [Removing a seat](#removing-a-seat).
 - **Every Connect / Reconnect click shows something**: the sign-in link, or the reason it could not start.
 - **A seat with no usable sign-in says so.** It shows **Not signed in** (Codex / Grok) or **Needs a token** (Claude) instead of **Healthy**. The seat summary carries `credential.usable` for this.
@@ -152,7 +158,7 @@ By default a card stays on its engine and queues when all of that engine's seats
 ## What this is not
 
 - Not a proxy and not a separate service. Seats are part of the session scheduler.
-- Not the same mechanism as a person's GitHub/Google identity (Settings → You) or organization secrets (Settings → Secrets) — those inject into a session's environment the same way regardless of which seat ran the model; see [Model Portability](./Model-Portability) for how an engine choice and a seat relate.
+- Not the same mechanism as a person's GitHub/Google identity (Settings → Integrations) or organization secrets (Settings → Secrets) — those inject into a session's environment the same way regardless of which seat ran the model; see [Model Portability](./Model-Portability) for how an engine choice and a seat relate.
 
 ## Credit
 

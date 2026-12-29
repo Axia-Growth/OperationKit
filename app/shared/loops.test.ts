@@ -2,6 +2,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   loopDisplayStatus, loopStatusLabel, loopNeedsPerson, loopTransition, formatLoopId, parseLoopId,
+  loopPlainSummary, loopHasPlainSummary, LOOP_PLAIN_SUMMARY_MAX,
   LOOP_DISPLAY_STATUSES, LOOP_DISPLAY_LABELS, LOOP_STATES, type LoopDisplayInput, type LoopDisplayStatus,
 } from './loops'
 
@@ -125,6 +126,16 @@ describe('loopCardGroup', () => {
     expect(loopCardGroup(status, needs, bots)).toBe(group)
   })
 
+  // obj 902850: a card that only waits on the system (seat busy, retry, disk) is work in
+  // progress whatever its stored status: Working, never Review. A person's ask still wins.
+  it.each([
+    ['review', false, false, 'working'], ['ai_review', false, false, 'working'], ['working', false, false, 'working'],
+    ['review', false, true, 'working'], ['review', true, false, 'needs_you'], ['queue', false, false, 'queued'],
+    ['done', false, false, 'done'], ['cancelled', false, false, 'cancelled'],
+  ] as const)('%s waiting on the system (needs person: %s, bots handling: %s) → %s', (status, needs, bots, group) => {
+    expect(loopCardGroup(status, needs, bots, true)).toBe(group)
+  })
+
   it('empty counts start at zero for every group', () => {
     expect(emptyLoopCardCounts()).toEqual({ needs_you: 0, bots_handling: 0, working: 0, queued: 0, review: 0, done: 0, cancelled: 0, total: 0 })
   })
@@ -147,5 +158,32 @@ describe('loopMatchesStatusFilter', () => {
 
   it('every display status is also a filter', () => {
     for (const s of LOOP_DISPLAY_STATUSES) expect(LOOP_STATUS_FILTERS).toContain(s)
+  })
+})
+
+// obj 904932: the plain-language line a goal leads with. Stored text or the title; never the goal.
+describe('loopPlainSummary / loopHasPlainSummary (obj 904932)', () => {
+  it('uses the stored plain summary as clean text', () => {
+    const l = { title: 'Goal pages', plain_summary: '  Each **decision** shows `once`.  ' }
+    expect(loopPlainSummary(l)).toBe('Each decision shows once.')
+    expect(loopHasPlainSummary(l)).toBe(true)
+  })
+
+  it('a goal with no plain summary falls back to its title', () => {
+    for (const plain_summary of [undefined, null, '', '   ', '**']) {
+      expect(loopPlainSummary({ title: ' Goal pages ', plain_summary })).toBe('Goal pages')
+      expect(loopHasPlainSummary({ title: 'Goal pages', plain_summary })).toBe(false)
+    }
+  })
+
+  it('a summary that only repeats the title is not a second line', () => {
+    expect(loopHasPlainSummary({ title: 'Goal pages', plain_summary: 'goal pages' })).toBe(false)
+    expect(loopPlainSummary({ title: 'Goal pages', plain_summary: 'goal pages' })).toBe('goal pages')
+  })
+
+  it('is kept to one short line', () => {
+    const out = loopPlainSummary({ title: 't', plain_summary: `${'word '.repeat(80)}` })
+    expect(out.length).toBeLessThanOrEqual(LOOP_PLAIN_SUMMARY_MAX)
+    expect(out.endsWith('…')).toBe(true)
   })
 })

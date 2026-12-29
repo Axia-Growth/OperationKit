@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * obj 902222 (docs/design/LOOPS.md §9.1) — the Loops entry in the primary nav.
- * obj 902316 renamed it Feed (/feed, every loop, decisions pinned); /loops redirects there.
+ * obj 902316 renamed it Feed; B1 obj 902846 relabelled it Loops (/feed, every loop, decisions pinned); /loops redirects there.
  *
  *  - It sits next to Bots and Board, on the desktop bar and the 390px bottom bar.
  *  - It shows ONLY while loops are on: GET /api/loops/summary answering
@@ -98,7 +98,7 @@ describe('Layout — Loops nav entry and badge (obj 902222)', () => {
     await mount()
     expect(loopsLinks()).toHaveLength(0)
     const bottom = bars()[1]
-    expect(Array.from(bottom.querySelectorAll('a')).map(a => a.getAttribute('href'))).toEqual(['/needs-you', '/chat', '/', '/knowledge'])
+    expect(Array.from(bottom.querySelectorAll('a')).map(a => a.getAttribute('href'))).toEqual(['/needs-you', '/chat', '/board', '/knowledge'])
     // The CI e2e cleanliness check rejects any 403 on an ordinary page: nothing but the probe goes out.
     const loopCalls = apiMock.get.mock.calls.map(c => c[0] as string).filter(u => u.startsWith('/loops'))
     expect(loopCalls.length).toBeGreaterThan(0)
@@ -129,7 +129,7 @@ describe('Layout — Loops nav entry and badge (obj 902222)', () => {
       const hrefs = Array.from(bar.querySelectorAll('a')).map(a => a.getAttribute('href'))
       const i = hrefs.indexOf('/feed')
       expect(i).toBeGreaterThan(-1)
-      expect(hrefs[i - 1]).toBe('/')
+      expect(hrefs[i - 1]).toBe('/board')
       expect(hrefs[i + 1]).toBe('/knowledge')
     }
     expect(bars()[1].querySelectorAll('a')).toHaveLength(5)
@@ -143,8 +143,8 @@ describe('Layout — Loops nav entry and badge (obj 902222)', () => {
     const counts = Array.from(host.querySelectorAll('[data-testid="nav-count"]')).map(e => e.textContent)
     expect(counts).toEqual(['3', '3'])
     for (const a of loopsLinks()) {
-      expect(a.getAttribute('aria-label')).toBe('Feed, 3 need you')
-      expect(a.textContent).toContain('Feed')
+      expect(a.getAttribute('aria-label')).toBe('Goals, 3 need you')
+      expect(a.textContent).toContain('Goals')
     }
   })
 
@@ -156,13 +156,15 @@ describe('Layout — Loops nav entry and badge (obj 902222)', () => {
     expect(c.dataset.tone).toBe('neutral')
   })
 
-  it('Needs you carries the ORANGE count of decisions waiting (Operator, comment 9)', async () => {
-    apiMock.get.mockImplementation(async (url: string) => (url === '/decisions/queue/count' ? { count: 3 } : loopsOnAnswer(url, summary(0, 0))))
+  it('Needs you carries the shared Needs-you total (obj 904952)', async () => {
+    apiMock.get.mockImplementation(async (url: string) => (
+      url.startsWith('/needs-you/count') ? { total: 3, parts: { decisions: 3, cards: 0, goals: 0 } } : loopsOnAnswer(url, summary(0, 0))
+    ))
     await mount()
     const links = Array.from(host.querySelectorAll('nav[aria-label="Primary"] a[href="/needs-you"]')) as HTMLAnchorElement[]
     expect(links).toHaveLength(2)
     for (const a of links) {
-      expect(a.getAttribute('aria-label')).toBe('Needs you, 3 decisions waiting')
+      expect(a.getAttribute('aria-label')).toBe('Needs you, 3 need you: 3 decisions, 0 cards to sign off, 0 goals to close')
       const c = a.querySelector('[data-testid="nav-count"]') as HTMLElement
       expect(c.textContent).toBe('3')
       expect(c.dataset.tone).toBe('needs')
@@ -180,7 +182,7 @@ describe('Layout — Loops nav entry and badge (obj 902222)', () => {
     expect(apiMock.get.mock.calls.map(c => c[0])).toContain('/loops/summary')
   })
 
-  it.each(['/feed', '/loops', '/loops/12'])('lights up on %s (the Feed, its old address and a loop\'s page)', async (path) => {
+  it.each(['/feed', '/loops', '/loops/12'])('lights up on %s (Loops, its old address and a loop\'s page)', async (path) => {
     apiMock.get.mockImplementation(async (url: string) => loopsOnAnswer(url, summary(0, 0)))
     window.history.pushState({}, '', path)
     await mount()
@@ -188,10 +190,44 @@ describe('Layout — Loops nav entry and badge (obj 902222)', () => {
     for (const a of loopsLinks()) expect(a.getAttribute('aria-current')).toBe('page')
   })
 
-  it('there is no separate Loops entry any more: one Feed link per bar', async () => {
+  it('there is no separate Loops entry any more: one Loops link per bar', async () => {
     apiMock.get.mockImplementation(async (url: string) => loopsOnAnswer(url, summary(0, 0)))
     await mount()
     expect(host.querySelectorAll('nav[aria-label="Primary"] a[href="/loops"]')).toHaveLength(0)
     for (const bar of bars()) expect(bar.querySelectorAll('a[href="/feed"]')).toHaveLength(1)
+  })
+
+  it('L-27 A5+C4(A): scopes Needs you badge to active workspace and renders quiet violet Loops badge when only Ready to close loops exist', async () => {
+    apiMock.get.mockImplementation(async (url: string) => {
+      if (url === '/needs-you/count?workspace=operationkit') {
+        return { total: 2, parts: { decisions: 2, cards: 0, goals: 0 } }
+      }
+      if (url.startsWith('/loops/summary')) {
+        return {
+          workspace: 'operationkit',
+          counts: { needs_you: 0, stuck: 0, working: 1, review: 3, closed: 0, dropped: 0 },
+          closable_review: 1,
+          needs_person: 1,
+          active: 4,
+          truncated: false,
+        }
+      }
+      return loopsOnAnswer(url, summary(0, 0))
+    })
+    await mount(['operationkit'])
+    expect(apiMock.get.mock.calls.map(c => c[0])).toContain('/needs-you/count?workspace=operationkit')
+    const needsLinks = Array.from(host.querySelectorAll('nav[aria-label="Primary"] a[href="/needs-you"]')) as HTMLAnchorElement[]
+    for (const a of needsLinks) {
+      expect(a.getAttribute('aria-label')).toBe('Needs you, 2 need you: 2 decisions, 0 cards to sign off, 0 goals to close')
+      const c = a.querySelector('[data-testid="nav-count"]') as HTMLElement
+      expect(c.textContent).toBe('2')
+      expect(c.dataset.tone).toBe('needs')
+    }
+    for (const a of loopsLinks()) {
+      expect(a.getAttribute('aria-label')).toBe('Goals, 1 ready to close')
+      const c = a.querySelector('[data-testid="nav-count"]') as HTMLElement
+      expect(c.textContent).toBe('1')
+      expect(c.dataset.tone).toBe('review')
+    }
   })
 })

@@ -37,6 +37,7 @@
  * and is excluded from session envs and the broker (isServerOnlySecretKey). It is
  * decrypted only here, at send time, and is never logged or returned.
  */
+import { reviewVerdictShown, runStopOf } from '../../../shared/run-stop.js'
 import crypto from 'crypto'
 import net from 'net'
 import type Database from 'better-sqlite3'
@@ -64,6 +65,7 @@ import { INDEPENDENT_REVIEW_ASK } from './reviewer-unverifiable-retry.js'
 import { isBlockedAddress, pinnedHttpsPost, resolveWebhookDestination, type PinnedPostInit } from './webhook-egress.js'
 import { resolveBot } from './bots/bot-registry.js'
 import { publicCardUrl } from '../lib/public-url.js'
+import { repeatStalledWakeSuppressed } from './session-failure-alerts.js'
 import { cardWakesGloballyEnabled, enqueueCardWake, resolveCardWakeRoute, type CardWakeRoute, type RouteOptions } from './agent-chat/card-wake-routing.js'
 
 export const CURSOR_SETTING = 'agent_webhook_cursor'
@@ -451,6 +453,9 @@ export interface NeedCardState {
   has_blockers: number | null
   ai_review_verdict: string | null
   blocked_reason?: string | null
+  /** obj 904958: read by shared `runStopOf` (new rows: stop_detail; old rows: the runner text in the findings). */
+  ai_review_findings?: string | null
+  stop_detail?: string | null
   needs_secret: string | null
   deleted_at?: string | null
   /** obj 900372: stall watchdog flag (ISO) + its one-line reason. */
@@ -504,6 +509,15 @@ export function classifyNeed(c: NeedCardState): AgentNeed | null {
   if (isUnverifiableReviewHandoff({ status: c.status ?? '', ai_review_verdict: c.ai_review_verdict, blocked_reason: c.blocked_reason })) {
     return { kind: 'blocked', category: 'waiting_on_agent', why: INDEPENDENT_REVIEW_ASK }
   }
+  // obj 904958: the runner stopped the card (time limit, cost limit, other). No
+  // review took place, so this is never "Reviewer could not verify it".
+  const stop = runStopOf(c)
+  if (stop) {
+    const what = stop.text.replace(/\s*Not reviewed\.$/, '').replace(/\.$/, '')
+    return stop.kind === 'other'
+      ? { kind: 'blocked', category: 'blocked', why: `${what}. Not an AI review result: restart it or route it` }
+      : { kind: 'blocked', category: 'waiting_on_agent', why: `${what}. Not an AI review result and not a Operator decision: continue it from its branch` }
+  }
   const reviewerBlocked = c.status === 'review' && c.ai_review_verdict === 'blocked'
   if (reviewerBlocked || ((c.status === 'working' || c.status === 'review') && Number(c.has_blockers) > 0)) {
     const why = reviewerBlocked
@@ -521,8 +535,12 @@ export function classifyNeed(c: NeedCardState): AgentNeed | null {
 /** e.g. "review · AI review fail · blocker". */
 export function statusSummary(c: NeedCardState): string {
   const parts = [c.status ?? 'unknown']
-  if (c.ai_review_verdict) parts.push(`AI review ${c.ai_review_verdict}`)
-  if (Number(c.has_blockers) > 0) parts.push('blocker')
+  // obj 904958: a runner stop reads in its own words, never as an AI review verdict.
+  const stop = runStopOf(c)
+  const verdict = reviewVerdictShown(c)
+  if (stop) parts.push(stop.text.replace(/\s*Not reviewed\.$/, '').replace(/\.$/, '').toLowerCase(), 'not reviewed')
+  if (verdict) parts.push(`AI review ${verdict}`)
+  if (Number(c.has_blockers) > 0 && !stop) parts.push('blocker')
   const n = secretNames(c.needs_secret).length
   if (n) parts.push(`${n} secret${n === 1 ? '' : 's'} requested`)
   return parts.join(' · ')
@@ -796,7 +814,7 @@ export function enqueueAgentWebhookEvents(db: Database.Database = getDb(), now =
 
     const cardCols = `e.id, e.objective_id, e.kind, e.from_value, e.to_value, e.detail, e.created_at,
               o.title, o.status, o.workspace, o.pr_url,
-              o.has_blockers, o.ai_review_verdict, o.blocked_reason, o.needs_secret, o.deleted_at, o.owner_bot,
+              o.has_blockers, o.ai_review_verdict, o.blocked_reason, substr(o.ai_review_findings, 1, 200) AS ai_review_findings, o.stop_detail, o.needs_secret, o.deleted_at, o.owner_bot,
               o.stalled_at, o.stall_reason,
               o.agent_key_id AS card_key_id, o.agent_context, o.assigned_user_id, o.created_by`
     const keyedSql = `SELECT ${cardCols},
@@ -858,6 +876,9 @@ export function enqueueAgentWebhookEvents(db: Database.Database = getDb(), now =
       }
       if (prev === need.kind) return 0
       setNeed.run(row.objective_id, need.kind, wake ? null : row.key_id)
+      // obj 902840: a stall / crash of a type the owner bot was already told about
+      // on this card is recorded on the card only, never a second wake.
+      if (need.kind === 'stalled' && repeatStalledWakeSuppressed(db, row.objective_id)) return 0
       if (prev && NEED_ORDER.indexOf(need.kind) > NEED_ORDER.indexOf(prev)) return 0
       // obj 901328: the same one-wake-per-need ladder, delivered in-product.
       // The need is read from the card's state NOW, which the card's NEWEST event in

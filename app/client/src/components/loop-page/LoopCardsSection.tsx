@@ -1,13 +1,15 @@
-import { useState, type FormEvent } from 'react'
+import { CardTitleText } from '../CardTitle'
+import { useState, type FormEvent, type MouseEvent } from 'react'
 import { Link } from 'react-router-dom'
-import { GitPullRequest, Link2, Unlink } from 'lucide-react'
+import { ArrowUp, GitPullRequest, Link2, Unlink } from 'lucide-react'
+import { isSystemWait, RUN_STOP_SHORT_LABEL, RUNTIME_WAIT_LABEL } from '@operationkit/shared'
 import { STATUS_META } from '../design/primitives'
 import { CardNumber } from '../CardNumber'
-import { Button, Checkbox, Field, IconButton, StatusChip, Textarea, cn } from '../ui'
+import { Button, Checkbox, FOCUS_RING, Field, IconButton, StatusChip, Textarea, cn } from '../ui'
 import { api, ApiError } from '../../lib/api'
 import { forgetCardLoops } from './cardLoops'
 import { InlineDecisionList } from '../decisions/InlineDecision'
-import { CARD_GROUP_TONE, botsHandlingNote, groupedCards, parseCardList, type LoopCardView } from './loopView'
+import { CARD_GROUP_TONE, botsHandlingNote, groupedCards, loopDecisionAnchor, parseCardList, type LoopCardView } from './loopView'
 
 function statusLabel(status: string): string {
   const m = (STATUS_META as Record<string, { label: string } | undefined>)[status]
@@ -44,7 +46,73 @@ function PrLinks({ card }: { card: LoopCardView }) {
  * each with its number, title, live status and PR state. A person who may act
  * in the workspace gets "Link cards" (§6: card numbers, pasted links, children
  * come along) and an unlink button per card.
+ *
+ * obj 904932: a decision is shown ONCE on the goal page, in Needs you. A card
+ * whose decision is shown there gets a short "Decision waiting" link to it, not
+ * a second copy (`decisionsAbove`). A decision the page does not show above
+ * (it could not be read there) is still shown, answerable, on the card row, so
+ * there is always one place to answer it.
  */
+
+/** Scroll to the decision under Needs you and move focus there (keyboard and screen reader land on it). */
+function goToDecision(e: MouseEvent<HTMLAnchorElement>, id: number): void {
+  const el = document.getElementById(loopDecisionAnchor(id))
+  if (!el) return
+  e.preventDefault()
+  if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  el.focus({ preventScroll: true })
+}
+
+/**
+ * What a card row shows for its open decisions: a link per decision shown above
+ * in Needs you, and the decision itself for one that is not shown there.
+ */
+function CardDecisions({ card, decisionsAbove, botName, onChanged }: {
+  card: LoopCardView
+  decisionsAbove: ReadonlyMap<number, string> | null | undefined
+  botName?: (slug: string) => string
+  onChanged: () => void
+}) {
+  const ids = card.group === 'needs_you' ? card.decision_ids ?? [] : []
+  if (ids.length === 0) return null
+  // The page is still reading its decisions: show nothing yet rather than a copy that would jump away.
+  if (decisionsAbove === null) return null
+  const above = decisionsAbove ? ids.filter(id => decisionsAbove.has(id)) : []
+  const here = decisionsAbove ? ids.filter(id => !decisionsAbove.has(id)) : ids
+  return (
+    <>
+      {above.length > 0 && (
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          {above.map((id, i) => (
+            <a
+              key={id}
+              href={`#${loopDecisionAnchor(id)}`}
+              onClick={e => goToDecision(e, id)}
+              title={decisionsAbove?.get(id) || undefined}
+              className={cn('inline-flex min-h-6 items-center gap-1 rounded-sm text-caption font-medium text-sig-needs-text hover:underline', FOCUS_RING)}
+              data-testid="loop-card-decision-link"
+              data-decision-id={id}
+            >
+              <ArrowUp className="h-3 w-3" aria-hidden="true" />
+              {above.length > 1 ? `Decision waiting (${i + 1} of ${above.length})` : 'Decision waiting'}
+              <span className="sr-only">: answer it under Needs you above</span>
+            </a>
+          ))}
+        </div>
+      )}
+      {/* obj 902452: a decision not shown above is shown here, answerable, never just a link. */}
+      {here.length > 0 && (
+        <InlineDecisionList
+          ids={here}
+          from={d => (d.agent_slug ? botName?.(d.agent_slug) ?? d.agent_slug : undefined)}
+          className="-mx-3 mt-1 border-t border-line-default"
+          onAnswered={onChanged}
+        />
+      )}
+    </>
+  )
+}
+
 export function LoopCardsSection({
   loopId,
   cards,
@@ -52,6 +120,7 @@ export function LoopCardsSection({
   canEdit,
   onChanged,
   botName,
+  decisionsAbove,
 }: {
   loopId: number
   cards: LoopCardView[]
@@ -60,6 +129,13 @@ export function LoopCardsSection({
   onChanged: () => void
   /** A bot's display name from its slug (who asked a decision). */
   botName?: (slug: string) => string
+  /**
+   * obj 904932: the decisions the page already shows in full under Needs you
+   * (id → question). A card row links to those instead of repeating them.
+   * `null` = the page is still reading them. Omitted = nothing is shown above,
+   * so each card row shows its own decisions (the behaviour before obj 904932).
+   */
+  decisionsAbove?: ReadonlyMap<number, string> | null
 }) {
   const groups = groupedCards(cards)
   const [linking, setLinking] = useState(false)
@@ -84,26 +160,28 @@ export function LoopCardsSection({
             <h3 className="mb-1 text-label text-secondary">{g.label} <span className="tabular-nums text-tertiary">{g.rows.length}</span></h3>
             <ul className="divide-y divide-line-default rounded-lg border border-line-default bg-raised">
               {g.rows.map(({ card, depth }) => {
+                const wait = card.group !== 'needs_you' && isSystemWait(card.runtime_wait) ? card.runtime_wait : null
+                // obj 904958: stopped by the runner at a limit: its own words, never "Review".
+                const stop = !wait && card.group !== 'needs_you' ? card.run_stop ?? null : null
                 return (
                   <li key={card.id} className="flex min-w-0 items-start gap-2 px-3 py-2" style={{ paddingLeft: `${0.75 + depth * 1.25}rem` }} data-testid="loop-card" data-card-id={card.id} data-depth={depth}>
                     <div className="min-w-0 flex-1">
-                      <Link to={`/o/${card.id}`} className="block break-words text-body-sm font-medium text-primary [overflow-wrap:anywhere] hover:text-accent-text">{card.title}</Link>
+                      <Link to={`/o/${card.id}`} className="block break-words text-body-sm font-medium text-primary [overflow-wrap:anywhere] hover:text-accent-text"><CardTitleText title={card.title} /></Link>
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-secondary">
                         <CardNumber id={card.id} />
-                        <span data-testid="loop-card-status" className="inline-flex"><StatusChip tone={CARD_GROUP_TONE[card.group]} size="sm">{statusLabel(card.status)}</StatusChip></span>
+                        {/* obj 902850: a card that only waits on the system says so, never "Review". */}
+                        {wait
+                          ? <span data-testid="loop-card-wait" data-wait={wait.state} className="inline-flex" title={wait.reason}><StatusChip tone={wait.state === 'blocked' ? 'bad' : 'warn'} size="sm">{RUNTIME_WAIT_LABEL[wait.state]}</StatusChip></span>
+                          : stop
+                          ? <span data-testid="loop-card-stop" data-stop={stop.kind} className="inline-flex" title={stop.text}><StatusChip tone="warn" size="sm">{RUN_STOP_SHORT_LABEL[stop.kind]}</StatusChip></span>
+                          : <span data-testid="loop-card-status" className="inline-flex"><StatusChip tone={CARD_GROUP_TONE[card.group]} size="sm">{statusLabel(card.status)}</StatusChip></span>}
                         <PrLinks card={card} />
                         {card.inherited_from != null && <span className="text-tertiary">came with #{card.inherited_from}</span>}
                         {botsHandlingNote(card) && <span className="text-tertiary" data-testid="loop-card-bots-handling">{botsHandlingNote(card)}</span>}
+                        {wait && <span className="text-tertiary" data-testid="loop-card-wait-reason">{wait.reason}</span>}
+                        {stop && <span className="text-tertiary" data-testid="loop-card-stop-reason">{stop.text}</span>}
                       </div>
-                      {/* obj 902452: a card that needs a decision shows it here, answerable, never just a link. */}
-                      {card.group === 'needs_you' && (card.decision_ids?.length ?? 0) > 0 && (
-                        <InlineDecisionList
-                          ids={card.decision_ids ?? []}
-                          from={d => (d.agent_slug ? botName?.(d.agent_slug) ?? d.agent_slug : undefined)}
-                          className="-mx-3 mt-1 border-t border-line-default"
-                          onAnswered={onChanged}
-                        />
-                      )}
+                      <CardDecisions card={card} decisionsAbove={decisionsAbove} botName={botName} onChanged={onChanged} />
                     </div>
                     {canEdit && <UnlinkButton loopId={loopId} card={card} onChanged={onChanged} />}
                   </li>

@@ -19,7 +19,7 @@ import { Modal } from './Modal'
    CardDrawerPanel is the content; CardDrawer puts it in the shared Modal
    as a right-hand sheet (bottom sheet on a phone).
    ───────────────────────────────────────────────────────── */
-export const LOOP_EXPLAINER = 'A loop is one goal a bot owns from start to finish. This card is one step of it.'
+export const LOOP_EXPLAINER = 'A goal is one thing, small or large, that a bot keeps moving until a person signs it off. This card is one step of it.'
 
 export function CardDrawerPanel({
   title,
@@ -87,7 +87,7 @@ export function CardDrawerPanel({
         )}
         {loop && (
           <section className="flex flex-col gap-1.5" data-testid="part-of-this-loop">
-            <SectionLabel>Part of this loop</SectionLabel>
+            <SectionLabel>Part of this goal</SectionLabel>
             {loop.href ? (
               <a href={loop.href} onClick={loop.onOpen} className={cn('flex w-fit items-center gap-1.5 rounded-sm text-body-strong text-accent-text hover:underline', FOCUS_RING)}>
                 <CalmIcon name="loops" size="sm" />

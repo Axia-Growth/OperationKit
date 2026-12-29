@@ -220,7 +220,8 @@ describe('who gets a decision push, and what it says', () => {
     const ownersCard = raise(card(OWNER))
     const samsCard = raise(card(SAM))
     expect(await push.decisionPushRecipients(getDb(), ownersCard)).toEqual([OWNER])
-    expect(await push.decisionPushRecipients(getDb(), samsCard)).toEqual([OWNER, SAM])
+    // obj 905148: a push follows the person's own Needs you; sam's card is not the admin's.
+    expect(await push.decisionPushRecipients(getDb(), samsCard)).toEqual([SAM])
 
     const sent: Array<{ token: string; body: string; path: string }> = []
     const sender: import('../services/native-push.js').PushSender = {

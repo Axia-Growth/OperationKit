@@ -59,7 +59,9 @@ const realWidth = window.innerWidth
 beforeEach(() => {
   window.localStorage.clear()
   apiMock.get.mockReset()
-  apiMock.get.mockImplementation(async (url: string) => (url === '/decisions/queue/count' ? { count: 4 } : url === '/loops/status' ? { enabled: false } : {}))
+  apiMock.get.mockImplementation(async (url: string) => (
+    url.startsWith('/needs-you/count') ? { total: 4, parts: { decisions: 4, cards: 0, goals: 0 } } : url === '/loops/status' ? { enabled: false } : {}
+  ))
   window.history.pushState({}, '', '/')
 })
 afterEach(() => {
@@ -95,7 +97,7 @@ describe('Layout — collapsible sidebar (obj 902359)', () => {
     expect(toggle().getAttribute('aria-expanded')).toBe('false')
     expect(label('/knowledge').className).toContain('sr-only')
     const needs = sidebar().querySelector('a[href="/needs-you"]') as HTMLElement
-    expect(needs.getAttribute('aria-label')).toBe('Needs you, 4 decisions waiting')
+    expect(needs.getAttribute('aria-label')).toBe('Needs you, 4 need you: 4 decisions, 0 cards to sign off, 0 goals to close')
     expect(needs.querySelector('[data-testid="nav-count"]')?.textContent).toBe('4')
     // Admin rows, search, theme and the person are still reachable as icons.
     expect(sidebar().querySelector('a[href="/system"]')).not.toBeNull()
