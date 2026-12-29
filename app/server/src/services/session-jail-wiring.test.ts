@@ -384,3 +384,19 @@ describe('jail transcript link happens BEFORE the jail starts (no-output regress
     expect(fs.realpathSync(opts.jsonlPath)).toBe(fs.realpathSync(jailJsonl))
   })
 })
+
+describe('re-linking an already linked jail transcript (port of public PR 189)', () => {
+  it('a respawn / resume of the same session keeps the jail file and what was written to it', async () => {
+    process.env.SESSION_ISOLATION = 'docker'
+    const opts = spawnOpts(tmp)
+    const sid = opts.sessionId
+    const jailJsonl = path.join(tmp, 'jail-homes', sid, '.cc', `${sid}.jsonl`)
+    const spawnInTmux = await loadSpawn()
+    spawnInTmux(opts)
+    fs.appendFileSync(jailJsonl, '{"type":"assistant"}\n')
+    const ino = fs.statSync(jailJsonl).ino
+    spawnInTmux(opts)
+    expect(fs.statSync(jailJsonl).ino).toBe(ino)
+    expect(fs.readFileSync(opts.jsonlPath, 'utf8')).toContain('{"type":"assistant"}')
+  })
+})

@@ -81,7 +81,12 @@ export function stripMarkdown(text: string): string {
   s = s.replace(/\[([^\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
   s = s.replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
   s = s.replace(/<(https?:\/\/[^>\s]+)>/g, '$1')
-  s = s.replace(/<\/?[a-zA-Z][^>]*>/g, '')
+  // Until nothing changes: removing a tag can join the text around it into a new one (`<<b>script>`).
+  let beforeTags: string
+  do {
+    beforeTags = s
+    s = s.replace(/<\/?[a-zA-Z][^>]*>/g, '')
+  } while (s !== beforeTags)
   // Inline code: the words stay, the backticks go.
   s = s.replace(/`+([^`]*)`+/g, '$1').replace(/`/g, '')
   // Bold, italic and strikethrough. Underscores inside a word (snake_case) stay.

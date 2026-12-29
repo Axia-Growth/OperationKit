@@ -304,6 +304,24 @@ function isUnder(child: string, parent: string): boolean {
   return child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep)
 }
 
+/**
+ * Containment gate used right before every filesystem call on a path that came
+ * from a request (obj 905254). Returns the normalised absolute path when `p` is
+ * `root` itself or lies inside it, otherwise null. Purely lexical: callers pass
+ * a realpath when symlinks matter. For a path that is already real and inside
+ * `root` the returned string equals the input, so nothing changes for it.
+ */
+export function containedPath(p: unknown, root: string): string | null {
+  if (typeof p !== 'string' || !p || p.includes('\0') || !path.isAbsolute(p)) return null
+  if (typeof root !== 'string' || !root || !path.isAbsolute(root)) return null
+  const base = path.resolve(root)
+  const norm = path.resolve(p)
+  if (norm === base) return base
+  const dir = base.endsWith(path.sep) ? base : base + path.sep
+  if (norm.startsWith(dir)) return norm
+  return null
+}
+
 /** Workspace of an upload dir `<uploads>/<objectiveId>/…`. */
 function uploadsWorkspaceMap(ids: number[]): Map<number, string> {
   const out = new Map<number, string>()
@@ -351,8 +369,9 @@ export function buildScope(isAdmin: boolean, workspaces: string[], only?: string
     if (root.kind === 'vault') {
       for (const ws of wsSet) {
         if (!/^[a-z0-9][a-z0-9_-]*$/i.test(ws)) continue
-        const sub = real(root.layout === 'flat' ? path.join(rootReal, ws) : path.join(rootReal, 'workspaces', ws))
-        if (sub && isUnder(sub, rootReal)) entries.push({ prefix: sub, rootId: root.id, workspace: ws })
+        const subReal = real(root.layout === 'flat' ? path.join(rootReal, ws) : path.join(rootReal, 'workspaces', ws))
+        const sub = subReal ? containedPath(subReal, rootReal) : null
+        if (sub) entries.push({ prefix: sub, rootId: root.id, workspace: ws })
       }
     } else if (root.kind === 'uploads') {
       const ids = listUploadObjectiveIds(rootReal)
@@ -360,8 +379,9 @@ export function buildScope(isAdmin: boolean, workspaces: string[], only?: string
       for (const id of ids) {
         const ws = wsOf.get(id)
         if (!ws || !wsSet.has(ws)) continue
-        const sub = real(path.join(rootReal, String(id)))
-        if (sub && isUnder(sub, rootReal)) entries.push({ prefix: sub, rootId: root.id, workspace: ws })
+        const subReal = real(path.join(rootReal, String(id)))
+        const sub = subReal ? containedPath(subReal, rootReal) : null
+        if (sub) entries.push({ prefix: sub, rootId: root.id, workspace: ws })
       }
     }
 
@@ -470,8 +490,8 @@ export function resolveFile(requested: unknown, scope: Scope): ResolvedFile | { 
   // before we even touch the filesystem (no existence oracle for secrets).
   // Which denylist applies depends on the root the string claims to be under.
   if (deniedFor(requested, lexicalEntry(requested, scope))) return { error: 'denied' }
-  const abs = real(requested)
-  if (!abs) {
+  const landed = real(requested)
+  if (!landed) {
     // obj 900204 — a path that does not resolve is only "not found" if the
     // caller could have seen it in the first place. Returning 404 for an
     // unresolvable path and 403 for a resolvable one made the pair an existence
@@ -479,8 +499,12 @@ export function resolveFile(requested: unknown, scope: Scope): ResolvedFile | { 
     // whether x exists. Judged lexically, since there is no real path to judge.
     return { error: lexicalEntry(requested, scope) ? 'not_found' : 'forbidden' }
   }
-  const entry = labelFor(abs, scope)
+  const entry = labelFor(landed, scope)
   if (!entry) return { error: 'forbidden' }
+  // Every filesystem call below uses `abs`: the real path, proven to sit inside
+  // the scope entry that grants it.
+  const abs = containedPath(landed, entry.prefix)
+  if (!abs) return { error: 'forbidden' }
   // Re-judge by where the path REALLY landed (a symlink from a system root into
   // the vault gets vault rules, and vice versa).
   if (deniedFor(abs, entry)) return { error: 'denied' }
@@ -686,8 +710,12 @@ export function searchFiles(scope: Scope, f: SearchFilters): { hits: FileHit[]; 
     if (e.system && !f.includeSystem && !f.rootIds?.has(e.rootId)) continue
     // Content search is a system-root feature (redacted text); other roots hold binaries.
     if (f.content && !e.system) continue
-    if (!prefixReal) starts.push(e)
-    else if (isUnder(prefixReal, e.prefix)) starts.push({ ...e, prefix: prefixReal })
+    if (!prefixReal) {
+      starts.push(e)
+      continue
+    }
+    const narrowed = containedPath(prefixReal, e.prefix)
+    if (narrowed) starts.push({ ...e, prefix: narrowed })
     else if (isUnder(e.prefix, prefixReal)) starts.push(e)
   }
   // Drop starts nested inside another start so nothing is walked twice.
@@ -704,13 +732,16 @@ export function searchFiles(scope: Scope, f: SearchFilters): { hits: FileHit[]; 
   let scanned = 0
   let truncated = false
 
-  const consider = (abs: string, name: string) => {
-    if (seen.has(abs)) return
+  const consider = (found: string, name: string) => {
+    if (seen.has(found)) return
     if (q && !name.toLowerCase().includes(q)) return
     if (globRe && !globRe.test(name)) return
     if (f.exts && !f.exts.has(path.extname(name).slice(1).toLowerCase())) return
-    const lex = labelFor(abs, scope)
-    if (!lex || deniedFor(abs, lex)) return
+    const lex = labelFor(found, scope)
+    if (!lex) return
+    // Only a path inside the scope entry that grants it is ever stat'ed or read.
+    const abs = containedPath(found, lex.prefix)
+    if (!abs || deniedFor(abs, lex)) return
     if (lex.system && f.rootIds && !f.rootIds.has(lex.rootId)) return
     if (lex.system && !f.includeSystem && !f.rootIds?.has(lex.rootId)) return
     if (f.content && !lex.system) return
@@ -751,8 +782,11 @@ export function searchFiles(scope: Scope, f: SearchFilters): { hits: FileHit[]; 
     })
   }
 
-  const walk = (dir: string, depth: number, maxDepth: number) => {
+  const walk = (root: string, start: string, depth: number, maxDepth: number) => {
     if (depth > maxDepth || truncated) return
+    // Never list a folder outside the root this walk started from.
+    const dir = containedPath(start, root)
+    if (!dir) return
     let dirents: fs.Dirent[]
     try {
       dirents = fs.readdirSync(dir, { withFileTypes: true })
@@ -766,11 +800,13 @@ export function searchFiles(scope: Scope, f: SearchFilters): { hits: FileHit[]; 
       }
       const full = path.join(dir, d.name)
       if (d.isSymbolicLink()) {
-        const target = real(full)
-        if (!target) continue
+        const linked = real(full)
+        if (!linked) continue
         // Escaping symlinks are dropped; in-scope symlinked files are reported
         // at their real path. Symlinked dirs are never descended.
-        if (!labelFor(target, scope)) continue
+        const linkEntry = labelFor(linked, scope)
+        const target = linkEntry ? containedPath(linked, linkEntry.prefix) : null
+        if (!target) continue
         try {
           if (fs.statSync(target).isFile()) consider(target, path.basename(target))
         } catch { /* dangling */ }
@@ -778,7 +814,7 @@ export function searchFiles(scope: Scope, f: SearchFilters): { hits: FileHit[]; 
       }
       if (d.isDirectory()) {
         if (DENY_SEGMENTS.has(d.name) || WALK_SKIP_DIRS.has(d.name)) continue
-        walk(full, depth + 1, maxDepth)
+        walk(root, full, depth + 1, maxDepth)
       } else if (d.isFile()) {
         consider(full, d.name)
       }
@@ -787,7 +823,7 @@ export function searchFiles(scope: Scope, f: SearchFilters): { hits: FileHit[]; 
 
   for (const r of roots) {
     if (deniedFor(r.prefix, r)) continue
-    walk(r.prefix, 0, r.system?.max_depth ?? MAX_DEPTH)
+    walk(r.prefix, r.prefix, 0, r.system?.max_depth ?? MAX_DEPTH)
   }
   hits.sort((a, b) => (a.mtime < b.mtime ? 1 : a.mtime > b.mtime ? -1 : a.path.localeCompare(b.path)))
   return { hits, truncated }

@@ -37,6 +37,7 @@
  * | GET `/loops` | `owned_by_bot` = its own slug (required); `workspace`, if given, = its workspace (obj 902224) |
  * | POST `/loops` | starts a loop its bot owns, in its workspace (the handler pins both) |
  * | GET `/loops/:id`, POST `/loops/:id/{updates,cards,helpers,handoff,complete}`, DELETE `/loops/:id/cards/:card`, DELETE `/loops/:id/helpers/:slug` | the loop is in its workspace and ITS bot is its owner (`loops.owner_bot`) |
+ * | GET `/deploy-records` | the wake's workspace owns the install's own code repo (`workspaceOwnsRepo` against `selfRepo()` or the origin of the server's own checkout, see `deployRecordsOwnCodeRepos`) — a read-only peek at `dev_ops_deploys` plus the live commit (obj 905241, loop L-57); no other route or workspace is granted this |
  *
  * "Its bot owns" is `cardOwnerBot` (services/bots/card-owner.ts), the ONE
  * ownership rule — owner_bot first, else agent_context. Another bot's card, an
@@ -51,8 +52,11 @@ import type Database from 'better-sqlite3'
 import type { CardSessionCaller } from './card-session-scope.js'
 import { cardOwnerBot, ownerHasSlug } from '../services/bots/card-owner.js'
 import { botMayUseWorkspace, highAgencyRoutineSlug } from '../services/agent-chat/bot-workspaces.js'
+import { workspaceOwnsRepo } from '../services/chat-deploy.js'
+import { selfRepo } from '../services/auto-deploy.js'
+import { ownCheckoutOriginRepo } from './own-code-checkout.js'
 
-export type WakeScope = 'wake_list' | 'wake_card' | 'wake_flags' | 'wake_loop_list' | 'wake_loop_start' | 'wake_loop'
+export type WakeScope = 'wake_list' | 'wake_card' | 'wake_flags' | 'wake_loop_list' | 'wake_loop_start' | 'wake_loop' | 'wake_deploy_records'
 
 export interface HighAgencyWake {
   /** The wake card's id (the caller). */
@@ -82,7 +86,43 @@ export const HIGH_AGENCY_WAKE_ROUTES: ReadonlyArray<{ methods: readonly string[]
   { methods: ['POST'], pattern: new RegExp(`^/loops/${ID}/(?:updates|cards|helpers|handoff|complete)$`), scope: 'wake_loop' },
   { methods: ['DELETE'], pattern: new RegExp(`^/loops/${ID}/cards/\\d{1,12}$`), scope: 'wake_loop' },
   { methods: ['DELETE'], pattern: new RegExp(`^/loops/${ID}/helpers/[a-z0-9][a-z0-9-]{0,63}$`), scope: 'wake_loop' },
+  // A read-only peek at the install's deploy records (obj 905241, loop L-57).
+  // No `:id`, no workspace param to check — gated entirely on the wake's OWN
+  // workspace owning the install's own code repo (see `wakeMayReadDeployRecords`).
+  { methods: ['GET'], pattern: /^\/deploy-records$/, scope: 'wake_deploy_records' },
 ]
+
+/**
+ * The repos that count as "this install's own code" for the READ-ONLY
+ * deploy-records route, and for nothing else:
+ *
+ *  1. `selfRepo()`: HARNESS_REPO / `install_harness_repo`, exactly as before;
+ *  2. the `origin` remote of the checkout the server runs from
+ *     (`ownCheckoutOriginRepo`, obj 905250).
+ *
+ * Why (2): on an install where the deploy setting was never filled in,
+ * `selfRepo()` is still the shipped placeholder ("your-org/operationkit"),
+ * which no workspace owns, so the own-code workspace's wakes were refused.
+ * The checkout's origin is a fact of the install, not a setting a workspace
+ * can edit, and it names exactly ONE repo, so this stays "the workspace that
+ * owns the install's own code", never "any workspace that lists a repo".
+ *
+ * `selfRepo()` itself, auto-deploy, chat deploy, auto-merge and the trial
+ * merge rule do not read this list and are unchanged.
+ */
+export function deployRecordsOwnCodeRepos(): string[] {
+  return [selfRepo(), ownCheckoutOriginRepo()].filter(Boolean)
+}
+
+/**
+ * May a wake in this workspace read the deploy records? Only the install's
+ * OWN code workspace (one that owns a repo in `deployRecordsOwnCodeRepos`).
+ * Every other workspace's wake is refused, even though deploy records carry
+ * no per-workspace scoping of their own.
+ */
+export function wakeMayReadDeployRecords(wake: Pick<HighAgencyWake, 'workspace'>, db: Database.Database): boolean {
+  return deployRecordsOwnCodeRepos().some(repo => workspaceOwnsRepo(db, wake.workspace, repo))
+}
 
 export function matchWakeRoute(method: string, subPath: string | null): { scope: WakeScope; id: number | null } | null {
   if (!subPath) return null
@@ -244,6 +284,8 @@ export function authorizeHighAgencyWakeRequest(
       }
       return wakeMayActOnCard(wake, route.id, db).ok ? { ok: true, wake, ...route } : { ok: false, reason: 'not_owned' }
     }
+    case 'wake_deploy_records':
+      return wakeMayReadDeployRecords(wake, db) ? { ok: true, wake, ...route } : { ok: false, reason: 'not_owned' }
   }
 }
 

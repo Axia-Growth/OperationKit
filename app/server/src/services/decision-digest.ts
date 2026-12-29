@@ -115,9 +115,9 @@ export function clean(text: unknown, max = EXCERPT_MAX): string {
   return one.length > max ? `${one.slice(0, max - 1)}…` : one
 }
 
-/** A markdown table cell. */
-function cell(text: unknown, max = EXCERPT_MAX): string {
-  return clean(text, max).replace(/\|/g, '\\|') || '—'
+/** A markdown table cell: `\\` and `|` escaped (backslash first, so an input `\\|` cannot end the cell). */
+export function cell(text: unknown, max = EXCERPT_MAX): string {
+  return clean(text, max).replace(/\\/g, '\\\\').replace(/\|/g, '\\|') || '—'
 }
 
 function parseSqlTime(s: string | null | undefined): number | null {

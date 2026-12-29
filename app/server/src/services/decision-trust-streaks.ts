@@ -216,8 +216,9 @@ export function computeTrustStreaks(
   return out.sort((a, b) => a.workspace.localeCompare(b.workspace) || a.owner_username.localeCompare(b.owner_username) || a.agent_slug.localeCompare(b.agent_slug) || a.category.localeCompare(b.category))
 }
 
-function cell(v: unknown): string {
-  return String(v ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim() || '—'
+/** A markdown table cell: `\\` and `|` escaped (backslash first, so an input `\\|` cannot end the cell). */
+export function cell(v: unknown): string {
+  return String(v ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim() || '—'
 }
 
 /**

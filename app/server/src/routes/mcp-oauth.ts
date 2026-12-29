@@ -24,6 +24,7 @@
  */
 import express, { Router, type Request, type Response, type NextFunction } from 'express'
 import cors from 'cors'
+import { rateLimit } from 'express-rate-limit'
 import {
   AUTH_SERVER_METADATA_PATH,
   MCP_RESOURCE_PATH,
@@ -44,6 +45,13 @@ import { createApiRateLimiter, ipRateLimitKey } from '../middleware/api-rate-lim
 /** Per-minute budgets. Registration is the abuse-prone one. */
 export const REGISTER_LIMIT_PER_MIN = 20
 export const TOKEN_LIMIT_PER_MIN = 120
+/**
+ * Flood ceiling per client IP per minute across EVERY route here, metadata and
+ * CORS preflights included. Far above anything a real MCP client does (a
+ * connect is a handful of calls); the tighter register/token budgets below
+ * still apply on top of it.
+ */
+export const PUBLIC_LIMIT_PER_MIN = 600
 
 function noStore(_req: Request, res: Response, next: NextFunction): void {
   res.set('Cache-Control', 'no-store')
@@ -82,8 +90,29 @@ export function createMcpOAuthRouter(opts: {
   /** Tests only: override the per-IP / install-wide caps on unapproved registrations. */
   maxPendingPerIp?: number
   maxPending?: number
+  /** Tests only: override the per-IP flood ceiling shared by every route here. */
+  publicLimitPerMin?: number
 } = {}): Router {
   const router = Router()
+  // First on every route, ahead of the on/off switch (which reads a settings
+  // row). It sends no RateLimit-* headers and, while MCP OAuth is off, refuses
+  // with the same 404 as everything else, so "off" stays indistinguishable
+  // from "no such route".
+  const flood = rateLimit({
+    windowMs: 60_000,
+    limit: Math.max(1, opts.publicLimitPerMin ?? PUBLIC_LIMIT_PER_MIN),
+    keyGenerator: (req: Request) => ipRateLimitKey(req),
+    standardHeaders: false,
+    legacyHeaders: false,
+    handler: (_req: Request, res: Response) => {
+      if (!mcpOAuthEnabled()) {
+        res.status(404).json({ error: 'not_found' })
+        return
+      }
+      res.setHeader('Retry-After', '60')
+      res.status(429).json({ error: 'Too many requests — slow down and retry shortly.', code: 'rate_limited', retry_after_sec: 60 })
+    },
+  })
   // Any origin may read metadata and call the token endpoint (browser-based
   // MCP clients like the inspector), but never with cookies.
   const open = cors({ origin: '*', credentials: false, methods: ['GET', 'POST', 'OPTIONS'], allowedHeaders: ['Authorization', 'Content-Type', 'MCP-Protocol-Version'] })
@@ -99,17 +128,17 @@ export function createMcpOAuthRouter(opts: {
     res.set('Cache-Control', 'public, max-age=300')
     res.json(protectedResourceMetadata(res.locals.issuer as string))
   }
-  router.options([PROTECTED_RESOURCE_METADATA_PATH, `${PROTECTED_RESOURCE_METADATA_PATH}${MCP_RESOURCE_PATH}`, AUTH_SERVER_METADATA_PATH], onlyWhenEnabled, open)
-  router.get(PROTECTED_RESOURCE_METADATA_PATH, onlyWhenEnabled, open, needIssuer, prm)
-  router.get(`${PROTECTED_RESOURCE_METADATA_PATH}${MCP_RESOURCE_PATH}`, onlyWhenEnabled, open, needIssuer, prm)
-  router.get(AUTH_SERVER_METADATA_PATH, onlyWhenEnabled, open, needIssuer, (_req, res) => {
+  router.options([PROTECTED_RESOURCE_METADATA_PATH, `${PROTECTED_RESOURCE_METADATA_PATH}${MCP_RESOURCE_PATH}`, AUTH_SERVER_METADATA_PATH], flood, onlyWhenEnabled, open)
+  router.get(PROTECTED_RESOURCE_METADATA_PATH, flood, onlyWhenEnabled, open, needIssuer, prm)
+  router.get(`${PROTECTED_RESOURCE_METADATA_PATH}${MCP_RESOURCE_PATH}`, flood, onlyWhenEnabled, open, needIssuer, prm)
+  router.get(AUTH_SERVER_METADATA_PATH, flood, onlyWhenEnabled, open, needIssuer, (_req, res) => {
     res.set('Cache-Control', 'public, max-age=300')
     res.json(authorizationServerMetadata(res.locals.issuer as string))
   })
 
-  router.options(['/oauth/register', '/oauth/token', '/oauth/revoke'], onlyWhenEnabled, open)
+  router.options(['/oauth/register', '/oauth/token', '/oauth/revoke'], flood, onlyWhenEnabled, open)
 
-  router.post('/oauth/register', onlyWhenEnabled, open, needIssuer, registerLimit, noStore, ...body, (req, res) => {
+  router.post('/oauth/register', flood, onlyWhenEnabled, open, needIssuer, registerLimit, noStore, ...body, (req, res) => {
     const meta = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? (req.body as Record<string, unknown>) : null
     if (!meta) return oauthError(res, 400, 'invalid_client_metadata', 'expected a JSON object')
     const r = registerClient(meta, { ipKey: byIp(req), maxPendingPerIp: opts.maxPendingPerIp, maxPending: opts.maxPending })
@@ -117,7 +146,7 @@ export function createMcpOAuthRouter(opts: {
     res.status(201).json(r.body)
   })
 
-  router.post('/oauth/token', onlyWhenEnabled, open, needIssuer, tokenLimit, noStore, ...body, (req, res) => {
+  router.post('/oauth/token', flood, onlyWhenEnabled, open, needIssuer, tokenLimit, noStore, ...body, (req, res) => {
     const params = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>
     const auth = authenticateClient(req.headers.authorization, params)
     if (!auth.ok) {
@@ -135,7 +164,7 @@ export function createMcpOAuthRouter(opts: {
     res.json(r.body)
   })
 
-  router.post('/oauth/revoke', onlyWhenEnabled, open, needIssuer, tokenLimit, noStore, ...body, (req, res) => {
+  router.post('/oauth/revoke', flood, onlyWhenEnabled, open, needIssuer, tokenLimit, noStore, ...body, (req, res) => {
     const params = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>
     const auth = authenticateClient(req.headers.authorization, params)
     if (!auth.ok) return oauthError(res, auth.status, auth.error, auth.error_description)

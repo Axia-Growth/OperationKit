@@ -122,6 +122,11 @@ router.get('/daily', (req, res) => {
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const MAX_RANGE_DAYS = 366
 
+/** Log a failed range read. The window is passed as `%s` arguments, never as part of the format string. */
+export function logCostsRangeFailure(start: string, end: string, detail: unknown): void {
+  console.error('[costs/range] failed for %s..%s:', start, end, detail)
+}
+
 // GET /api/costs/range?start=YYYY-MM-DD&end=YYYY-MM-DD
 // Range-scoped rollup from session_usage_daily — each session's cost/tokens are
 // pre-attributed to the Eastern day they actually ran on (see session-intel),
@@ -230,7 +235,7 @@ router.get('/range', (req, res) => {
     })
   } catch (err) {
     const e = err as { code?: unknown; stack?: unknown; message?: unknown }
-    console.error(`[costs/range] failed for ${start}..${end}:`, e?.stack ?? e?.message ?? err)
+    logCostsRangeFailure(start, end, e?.stack ?? e?.message ?? err)
     res.status(500).json({
       error: 'Could not load the cost totals for that window.',
       code: 'costs_range_failed',

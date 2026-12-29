@@ -52,7 +52,7 @@ export function recordSettingChange(db: Database.Database, c: SettingChange): nu
     ).run(c.key, cleanValue(c.key, oldV), cleanValue(c.key, newV), c.workspace ?? null, c.actor || 'unknown', c.actorUserId ?? null, c.via, c.reason ? redactForStorage(c.reason).text.slice(0, VALUE_MAX) : null)
     return Number(info.lastInsertRowid)
   } catch (err) {
-    console.warn(`[setting-changes] could not record a change to ${c.key}:`, (err as Error).message)
+    console.warn('[setting-changes] could not record a change to %s:', c.key, (err as Error).message)
     return null
   }
 }

@@ -45,8 +45,12 @@
  * is a genuine High Agency wake (`lib/high-agency-wake-scope.ts`) may list,
  * read, start, hold, close and message the cards ITS bot owns, in its own
  * workspace, and read its bot's supervisor flags — and, since obj 902224, list,
- * start, read and work the LOOPS its bot owns there (`/loops*`). A normal card
- * session never gets past `resolveHighAgencyWake`, so its behaviour is unchanged.
+ * start, read and work the LOOPS its bot owns there (`/loops*`). Since obj
+ * 905241, a wake whose workspace owns the install's own code repo may also
+ * read `GET /deploy-records` (the newest `dev_ops_deploys` rows + the live
+ * commit) — gated on the WORKSPACE, not the card, so it carries no `:id`. A
+ * normal card session never gets past `resolveHighAgencyWake`, so its
+ * behaviour is unchanged.
  */
 import type { Request, Response } from 'express'
 import type Database from 'better-sqlite3'

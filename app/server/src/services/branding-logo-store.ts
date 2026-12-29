@@ -21,13 +21,49 @@ export class LogoStoreError extends Error {
   readonly status = 400
 }
 
+const XML_DECL_RE = /^<\?xml[^>]*>/i
+const SVG_ROOT_RE = /^(<!DOCTYPE svg[^>]*>)?\s*<svg[\s>]/i
+
+/**
+ * True when the text opens as an SVG file: an optional `<?xml …>` line, an
+ * optional run of comments, an optional `<!DOCTYPE svg …>`, then `<svg`.
+ * The comment run is walked by hand (one pass per `-->`), so a file made of
+ * comment marks costs no more than its length times the number of marks.
+ */
+function startsLikeSvg(head: string): boolean {
+  const decl = XML_DECL_RE.exec(head)
+  const rest = decl ? head.slice(decl[0].length).trimStart() : head
+  if (SVG_ROOT_RE.test(rest)) return true
+  if (!rest.startsWith('<!--')) return false
+  // A comment run ends at some `-->`; the root must follow one of them.
+  for (let at = rest.indexOf('-->', 4); at >= 0; at = rest.indexOf('-->', at + 1)) {
+    if (SVG_ROOT_RE.test(rest.slice(at + 3).trimStart())) return true
+  }
+  return false
+}
+
 /** The file type from its first bytes; null when it is none of SVG, PNG, ICO. */
 export function sniffLogoType(buf: Buffer): LogoExt | null {
   if (buf.length >= 8 && buf.readUInt32BE(0) === 0x89504e47 && buf.readUInt32BE(4) === 0x0d0a1a0a) return 'png'
   if (buf.length >= 4 && buf[0] === 0 && buf[1] === 0 && buf[2] === 1 && buf[3] === 0) return 'ico'
   const head = buf.subarray(0, 4096).toString('utf8').replace(/^﻿/, '').trimStart()
-  if (/^(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/i.test(head)) return 'svg'
+  if (startsLikeSvg(head)) return 'svg'
   return null
+}
+
+/**
+ * Remove every match of `pattern`, again and again until the text stops
+ * changing: taking one match out can join the text around it into a new one
+ * (`<scr<script></script>ipt>`), so one pass is not enough.
+ */
+function stripUntilStable(text: string, pattern: RegExp): string {
+  let out = text
+  let before: string
+  do {
+    before = out
+    out = out.replace(pattern, '')
+  } while (out !== before)
+  return out
 }
 
 /**
@@ -41,14 +77,17 @@ export function sanitizeSvg(svg: string): string {
   let prev: string
   do {
     prev = out
-    out = out
-      .replace(/<!DOCTYPE[^>[]*(\[[\s\S]*?\])?\s*>/gi, '')
-      .replace(/<!ENTITY[\s\S]*?>/gi, '')
-      .replace(/<(script|foreignObject|iframe|embed|object|handler|listener)\b[\s\S]*?<\/\1\s*>/gi, '')
-      .replace(/<(script|foreignObject|iframe|embed|object|handler|listener)\b[^>]*\/?>/gi, '')
+    out = out.replace(/<!DOCTYPE[^>[]*(\[[\s\S]*?\])?\s*>/gi, '')
+    out = out.replace(/<!ENTITY[\s\S]*?>/gi, '')
+    out = stripUntilStable(out, /<(script|foreignObject|iframe|embed|object|handler|listener)\b[\s\S]*?<\/\1\s*>/gi)
+    out = stripUntilStable(out, /<(script|foreignObject|iframe|embed|object|handler|listener)\b[^>]*\/?>/gi)
   } while (out !== prev)
-  // Event handlers: onload="…", onclick='…', onerror=x
-  out = out.replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+  // Event handlers: onload="…", onclick='…', onerror=x. Until nothing changes:
+  // removing one can join the text around it into another (` o onx=""nload=…`).
+  do {
+    prev = out
+    out = out.replace(/\s+on[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+  } while (out !== prev)
   // Links: keep only in-document refs and inline raster images.
   out = out.replace(/\s+(xlink:href|href)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi, (m, _attr: string, _q: string, a?: string, b?: string, c?: string) => {
     const v = (a ?? b ?? c ?? '').trim()

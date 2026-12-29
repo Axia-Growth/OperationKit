@@ -115,13 +115,20 @@ function parseStored(raw: string | null): StoredRule | null {
   }
 }
 
+/** Drop every trailing character that is in `chars`. A plain loop: linear on any input. */
+function dropTrailing(s: string, chars: string): string {
+  let end = s.length
+  while (end > 0 && chars.includes(s[end - 1])) end--
+  return end === s.length ? s : s.slice(0, end)
+}
+
 const REPO_RE = /^[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9_.-]*$/
 
 /** Parse the admin list: `owner/name`, one per line or comma separated. Bad entries are dropped. */
 export function parseTrialRepos(raw: string | null | undefined): string[] {
   const out = new Set<string>()
   for (const tok of String(raw ?? '').split(/[\s,;]+/)) {
-    const t = lower(tok).replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, '')
+    const t = dropTrailing(lower(tok).replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, ''), '/')
     if (REPO_RE.test(t)) out.add(t)
   }
   return [...out]

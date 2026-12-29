@@ -323,6 +323,9 @@ describe('the wake brief = the vault activation prompt + the operating loop', ()
     // PR 757's supervisor hook stays in the Orient step, before Close the loop.
     expect(brief).toContain('/api/internal/supervisor/flags?bot=cto')
     expect(brief.indexOf('/api/internal/supervisor/flags?bot=cto')).toBeLessThan(brief.indexOf('**2. Close the loop.**'))
+    // obj 905241, loop L-57: the Orient step also names the read-only deploy-records route.
+    expect(brief).toContain('/api/internal/deploy-records?limit=5')
+    expect(brief.indexOf('/api/internal/deploy-records?limit=5')).toBeLessThan(brief.indexOf('**2. Close the loop.**'))
     expect(brief).toContain('at most 1 new card on this wake')
     // obj 900957: the project card names the bot as owner_bot (`cto` is the registry bot "Grok: CTO") and leaves the worker to the workspace's normal agent.
     expect(brief).toContain('You own it: owner_bot `Grok: CTO`')

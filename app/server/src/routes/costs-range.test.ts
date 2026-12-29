@@ -142,7 +142,8 @@ describe('GET /api/costs/range', () => {
       const body = await res.json()
       expect(body).toMatchObject({ code: 'costs_range_failed', cause: 'SQLITE_ERROR' })
       expect(body.error).toMatch(/cost totals/)
-      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining(`[costs/range] failed for ${TODAY}..${TODAY}`), expect.anything())
+      // The window is passed as `%s` arguments to a constant format string (obj 905254).
+      expect(errSpy).toHaveBeenCalledWith('[costs/range] failed for %s..%s:', TODAY, TODAY, expect.anything())
     } finally {
       errSpy.mockRestore()
       db.exec('ALTER TABLE session_usage_daily_moved RENAME TO session_usage_daily')
