@@ -227,8 +227,40 @@ local_mode && i_args+=(--skip-cloudflare)
 # 8>&-: the deploy lock stays with this script, never with a process install.sh leaves running.
 if ! bash "$OK_REPO_DIR/install.sh" "${i_args[@]}" "${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}" 8>&-; then
   warn "the installer failed on the new code — the site may be down"
+  if [ "$DRY_RUN" -eq 0 ]; then
+    app_internal POST /api/internal/install/record-host-update \
+      "$(jq -n --arg from "$OLD_SHA" --arg to "$NEW_SHA" --arg detail "the installer failed on the new code" \
+          '{from_sha:$from,to_sha:$to,status:"failed",detail:$detail}')" \
+      >/dev/null 2>&1 || true
+  fi
   rollback_help
   exit 1
+fi
+
+# ── Deploy record (obj 905264, loop L-57, decision #2442) ────────────────────
+# This script can be run directly on the host instead of through
+# services/dev-ops/deploy.ts or the merged-PR webhook's auto-deploy — the owner
+# runs approved updates this way with a transient systemd-run unit. Neither of
+# those paths sees a host-run update, so without this call the server moves to
+# NEW_SHA with no dev_ops_deploys row anywhere (the PR 1305 incident, 2026-12-29
+# 19:20 UTC). This is record-only — see
+# app/server/src/services/host-update-record.ts: a single terminal-status
+# INSERT, never 'started', so it cannot start a deploy, a watcher or an
+# auto-deploy. Best-effort: a record that fails to write must not fail an
+# update that otherwise succeeded.
+step "Deploy record"
+if [ "$DRY_RUN" -eq 1 ]; then
+  log "  [dry-run] would record this update in the deploy list ($(cut -c1-12 <<<"$OLD_SHA") → $(cut -c1-12 <<<"$NEW_SHA"))"
+else
+  record_status=deployed; [ "$NEW_SHA" = "$OLD_SHA" ] && record_status=unchanged
+  if app_internal POST /api/internal/install/record-host-update \
+       "$(jq -n --arg from "$OLD_SHA" --arg to "$NEW_SHA" --arg status "$record_status" \
+           '{from_sha:$from,to_sha:$to,status:$status}')" \
+       >/dev/null 2>&1; then
+    log "  recorded in the deploy list (dev_deploy_status): $record_status"
+  else
+    warn "  could not record this update in the deploy list — the update itself succeeded"
+  fi
 fi
 
 # ── 5. Card browser ───────────────────────────────────────────────────────────

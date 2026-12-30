@@ -348,6 +348,13 @@ export const AUTO_DEPLOY_SKIP_REASONS = {
   selfRepoNearMiss: (payloadRepo: string, self: string) =>
     `the merge came from "${payloadRepo}", but this install's own repo is set to "${self}" (install_harness_repo / HARNESS_REPO). ` +
     'The two differ only by letter case or spaces, so the merge was not considered for a deploy. Merged, not live until a person deploys.',
+  // obj 905279 (L-57): the merge is in the repo the server's own checkout was
+  // cloned from, but the deploy setting names another repo (on the live install,
+  // the shipped placeholder). Before, this was "plainly another repo" and left
+  // no record at all, for every merge.
+  selfRepoSettingMismatch: (payloadRepo: string, self: string) =>
+    `the merge came from "${payloadRepo}", the repo this server's own checkout runs from, but this install's own repo is set to "${self}" ` +
+    '(install_harness_repo / HARNESS_REPO), so the merge was not considered for a deploy. Merged, not live until a person deploys.',
 } as const
 
 /**

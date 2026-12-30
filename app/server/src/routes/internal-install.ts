@@ -18,10 +18,19 @@
  *     The card browser's real smoke test: open a page in the card-browser
  *     container and read its title. install/verify.sh prints PASS/FAIL from it;
  *     the result is also what Settings → Browser shows as "last check".
+ *
+ *   POST /api/internal/install/record-host-update (obj 905264, loop L-57)
+ *     `install/update.sh` calls this once it has finished, so an update run
+ *     directly on the host (not through `services/dev-ops/deploy.ts` or the
+ *     merged-PR webhook) still leaves a `dev_ops_deploys` row that the deploy
+ *     list and `dev_deploy_status` show. Recording only — see
+ *     `services/host-update-record.ts` for why and the terminal-status guard
+ *     that keeps `settleDeploys` from ever touching the row.
  */
 import { Router } from 'express'
 import { isLocalhost } from '../lib/is-localhost.js'
 import { requireInternalSecret } from '../middleware/internal-secret.js'
+import { getDb } from '../db/index.js'
 import { invalidateWorkspacesCache, getWorkspaceSlugs } from '../services/workspaces.js'
 import { invalidateAgentsCache, listAgents } from '../services/agent-registry.js'
 import { hasAvailableSeat, seatCount } from '../services/account-router.js'
@@ -31,6 +40,7 @@ import { cardBrowserServiceUrl } from '../lib/card-browser-service.js'
 import { PLAYWRIGHT_VERSION, PLAYWRIGHT_MCP_VERSION, CHROMIUM_VERSION } from '../lib/browser-pins.js'
 import { runCardBrowserSmoke } from '../services/card-browser-health.js'
 import { syncSavedLogins } from '../services/card-browser-saved-logins.js'
+import { recordHostUpdate, type HostUpdateStatus } from '../services/host-update-record.js'
 
 const router = Router()
 router.use((req, res, next) => {
@@ -113,6 +123,30 @@ router.post('/browser-smoke', async (_req, res) => {
   const saved_logins = await syncSavedLogins().catch(() => [])
   const check = await runCardBrowserSmoke()
   res.json({ ...check, saved_logins })
+})
+
+const HOST_UPDATE_STATUSES = new Set<HostUpdateStatus>(['deployed', 'unchanged', 'failed'])
+
+/**
+ * POST /api/internal/install/record-host-update (obj 905264, loop L-57)
+ *
+ * Body: `{from_sha, to_sha, status: "deployed"|"unchanged"|"failed", detail?}`.
+ * `from_sha`/`to_sha` may be null (update.sh could not read git). Inserts one
+ * terminal `dev_ops_deploys` row via `recordHostUpdate` — see that module for
+ * why this exists and why it cannot start an auto-deploy or a watcher.
+ */
+router.post('/record-host-update', (req, res) => {
+  const body = (req.body ?? {}) as Record<string, unknown>
+  const status = typeof body.status === 'string' ? (body.status as HostUpdateStatus) : undefined
+  if (!status || !HOST_UPDATE_STATUSES.has(status)) {
+    res.status(400).json({ error: "status must be one of 'deployed', 'unchanged', 'failed'" })
+    return
+  }
+  const fromSha = typeof body.from_sha === 'string' && body.from_sha ? body.from_sha : null
+  const toSha = typeof body.to_sha === 'string' && body.to_sha ? body.to_sha : null
+  const detail = typeof body.detail === 'string' && body.detail ? body.detail : null
+  const id = recordHostUpdate(getDb(), { fromSha, toSha, status, detail })
+  res.json({ ok: true, id })
 })
 
 export default router

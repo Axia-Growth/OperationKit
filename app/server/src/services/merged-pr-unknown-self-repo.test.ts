@@ -11,6 +11,8 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-unknown-self-repo-'))
 process.env.DB_PATH = path.join(TMP, 'db.sqlite')
 process.env.JWT_SECRET = 'test-secret-unknown-self-repo'
 delete process.env.HARNESS_REPO
+// The server's own checkout: a folder with no git config, so only the deploy setting names the own repo.
+process.env.CC_REPO_DIR = TMP
 delete process.env.CC_AUTO_DEPLOY
 delete process.env.CC_MERGED_PR_CATCHUP
 delete process.env.ANTHROPIC_API_KEY

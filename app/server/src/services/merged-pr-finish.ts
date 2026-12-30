@@ -39,6 +39,18 @@ import {
 import { decideMergeAutoDeploy, skippedDeployLine } from './merge-deploy-gate.js'
 import { isCodeHealthPr } from './code-health.js'
 import type { MergedPRPayload } from './changelog.js'
+import { ownCheckoutOriginRepo } from '../lib/own-code-checkout.js'
+
+/**
+ * Is `repo` the repo the server's own checkout was cloned from (obj 905279)?
+ * Case-insensitive (the helper returns a lower-case slug). Used ONLY to decide
+ * whether an ignored merge to main writes a 'skipped' record; it never makes a
+ * merge deploy.
+ */
+export function isOwnCheckoutRepo(repo: string | null | undefined): boolean {
+  const own = ownCheckoutOriginRepo()
+  return !!own && String(repo ?? '').trim().toLowerCase() === own
+}
 
 /**
  * Resolve the `DEV-<id>` refs a merged PR carries. Explicit body refs ALWAYS
@@ -242,6 +254,16 @@ export function runAutoDeployForMergedPr(input: RunAutoDeployForMergedPrInput): 
         repo, prNumber, commit, self,
       )
       noteSkipped(AUTO_DEPLOY_SKIP_REASONS.selfRepoNearMiss(repo, self))
+    } else if (isOwnCheckoutRepo(repo)) {
+      // obj 905279 (L-57): the deploy setting names another repo (the live install
+      // holds the shipped placeholder), but this merge IS in the repo the server
+      // runs from. It still never deploys; the record says why.
+      console.warn(
+        '[auto-deploy] SKIPPED — %s#%s (merge commit %s): this is the repo the server runs from, but this install\'s own repo ' +
+          'is set to "%s" (install_harness_repo / HARNESS_REPO). A skipped deploy record is written; nothing was deployed.',
+        repo, prNumber, commit, self,
+      )
+      noteSkipped(AUTO_DEPLOY_SKIP_REASONS.selfRepoSettingMismatch(repo, self))
     } else {
       // Plainly another repo: one line, no record (the deploy list is for this install's own merges).
       console.log('[auto-deploy] ignored — %s#%s (merge commit %s) is not this install\'s own repo "%s"; no deploy record.', repo, prNumber, commit, self)
