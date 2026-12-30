@@ -84,3 +84,37 @@ describe('installer cache reload (obj 720210)', () => {
     if (!body.claude.usable) expect(body.reason).toMatch(/no Claude seat/)
   })
 })
+
+describe('record-host-update (obj 905264, loop L-57) — a host-run install/update.sh leaves a deploy row', () => {
+  it('needs the internal secret', async () => {
+    const r = await fetch(`${base}/api/internal/install/record-host-update`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from_sha: 'a', to_sha: 'b', status: 'deployed' }),
+    })
+    expect(r.status).toBe(401)
+  })
+
+  it('400s on a missing or unknown status', async () => {
+    const r = await fetch(`${base}/api/internal/install/record-host-update`, { method: 'POST', headers: H, body: JSON.stringify({}) })
+    expect(r.status).toBe(400)
+    const r2 = await fetch(`${base}/api/internal/install/record-host-update`, { method: 'POST', headers: H, body: JSON.stringify({ status: 'rolled_back' }) })
+    expect(r2.status).toBe(400)
+  })
+
+  it('writes the exact incident shape: a host update records in dev_ops_deploys with no started row and no watcher/auto-deploy files touched', async () => {
+    getDb().prepare('DELETE FROM dev_ops_deploys').run()
+    const r = await fetch(`${base}/api/internal/install/record-host-update`, {
+      method: 'POST', headers: H,
+      body: JSON.stringify({ from_sha: 'd8ac1d5ff5c5', to_sha: '3f5be1ef4006', status: 'deployed' }),
+    })
+    expect(r.status).toBe(200)
+    const body = await r.json() as { ok: boolean; id: number }
+    expect(body.ok).toBe(true)
+    expect(body.id).toBeGreaterThan(0)
+    const row = getDb().prepare('SELECT * FROM dev_ops_deploys WHERE id = ?').get(body.id) as Record<string, unknown>
+    expect(row).toMatchObject({ bot_slug: 'host-update', status: 'deployed', from_sha: 'd8ac1d5ff5c5', to_sha: '3f5be1ef4006' })
+    expect(row.finished_at).toBeTruthy()
+    const started = getDb().prepare("SELECT COUNT(*) AS n FROM dev_ops_deploys WHERE status = 'started'").get() as { n: number }
+    expect(started.n).toBe(0) // never a row settleDeploys would touch
+  })
+})

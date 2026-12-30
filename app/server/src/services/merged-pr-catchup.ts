@@ -12,10 +12,16 @@
  *
  * This sweep (run on a timer, and once at boot so a restart-window loss is
  * covered too — see `startMergedPrCatchupTimer`) asks GitHub for the self
- * repo's most recently merged PRs into `main`, using the SERVER's own `gh`
- * login (`ghExecEnv`/`realGhExec`, the same credential the state poller
- * already uses for repo-agnostic reads — no card/session token, no new
- * permission). For each merged PR with no `dev_ops_deploys` row yet for its
+ * repo's most recently merged PRs into `main`. GitHub access (obj 905318): the
+ * container's `gh` has no login on an install that connected GitHub only in the
+ * app (no GH_TOKEN, no `hosts.yml` in GH_CONFIG_DIR — the live server has no
+ * /etc/gh at all), so every pass died on "gh auth login". The sweep now asks
+ * `resolveLoopGithubAuth` — the SAME server-side chain the delivery loop's
+ * background reads already use for this repo (workspace GitHub integration →
+ * the loop admin's connection under that person's own "Who can use it" rule →
+ * the server's own login) — once per workspace the repo is linked to. No new
+ * credential, secret or scope; the token only ever sits on the `gh` child's
+ * env. For each merged PR with no `dev_ops_deploys` row yet for its
  * merge commit, it runs the SAME merged-PR handling the webhook runs
  * (idempotent: `collectFromMergedPR` upserts on UNIQUE(repo, pr_number),
  * `shipDevItemsForMergedPr` is a no-op on an already-shipped item) — except
@@ -35,10 +41,14 @@
 import { execFile } from 'child_process'
 import type { Database } from 'better-sqlite3'
 import { getDb } from '../db/index.js'
-import { selfRepo, shouldAutoDeploy } from './auto-deploy.js'
+import { selfRepo } from './auto-deploy.js'
 import { collectFromMergedPR, type MergedPRPayload } from './changelog.js'
-import { shipDevItemsForMergedPr, runAutoDeployForMergedPr, CATCHUP_SKIP_REASON_MARKER } from './merged-pr-finish.js'
+import { shipDevItemsForMergedPr, runAutoDeployForMergedPr, CATCHUP_SKIP_REASON_MARKER, isOwnCheckoutRepo } from './merged-pr-finish.js'
+import { ownCheckoutOriginRepo } from '../lib/own-code-checkout.js'
 import { ghExecEnv } from './poller-ai-review.js'
+import { isGhCredentialRejected, isGhNotLoggedIn, serverGhLoginPresent } from './grant-merge-github-auth.js'
+import { resolveLoopGithubAuth, type LoopGithubDeps } from './delivery-loop/github-auth.js'
+import { loopOwnerPerson } from './delivery-loop/settings.js'
 
 export type GhExec = (args: string[]) => Promise<string>
 
@@ -53,6 +63,81 @@ export const realGhExecForCatchup: GhExec = (args: string[]): Promise<string> =>
       else resolve(stdout.trim())
     })
   })
+
+/**
+ * Why a `gh` call failed, as a FIXED phrase (obj 905318). The raw error text
+ * (gh's command line and whatever GitHub printed) is never logged: the sweep's
+ * error lines carry the repo and one of these reasons, nothing else.
+ */
+export function ghFailureReason(err: unknown): string {
+  if (err instanceof SyntaxError) return 'GitHub answered with text that is not JSON'
+  const m = err instanceof Error ? err.message : String(err)
+  if (isGhNotLoggedIn(m)) return 'gh has no GitHub login'
+  if (isGhCredentialRejected(m)) return 'GitHub rejected the credential'
+  if (/Could not resolve to a Repository|HTTP 404|Not Found/i.test(m)) return 'the repo was not found, or this credential cannot see it'
+  if (/HTTP 403|rate limit/i.test(m)) return 'GitHub refused the request (403 or rate limit)'
+  if (/ETIMEDOUT|timed out|SIGTERM|killed/i.test(m)) return 'gh timed out'
+  if (/ENOENT/.test(m)) return 'the gh program is not installed'
+  return 'gh failed'
+}
+
+/** The workspaces a repo is linked to (Settings → Workspaces → Repos), oldest link first. */
+export function workspacesLinkedToRepo(db: Database, repo: string): string[] {
+  try {
+    const rows = db.prepare('SELECT workspace FROM workspace_repos WHERE lower(github) = lower(?) ORDER BY id').all(repo) as Array<{ workspace: string }>
+    return [...new Set(rows.map((r) => String(r.workspace || '').trim()).filter(Boolean))]
+  } catch {
+    return []
+  }
+}
+
+export type CatchupGhAccess = { ok: true; gh: GhExec; source: string } | { ok: false; why: string }
+
+export interface CatchupGhDeps {
+  env?: NodeJS.ProcessEnv
+  /** Passed through to `resolveLoopGithubAuth` (tests fake the stores and the `gh` child). */
+  loop?: LoopGithubDeps
+  /** The server-login `gh` runner. */
+  serverGh?: GhExec
+}
+
+/**
+ * GitHub read access for one repo, from what the server already has
+ * (obj 905318). Never throws; never returns or logs a token.
+ *
+ *  - a repo linked to a workspace: `resolveLoopGithubAuth` for that workspace
+ *    (workspace integration → loop admin's connection → server login);
+ *  - a repo no workspace is linked to: the server's own login only.
+ */
+export async function resolveCatchupGh(db: Database, repo: string, deps: CatchupGhDeps = {}): Promise<CatchupGhAccess> {
+  const env = deps.env ?? process.env
+  const serverGh = deps.serverGh ?? realGhExecForCatchup
+  const workspaces = workspacesLinkedToRepo(db, repo)
+  for (const workspace of workspaces) {
+    try {
+      const auth = await resolveLoopGithubAuth(
+        { workspace, repo, grantorUserId: loopOwnerPerson(db) },
+        { env, serverExec: (_file, args) => serverGh(args), ...(deps.loop ?? {}) },
+      )
+      if (auth.ok) return { ok: true, gh: (args) => auth.exec('gh', args), source: auth.source }
+    } catch { /* next workspace */ }
+  }
+  if (workspaces.length === 0) {
+    const login = (deps.loop?.serverGhLogin ?? serverGhLoginPresent)(env)
+    if (env.GH_TOKEN || env.GITHUB_TOKEN || login) return { ok: true, gh: serverGh, source: 'server_login' }
+    return { ok: false, why: 'no workspace is linked to this repo and the server has no GitHub login' }
+  }
+  return { ok: false, why: 'no usable GitHub credential (workspace GitHub integration, the loop admin\'s GitHub connection, or a server GitHub login)' }
+}
+
+const lastNoAccessLogAt = new Map<string, number>()
+
+function logNoAccessOncePerHour(repo: string, why: string, nowMs: number): void {
+  const last = lastNoAccessLogAt.get(repo)
+  if (last != null && nowMs >= last && nowMs - last < NO_SELF_REPO_LOG_INTERVAL_MS) return
+  lastNoAccessLogAt.set(repo, nowMs)
+  console.warn('[merged-pr-catchup] %s is not swept: %s. This line is printed at most once an hour.', repo, why)
+}
 
 export const MERGED_PR_CATCHUP_ENABLED_KEY = 'merged_pr_catchup_enabled'
 
@@ -108,7 +193,7 @@ export async function listRecentSelfRepoMerges(gh: GhExec, repo: string, limit =
       labels: Array.isArray(r.labels) ? (r.labels as Array<{ name?: string }>).map((l) => l?.name || '').filter(Boolean) : [],
     }))
   } catch (err) {
-    console.error('[merged-pr-catchup] gh pr list failed:', err instanceof Error ? err.message : String(err))
+    console.error('[merged-pr-catchup] gh pr list failed for %s: %s', repo, ghFailureReason(err))
     return []
   }
 }
@@ -119,6 +204,26 @@ export async function listRecentSelfRepoMerges(gh: GhExec, repo: string, limit =
 function alreadyHasDeployRecord(db: Database, toSha: string | null): boolean {
   if (!toSha) return false
   return db.prepare('SELECT 1 FROM dev_ops_deploys WHERE to_sha = ? LIMIT 1').get(toSha) !== undefined
+}
+
+/**
+ * First-pass flood guard (obj 905318). The sweep exists for a merge whose
+ * event was lost a moment ago (a timeout, a restart window). Before the two
+ * checks below, the FIRST pass that reached GitHub would have written one
+ * 'skipped' record (plus a changelog entry and a dev-item ship) for every one
+ * of the last 30 merges that happened to have no row for its exact commit —
+ * weeks of merges that are long live.
+ *
+ *  - older than MAX_MERGE_AGE_MS: out of the look-back window, never touched;
+ *  - a deploy of main that ran AFTER the merge ('deployed', or 'unchanged' =
+ *    the code was already at main) already carried it: it is live, and that
+ *    deploy's row is its record.
+ */
+export const MAX_MERGE_AGE_MS = 48 * 60 * 60_000
+
+function coveredByLaterDeploy(db: Database, mergedAtMs: number): boolean {
+  const at = new Date(mergedAtMs).toISOString().slice(0, 19).replace('T', ' ')
+  return db.prepare("SELECT 1 FROM dev_ops_deploys WHERE status IN ('deployed', 'unchanged') AND created_at > ? LIMIT 1").get(at) !== undefined
 }
 
 export function catchupSkipReason(repo: string, prNumber: number): string {
@@ -155,17 +260,44 @@ function logNoSelfRepoOncePerHour(nowMs: number): void {
 }
 
 /**
+ * The repos the sweep reads (obj 905279, L-57): `selfRepo()` and, when it names
+ * a different repo (or none), the repo the server's own checkout was cloned
+ * from. On the live install `selfRepo()` holds the shipped placeholder, so the
+ * sweep used to ask GitHub about a repo that does not exist and never caught a
+ * single merge. A merge in the checkout's repo is still never deployed from
+ * here (`runAutoDeployForMergedPr` with a forced skip, and `shouldAutoDeploy`
+ * is false for it anyway): only its 'skipped' record is written.
+ */
+export function catchupRepos(self: string = selfRepo(), own: string = ownCheckoutOriginRepo()): string[] {
+  const out: string[] = []
+  if (self) out.push(self)
+  if (own && own !== self.trim().toLowerCase()) out.push(own)
+  return out
+}
+
+/**
+ * `catchupRepos()` minus a deploy-setting repo that cannot be this install's
+ * code (obj 905318): when the server knows the repo it runs from, and the
+ * setting names a DIFFERENT repo that no workspace is linked to (the shipped
+ * placeholder "your-org/operationkit" on the live install), GitHub is not
+ * asked about it at all. The setting itself is not read differently or changed.
+ */
+export function sweptRepos(db: Database, self: string = selfRepo(), own: string = ownCheckoutOriginRepo()): string[] {
+  return catchupRepos(self, own).filter((r) => !(own && r === self && r.trim().toLowerCase() !== own && workspacesLinkedToRepo(db, r).length === 0))
+}
+
+/**
  * Run the missed-merge catch-up once. Never throws: every failure (a `gh`
  * error, a bad JSON body, a DB error for one PR) is logged and the sweep
  * continues with the next PR; a failure for one merge never stops the rest.
  */
 export async function runMergedPrCatchup(
-  opts: { db?: Database; gh?: GhExec; now?: () => number; repo?: string; limit?: number } = {},
+  opts: { db?: Database; gh?: GhExec; ghDeps?: CatchupGhDeps; now?: () => number; repo?: string; limit?: number } = {},
 ): Promise<CatchupResult> {
   const db = opts.db ?? getDb()
-  const repo = opts.repo ?? selfRepo()
+  const repos = opts.repo != null ? (opts.repo ? [opts.repo] : []) : sweptRepos(db)
   const now = opts.now ?? Date.now
-  if (!repo) {
+  if (repos.length === 0) {
     // obj 905168 (L-57): say so instead of doing nothing silently — at most
     // once an hour, and not at all when the sweep is switched off anyway.
     if (mergedPrCatchupEnabled(db)) logNoSelfRepoOncePerHour(now())
@@ -173,18 +305,66 @@ export async function runMergedPrCatchup(
   }
   if (!mergedPrCatchupEnabled(db)) return NOOP_RESULT
 
-  const gh = opts.gh ?? realGhExecForCatchup
-  const merges = await listRecentSelfRepoMerges(gh, repo, opts.limit ?? 30)
+  let checked = 0
+  let handled = 0
+  for (const listed of repos) {
+    let gh = opts.gh
+    if (!gh) {
+      const access = await resolveCatchupGh(db, listed, opts.ghDeps)
+      if (!access.ok) {
+        logNoAccessOncePerHour(listed, access.why, now())
+        continue
+      }
+      gh = access.gh
+    }
+    // The checkout's slug is lower-case; the changelog and the records use the
+    // name GitHub spells (UNIQUE(repo, pr_number) is case-sensitive), so ask once.
+    const repo = listed === selfRepo() || opts.repo != null ? listed : await canonicalRepoName(gh, listed)
+    if (!repo) continue
+    const r = await catchupRepo(db, gh, repo, now, opts.limit ?? 30)
+    checked += r.checked
+    handled += r.handled
+  }
+  return { checked, handled }
+}
+
+/** GitHub's own spelling of `owner/repo` ("Owner/Repo"), or '' when it cannot be read (logged). */
+export async function canonicalRepoName(gh: GhExec, repo: string): Promise<string> {
+  try {
+    const name = (await gh(['repo', 'view', repo, '--json', 'nameWithOwner', '-q', '.nameWithOwner'])).trim()
+    if (/^[\w.-]+\/[\w.-]+$/.test(name) && name.toLowerCase() === repo.toLowerCase()) return name
+    console.error('[merged-pr-catchup] gh repo view gave an unexpected name for %s; this repo is not swept this pass', repo)
+  } catch (err) {
+    console.error('[merged-pr-catchup] gh repo view failed for %s: %s', repo, ghFailureReason(err))
+  }
+  return ''
+}
+
+async function catchupRepo(db: Database, gh: GhExec, repo: string, now: () => number, limit: number): Promise<CatchupResult> {
+  // Only this install's own repo: the deploy setting's, or the one the server runs from.
+  const self = selfRepo()
+  if (!((self && repo === self) || isOwnCheckoutRepo(repo))) return NOOP_RESULT
+  const merges = await listRecentSelfRepoMerges(gh, repo, limit)
 
   let checked = 0
   let handled = 0
   for (const m of merges) {
-    if (!shouldAutoDeploy({ repo, baseRef: m.baseRefName })) continue
+    // A merge to main of a repo this sweep reads. Whether it may deploy is
+    // never decided here: every caught-up merge is a forced skip.
+    if (m.baseRefName !== 'main') continue
     checked++
     if (!m.mergedAt) continue
     const mergedAtMs = Date.parse(m.mergedAt)
-    if (Number.isFinite(mergedAtMs) && now() - mergedAtMs < MIN_MERGE_AGE_MS) continue // may still be in flight on the real webhook path
+    if (!Number.isFinite(mergedAtMs)) continue // no readable merge time: its age cannot be judged, so nothing is written
+    if (now() - mergedAtMs < MIN_MERGE_AGE_MS) continue // may still be in flight on the real webhook path
+    if (now() - mergedAtMs > MAX_MERGE_AGE_MS) continue // outside the look-back window
     if (alreadyHasDeployRecord(db, m.mergeCommitSha)) continue
+    try {
+      if (coveredByLaterDeploy(db, mergedAtMs)) continue // already live: a deploy of main ran after this merge
+    } catch (e) {
+      console.error('[merged-pr-catchup] could not read deploy records for %s#%d; nothing written for it: %s', repo, m.number, (e as Error).message)
+      continue
+    }
 
     const normalized: MergedPRPayload = {
       repo,

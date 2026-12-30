@@ -19,8 +19,12 @@
  * a credential embedded in a remote URL can never leave this function.
  * Anything it cannot read or parse is '' (the caller then matches nothing).
  *
- * The ONLY caller is `wakeMayReadDeployRecords` (lib/high-agency-wake-scope.ts).
- * Do not use it to decide a deploy, a merge or any write.
+ * Callers: `wakeMayReadDeployRecords` (lib/high-agency-wake-scope.ts), and
+ * (obj 905279) the merged-PR path and the missed-merge sweep, ONLY to write a
+ * 'skipped' deploy record for a merge in this repo that the deploy setting
+ * ignores (`isOwnCheckoutRepo` in services/merged-pr-finish.ts,
+ * `catchupRepos` in services/merged-pr-catchup.ts).
+ * Do not use it to decide a deploy or a merge.
  */
 import fs from 'fs'
 import path from 'path'

@@ -65,6 +65,13 @@ function isDuplicateDelivery(deliveryId: string | undefined): boolean {
   return false
 }
 
+/** obj 905279 (L-57): a copy whose body could not be read did nothing, so it
+ *  must not stand in for the other copy of the same delivery (repo and
+ *  organisation hooks send the same id). Its id is taken back out. */
+function forgetDelivery(deliveryId: string | undefined): void {
+  if (deliveryId) seenDeliveries.delete(deliveryId)
+}
+
 /** Test seam — the set is module-global and would otherwise leak across specs. */
 export function resetDeliveryDedupe(): void {
   seenDeliveries.clear()
@@ -170,7 +177,10 @@ router.post('/', (req: Request, res: Response) => {
       // obj 905025: two hooks (repo and organisation) deliver the same pull_request
       // event with the same delivery id, so one copy always lands here. Say so for a
       // merged PR, so the log shows which copy did the work. No deploy record here:
-      // the copy that was handled writes it.
+      // the copy that was handled writes it (obj 905279: also for a merge in the
+      // repo the server runs from when the deploy setting names another repo), and
+      // a copy whose body could not be read gives its id back (forgetDelivery).
+      // The missed-merge sweep is the backstop for anything else.
       if (event === 'pull_request') logDuplicateMergedPr(body, deliveryId)
       return res.status(200).json({ ok: true, duplicate: true, delivery: deliveryId })
     }
@@ -192,6 +202,7 @@ router.post('/', (req: Request, res: Response) => {
       try {
         payload = JSON.parse(body.toString('utf8')) as Record<string, unknown>
       } catch {
+        forgetDelivery(deliveryId)
         return res.status(200).json({ ok: false, error: 'invalid JSON body' })
       }
       void handleExternalCheckEvent(event, payload, {
@@ -212,6 +223,7 @@ router.post('/', (req: Request, res: Response) => {
     try {
       payload = JSON.parse(body.toString('utf8')) as GithubPRPayload
     } catch {
+      forgetDelivery(deliveryId)
       return res.status(200).json({ ok: false, error: 'invalid JSON body' })
     }
 
