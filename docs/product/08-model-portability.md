@@ -108,7 +108,7 @@ the card.
 - **Set limits.** Give cards a time limit and a cost ceiling so a stuck card does
   not keep spending.
 
-## What is missing (known gaps)
+## What is missing (open items)
 
 - Cards cannot run on an open-source or local model (no custom endpoint for card
   work).

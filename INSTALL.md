@@ -140,6 +140,30 @@ memory and 150 GB of free disk: the smallest size in the
 sessions at once. If it doesn't, stop and tell the person what is missing and
 which size the table recommends for them.
 
+#### Disk encryption (standard setup step, done by Operation Kit Engineers)
+
+Every install gets disk encryption. Operation Kit Engineers set it up on the
+server **before the installer runs**, as part of preparing the server. It must
+cover the disk that holds `/opt/operationkit/` (the database, conversations,
+AI job transcripts, the knowledge base and the backups folder) and Docker's
+data under `/var/lib/docker`. On most servers that means the root filesystem.
+Use full-disk encryption (LUKS) or the hosting provider's encrypted volumes,
+and set up how the disk is unlocked after a reboot so the server comes back on
+its own or with a known unlock step.
+
+`install.sh` does **not** turn on disk encryption; it expects the server to
+arrive with it already in place. Check it here:
+
+```bash
+ssh SERVER 'lsblk -o NAME,TYPE,FSTYPE,MOUNTPOINTS'
+```
+
+With LUKS, the filesystem mounted at `/` (or at `/opt`, if `/opt` is
+separate) sits on a `crypt` device. With a provider's encrypted volume, confirm
+it in the provider's panel instead. If neither is in place, stop and tell the
+person that the disk encryption step is still to do. RAID is not encryption: on a server with
+software RAID, the encryption layer sits on top of the RAID device.
+
 ### Step 2: Cloudflare (👤 You, about 5 minutes, one time per client)
 
 Ask the person to do these clicks in the Cloudflare dashboard. You cannot do

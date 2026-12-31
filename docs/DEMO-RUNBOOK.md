@@ -22,7 +22,10 @@ Server B. If anything goes wrong on Server A, the demo still works entirely on S
 
 ## The day before (about 90 minutes)
 
-1. **Server B: full install.** Follow [INSTALL.md](../INSTALL.md) start to finish, with
+1. **Server B: full install.** Operation Kit Engineers set up disk encryption on the server first,
+   as on every install (see
+   [INSTALL.md, Step 1](../INSTALL.md#disk-encryption-standard-setup-step-done-by-operation-kit-engineers)).
+   Then follow [INSTALL.md](../INSTALL.md) start to finish, with
    `STARTER_PACKS="knowledge-import"` in `client.conf`. Use a sub-domain like
    `demo.<your domain>`. `install/verify.sh` must show every line PASS. Write down the total time
    from `/opt/operationkit/install-timing.log`; you will quote it.
@@ -46,9 +49,10 @@ Server B. If anything goes wrong on Server A, the demo still works entirely on S
 7. **Your laptop: connect Claude Code** to Server B with the command in
    [Connect your AI](./CONNECT-YOUR-AGENT.md#claude-code-terminal), then run `claude` → `/mcp` and
    confirm `operation-kit` is connected. Ask *"Using Operation Kit, list my chat agents"* once.
-8. **Server A: get it ready to install.** Create the server, put the domain on Cloudflare, make the
-   Cloudflare API token, and do the step 1 to step 5 parts of INSTALL.md (check the server, put the
-   code on it, write `client.conf`, hand over the token). Run the **dry run** (step 6, first
+8. **Server A: get it ready to install.** Create the server, have Operation Kit Engineers set up
+   disk encryption on it (the standard setup step), put the domain on Cloudflare, make the
+   Cloudflare API token, and do the step 1 to step 5 parts of INSTALL.md (check the server and its
+   disk encryption, put the code on it, write `client.conf`, hand over the token). Run the **dry run** (step 6, first
    command). Stop there. The real install runs live.
 9. **Pack the fallbacks** (see the table at the end): screenshots of every screen from Server B,
    the four sample files on your laptop, and a copy of the security one-pager.
@@ -219,8 +223,9 @@ Hand over or show the [security overview](./SECURITY-OVERVIEW.md). Key lines:
 
 - One install per client, on the client's server, their AI account. No shared cloud.
 - Cloudflare Access and Tunnel in front, no open web ports, sandboxed jobs, secrets never shown.
-- **Honest gaps:** no SOC 2 attestation (and why the self-hosted model sidesteps most of that
-  question), no built-in SSO beyond Cloudflare Access, transcripts not encrypted at rest.
+- **Security and ownership:** each client runs its own install on its own server, so the client's
+  infrastructure and policies govern security. Operation Kit Engineers set up disk encryption
+  during install. Sign-in goes through Cloudflare Access.
 - Reuse between clients is copying a whole agent file into the next install (Templates → import).
   No skill store, no marketplace to curate: a shared marketplace is paused
   ([docs/agents/marketplace.md](agents/marketplace.md)).
