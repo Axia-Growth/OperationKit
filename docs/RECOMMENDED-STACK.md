@@ -118,7 +118,7 @@ Your first real snapshot will probably be much smaller (ours was 1.26 MiB).
 
    Why, and what we chose on a 4-drive Rise-4: [the migration runbook, section A](./migration/ovh-rise4.md#a-the-owner-does-these-personally).
    RAID protects against a dead drive; it does **not** protect against losing the server. That is
-   what step 6 is for. RAID is also not encryption; see the next item.
+   what section 6 (off-site backups) is for. RAID is also not encryption; see the next item.
 6. **Disk encryption (standard setup step, done by Operation Kit Engineers).** Every install gets
    disk encryption, set up on the server before the installer runs. It covers the disk that holds
    `/opt/operationkit/` (database, conversations, transcripts, knowledge base, backups) and Docker's
@@ -150,7 +150,7 @@ cat ~/.ssh/id_ed25519.pub                          # the PUBLIC key: this one li
 (Windows: the same commands work in PowerShell.) Only ever paste the `.pub` file. The other file,
 `id_ed25519`, is the private key and never leaves your laptop.
 
-Paste the public key in the OVH panel (step 2.6). If the server is already installed, add it from
+Paste the public key in the OVH panel (step 2.7). If the server is already installed, add it from
 the OVH panel (reinstall with the key) or append it to `~/.ssh/authorized_keys` on the server.
 
 **First login.** OVH's Ubuntu image logs in as **`ubuntu`** (with `sudo`), not `root`:
