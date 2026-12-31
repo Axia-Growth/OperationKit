@@ -195,7 +195,9 @@ Work through this list when you install, and again after any major upgrade.
       another identity-aware proxy that only admits your organization's accounts.
 - [ ] Keep SSH key-only, disable password login, and keep the OS patched (`unattended-upgrades`).
 - [ ] Firewall everything except 80/443 (and SSH from known addresses).
-- [ ] Encrypt the server's disk if your provider supports it.
+- [ ] Disk encryption is in place. Operation Kit Engineers set it up on the server during install,
+      before the installer runs, covering `/opt/operationkit/` and Docker's data. The installer
+      does not do this itself; see [INSTALL.md, Step 1](../INSTALL.md#disk-encryption-standard-setup-step-done-by-operation-kit-engineers).
 
 **Secrets master key**
 

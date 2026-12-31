@@ -54,10 +54,10 @@ email and branding, and drafts a new bot for you from a plain description of wha
   Operation Kit cloud and no central database holding several clients' data.
 - **Their AI accounts.** Work runs on the client's own Claude subscription or API key (OpenAI and
   Gemini optional). No pooled or resold seats.
-- **Fewer vendor-risk questions.** Because client data never sits on a vendor's systems, the usual
-  "is your vendor SOC 2 audited?" question mostly becomes "is our own server set up well?". To be
-  plain about it: **Operation Kit has no SOC 2 attestation**, and we do not claim one. See the
-  [security overview](./docs/SECURITY-OVERVIEW.md) for what is protected and what is not done yet.
+- **Fewer vendor-risk questions.** Client data never sits on a vendor's systems, so the usual
+  "is your vendor SOC 2 audited?" question becomes "is our own server set up well?", which the
+  client can check directly. See the [security overview](./docs/SECURITY-OVERVIEW.md) for how an
+  install is secured.
 - **No lock-in to a model.** The knowledge base, the board history and any agent instructions are
   plain files on the server. Switch the AI provider and none of it moves.
 
@@ -158,8 +158,9 @@ client's install by hand:
 Built to be a solid self-hosted install: Cloudflare in front, no open web ports, sandboxed AI jobs,
 encrypted secrets, a forced password change for the first admin, encrypted off-site backups with a
 restore test, and automatic security updates for the operating system (Ubuntu's patches; Operation
-Kit itself is updated by hand, see [Updating](./INSTALL.md#updating)). It is not an audited SaaS. Known gaps (no SOC 2, no built-in two-factor or SSO beyond Cloudflare Access,
-transcripts not encrypted at rest) are listed in the [security overview](./docs/SECURITY-OVERVIEW.md).
+Kit itself is updated by hand, see [Updating](./INSTALL.md#updating)). Operation Kit Engineers set
+up disk encryption on the server during install. Details for a security review, including
+encryption at rest and sign-in, are listed in the [security overview](./docs/SECURITY-OVERVIEW.md).
 
 ## License
 
