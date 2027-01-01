@@ -32,7 +32,7 @@ and connect your own database.
 | [oss/](oss/) | Open-source release manifest and public-mirror notes |
 | [plans/](plans/) | Plan docs for proposed features (plan only, nothing built) |
 | [product/](product/) | User-facing Operation Kit product documentation ([product/README.md](product/README.md)) |
-| [proposals/](proposals/) | Design proposals (native secrets store) |
+| [proposals/](proposals/) | Design proposals (native secrets store, universal import & sync) |
 | [runbooks/](runbooks/) | Day-to-day operational runbooks (auto-deploy, backups, board hygiene, GitHub webhooks) |
 | [security/](security/) | Security threat-model and untrusted-content handling guides |
 | [settings/](settings/) | Settings page organization and secrets cleanup specs |
