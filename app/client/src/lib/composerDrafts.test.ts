@@ -4,6 +4,7 @@ import {
   DRAFT_TTL_MS,
   MAX_DRAFTS,
   MAX_DRAFT_CHARS,
+  botChatDraftKey,
   draftKey,
   dropDraft,
   pruneDrafts,
@@ -137,5 +138,39 @@ describe('pruneDrafts', () => {
     s.setItem('cc.draft.session.junk', '{{{')
     expect(pruneDrafts(s, NOW)).toBe(1)
     expect(s.getItem('cc.draft.session.junk')).toBeNull()
+  })
+})
+
+describe('botChatDraftKey (obj 905393)', () => {
+  it('is separate per bot, per thread and per signed-in person', () => {
+    const keys = [
+      botChatDraftKey(2, 'alpha'),
+      botChatDraftKey(2, 'beta'),
+      botChatDraftKey(2, 'alpha', 7),
+      botChatDraftKey(2, 'alpha', 8),
+      botChatDraftKey(3, 'alpha'),
+    ]
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(botChatDraftKey(2, 'alpha')).toBe(botChatDraftKey(2, 'alpha', null))
+  })
+
+  it('gives no key, so no persistence, when nobody is signed in', () => {
+    expect(botChatDraftKey(null, 'alpha')).toBeNull()
+    expect(botChatDraftKey(undefined, 'alpha')).toBeNull()
+  })
+
+  it('a draft written for one person is not readable under another person\'s key', () => {
+    const s = fakeStorage()
+    writeDraft(s, botChatDraftKey(2, 'alpha')!, 'jordan only', NOW)
+    expect(readDraft(s, botChatDraftKey(3, 'alpha')!, NOW)).toBe('')
+    expect(readDraft(s, botChatDraftKey(2, 'beta')!, NOW)).toBe('')
+    expect(readDraft(s, botChatDraftKey(2, 'alpha')!, NOW)).toBe('jordan only')
+  })
+
+  it('cannot be steered onto another key by an odd slug, and is swept like any draft', () => {
+    expect(botChatDraftKey(2, 'a.t7')).not.toBe(botChatDraftKey(2, 'a', 7))
+    const s = fakeStorage()
+    writeDraft(s, botChatDraftKey(2, 'alpha')!, 'old', NOW)
+    expect(pruneDrafts(s, NOW + DRAFT_TTL_MS + 1)).toBe(1)
   })
 })

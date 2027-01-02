@@ -6,6 +6,8 @@ import { DecisionAnsweredLine, isDecisionAnsweredNote } from './ChatPointers'
 import { LONG_PRESS_MOVE_PX, LONG_PRESS_MS } from './chat-helpers'
 import { isFailedAction, isHiddenNotice } from './chat-feed-model'
 import type { MenuAnchor } from './ContextMenu'
+import type { ChatReactionEmoji, ChatReactionSummary } from '@operationkit/shared'
+import { MessageReactions } from './MessageReactions'
 import type { ChatAgentInfo, ChatCard, ChatDraft, ChatFollowup, ChatMessage, ChatThread, ReplyThreadActivity, ReplyThreadSummary } from './types'
 
 /** The message-list placeholder, on the shared Skeleton primitives. */
@@ -53,9 +55,19 @@ export function ThreadableMessage({
   alwaysShowAction,
   onReply,
   onOpenMenu,
+  reactions,
+  onReact,
+  onCopyLink,
+  highlighted,
   children,
 }: {
   m: ChatMessage
+  /** obj 905392: emoji reactions on this message, and the two message actions. Left out = no reaction row. */
+  reactions?: ChatReactionSummary[]
+  onReact?: (messageId: number, emoji: ChatReactionEmoji, on: boolean) => void
+  onCopyLink?: (messageId: number) => void
+  /** obj 905392: this is the message a link pointed at; it is marked for a moment. */
+  highlighted?: boolean
   summary?: ReplyThreadSummary
   /** obj 902772: auto-created thread still awaiting the bot's first reply in the background. */
   pendingThreadId?: number
@@ -167,7 +179,9 @@ export function ThreadableMessage({
       className={cn(
         'group/msg relative flex flex-col gap-1 rounded-lg',
         open && 'bg-accent/5 outline outline-1 outline-offset-4 outline-accent/40',
+        highlighted && 'bg-accent/10 outline outline-2 outline-offset-4 outline-accent transition-colors duration-500',
       )}
+      data-highlighted={highlighted ? 'true' : undefined}
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={endPress}
@@ -180,6 +194,9 @@ export function ThreadableMessage({
       onClickCapture={onClickCapture}
     >
       {children}
+      {onReact && onCopyLink && (
+        <MessageReactions messageId={m.id} reactions={reactions} mine={mine} alwaysShowActions={alwaysShowAction} onReact={onReact} onCopyLink={onCopyLink} />
+      )}
       {(n > 0 || pendingThreadId !== undefined || alwaysShowAction) && (
         <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 text-xs', mine ? 'justify-end' : 'ml-9')}>
           {n > 0 && (

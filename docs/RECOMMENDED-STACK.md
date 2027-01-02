@@ -118,22 +118,15 @@ Your first real snapshot will probably be much smaller (ours was 1.26 MiB).
 
    Why, and what we chose on a 4-drive Rise-4: [the migration runbook, section A](./migration/ovh-rise4.md#a-the-owner-does-these-personally).
    RAID protects against a dead drive; it does **not** protect against losing the server. That is
-   what section 6 (off-site backups) is for. RAID is also not encryption; see the next item.
-6. **Disk encryption (standard setup step, done by Operation Kit Engineers).** Every install gets
-   disk encryption, set up on the server before the installer runs. It covers the disk that holds
-   `/opt/operationkit/` (database, conversations, transcripts, knowledge base, backups) and Docker's
-   data, which on this layout is `/`. With software RAID, the encryption layer (LUKS) sits on top of
-   the RAID device. The installer does not turn on disk encryption itself; see
-   [INSTALL.md, Step 1](../INSTALL.md#disk-encryption-standard-setup-step-done-by-operation-kit-engineers)
-   for the check.
-7. **SSH key.** The order or the OS install screen has a field for an **SSH public key**. Paste the
+   what step 6 is for.
+6. **SSH key.** The order or the OS install screen has a field for an **SSH public key**. Paste the
    key from step 3 there (make the key first if you do not have one). OVH puts it on the server's
    first user, so you can log in without a password.
-8. Pay. OVH emails you when the server is delivered (minutes to a few days for some models), with
+7. Pay. OVH emails you when the server is delivered (minutes to a few days for some models), with
    its **IPv4 address**.
 
 Using a different provider? Order Ubuntu 24.04 with at least the size from step 1, give it your SSH
-public key, have Operation Kit Engineers set up disk encryption as above, and continue with step 3.
+public key, and continue with step 3.
 
 ---
 
@@ -150,7 +143,7 @@ cat ~/.ssh/id_ed25519.pub                          # the PUBLIC key: this one li
 (Windows: the same commands work in PowerShell.) Only ever paste the `.pub` file. The other file,
 `id_ed25519`, is the private key and never leaves your laptop.
 
-Paste the public key in the OVH panel (step 2.7). If the server is already installed, add it from
+Paste the public key in the OVH panel (step 2.6). If the server is already installed, add it from
 the OVH panel (reinstall with the key) or append it to `~/.ssh/authorized_keys` on the server.
 
 **First login.** OVH's Ubuntu image logs in as **`ubuntu`** (with `sudo`), not `root`:

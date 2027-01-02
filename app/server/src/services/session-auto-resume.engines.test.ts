@@ -105,7 +105,9 @@ describe('autoResumeOnTurns covers the engines we give a turn cap (obj 902852)',
     expect(autoResumeOnTurns('cc-3-turns', obj(3))).toBe('continued')
     expect(sent).toHaveLength(1)
     expect(sent[0]).toMatchObject({ sessionId: 'cc-3-turns', model: null })
-    expect(sent[0].message).toMatch(/^AUTO-CONTINUE: your previous turn ran out of its per-spawn turn budget/)
+    // obj 905406: the worker is told to carry on; the text no longer says AUTO-CONTINUE.
+    expect(sent[0].message).toMatch(/^Continue exactly where you left off/)
+    expect(sent[0].message).not.toMatch(/AUTO-CONTINUE/)
   })
 
   it('continues a Grok card on the same session, inside its own engine', () => {

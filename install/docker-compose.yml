@@ -86,6 +86,12 @@ services:
       # Root-owned mode 400 on the host (install/lib.sh kek_file_ensure). Session
       # sandboxes mount only their own work folder + home, so they never see it.
       - ${OK_KEK_FILE:?run ./install.sh}:/run/secrets/operationkit-secrets-kek:ro
+      # Apps platform (obj 905483): apps/ sits at the repo root, outside the ../app
+      # build context, so the image never holds it. Mounted read-only from the
+      # code folder, like the repo files the docker-proxy service mounts below;
+      # an app added by an update shows up without a rebuild. A folder with only
+      # some apps (or none) is fine: the list is read on each request.
+      - ../apps:/app/apps:ro
     environment:
       NODE_ENV: production
       PORT: "3002"
@@ -174,6 +180,9 @@ services:
       # The card browser runs in its own container (obj 901742): reviewer /
       # design-arena sessions get its Playwright MCP over HTTP, and the chat
       # screenshot tool its strict endpoint. The app image has no Chromium.
+      # Where the apps/ mount above lands; appsDir() reads this first, so the
+      # app list never depends on where the server code sits in the image.
+      CC_APPS_DIR: /app/apps
       CARD_BROWSER_SERVICE_URL: http://card-browser:8931/mcp
       CARD_BROWSER_CHAT_SERVICE_URL: http://card-browser:8932/mcp
       # Adding a teammate from Settings -> Users (obj 900023). The first three

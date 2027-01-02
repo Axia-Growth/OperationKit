@@ -405,6 +405,10 @@ export interface ChatMessageMeta {
   queued?: boolean
   /** obj 901488: a queued message that was waiting when the person pressed Stop; it runs only once they confirm. */
   held?: boolean
+  /** obj 905389: a queued message sent with Queue: it runs as its own next turn, never inside the running one. */
+  queue_next?: boolean
+  /** obj 905389: this message joined a run that was already working (steer). Display only. */
+  steered?: boolean
   /** obj 901488 (kind 'step_limit'): the turn ran out of steps; this answer is its summary. `steps` = the limit. */
   steps?: number
   /** obj 901491 (kind 'turn_limit'): which budget ended the long reply. */
@@ -618,6 +622,8 @@ export interface ThreadResponse {
   duplicate_by?: 'id' | 'text' | 'continue'
   /** obj 905146: rows older than the oldest one in `messages` exist in this lane (read them with `before=<id>`). */
   has_older?: boolean
+  /** obj 905392: emoji reactions on the messages in view, keyed by message id. Only messages that have one. */
+  reactions?: Record<string, import('./chat-reactions.js').ChatReactionSummary[]>
   /**
    * obj 901491: the job of the reply running in this lane (how far it is, the
    * budget it runs under), or null when the lane is idle. Absent on an older server.

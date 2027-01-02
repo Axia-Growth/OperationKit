@@ -38,7 +38,7 @@ import type {
   ObjectiveReview,
 } from '@operationkit/shared'
 import { isLocalhost } from '../lib/is-localhost.js'
-import { withSandboxCardGuard } from '../lib/card-session-scope.js'
+import { withSandboxCardGuard, sandboxCallerOf } from '../lib/card-session-scope.js'
 import {
   describeRubricProblems,
   ensureReviewRubric,
@@ -177,9 +177,18 @@ export const internalReviewsRouter = Router()
 // obj 901972: a placeholder / near-empty rubric is refused (400 + `problems`). A card gets ONE
 // re-lock: a stored placeholder may be replaced by a real rubric, or a real-looking one with
 // `relock: true` + `reason`. After that, 409 as before.
+// Reviewer-only (issue #166): every session of a card holds its CC_SESSION_TOKEN,
+// so without this check a worker could lock a rubric of its own choosing and the
+// real reviewer would get the 409 and grade against the worker's bar. A caller
+// with no session token (server-side localhost) is unchanged.
 internalReviewsRouter.post('/:id/criteria', withSandboxCardGuard((req, res) => {
   if (!isLocalhost(req)) {
     res.status(403).json({ error: 'Internal API: localhost only' })
+    return
+  }
+  const caller = sandboxCallerOf(res)
+  if (caller && caller.kind !== 'reviewer') {
+    res.status(403).json({ error: 'Only the AI reviewer may lock the rubric', code: 'not_reviewer' })
     return
   }
   const body = req.body as { criteria?: unknown; relock?: unknown; reason?: unknown }

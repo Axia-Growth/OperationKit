@@ -145,4 +145,25 @@ describe('useComposerDraft', () => {
     expect(localStorage.length).toBe(0)
     unmount()
   })
+
+  it('never stores text the skip rule names, and drops what was stored before it (obj 905393)', async () => {
+    function Guarded() {
+      const [value, setValue, clear] = useComposerDraft(draftKey('session', 9), { skip: t => t.includes('SECRET') })
+      api = { value, set: setValue, clear }
+      return <span>{value}</span>
+    }
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    act(() => { root.render(<Guarded />) })
+    act(() => { api.set('plain') })
+    await settle()
+    expect(localStorage.getItem(draftKey('session', 9))).not.toBeNull()
+    act(() => { api.set('plain SECRET') })
+    await settle()
+    expect(api.value).toBe('plain SECRET')
+    expect(localStorage.getItem(draftKey('session', 9))).toBeNull()
+    unmount()
+    expect(localStorage.getItem(draftKey('session', 9))).toBeNull()
+  })
 })

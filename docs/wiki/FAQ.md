@@ -28,4 +28,4 @@ No. Behind Cloudflare Access the app verifies Cloudflare's signed identity token
 Open an issue on [github.com/Axia-Growth/OperationKit](https://github.com/Axia-Growth/OperationKit).
 
 **Is this production-grade / audited to a compliance standard?**
-It runs on the client's own server, under the client's own controls, with TLS, fail-loud secrets, login throttling, CSP and signed webhooks. Read the repo's `SECURITY.md` before exposing it to a network.
+It's built to be a respectable open-source self-host (TLS, fail-loud secrets, login throttling, CSP, signed webhooks) — it is explicitly not SOC 2 / PE-diligence SaaS. Read the repo's `SECURITY.md` before exposing it to a network.

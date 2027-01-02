@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronLeft, FileText, MoreHorizontal, Paperclip, Pin, Square, X } from 'lucide-react'
 import { api, isRequestTimeout } from '../../lib/api'
+import { botChatDraftKey } from '../../lib/composerDrafts'
+import { holdsSecret } from '../../lib/secretDetect'
+import { useComposerDraft } from '../../hooks/useComposerDraft'
 import { actionErrorMessage } from '../../lib/format'
 import { composerEnterKeyHint, enterSends } from '../../lib/composerKeys'
 import { useFileDrop, filesFromClipboard } from '../../hooks/useFileDrop'
@@ -72,8 +75,11 @@ export function ReplyThreadPanel({
   onChanged,
   onActivity,
   className,
+  draftOwner = null,
 }: {
   agent: ChatAgentInfo
+  /** obj 905393: the signed-in person the unsent draft belongs to (null = keep no draft). */
+  draftOwner?: number | null
   /** The reply thread's lane id. */
   threadId: number
   /** The message this thread hangs off, as the conversation shows it. Null for a side thread. */
@@ -96,7 +102,8 @@ export function ReplyThreadPanel({
   const thread = messages.data ?? null
   const load = messages.reload
 
-  const [text, setText] = useState('')
+  // obj 905393: each thread keeps its own unsent text, per person and per bot.
+  const [text, setText, clearDraft] = useComposerDraft(botChatDraftKey(draftOwner, slug, threadId), { skip: holdsSecret })
   const [images, setImages] = useState<PendingImage[]>([])
   const [pending, setPending] = useState<{ id: string; text: string; images: PendingImage[] } | null>(null)
   const [outbox, setOutbox] = useState<{ key: number; id: string; text: string; images: PendingImage[] }[]>([])
@@ -110,10 +117,9 @@ export function ReplyThreadPanel({
   const keyboard = useOnScreenKeyboard()
   const compact = narrow && keyboard.open
 
-  // A different thread starts with an empty box, and the box takes focus so the
-  // person can type the reply straight away.
+  // A different thread shows its own unsent draft (or an empty box), and the
+  // box takes focus so the person can type the reply straight away.
   useEffect(() => {
-    setText('')
     setImages([])
     setSendError(null)
     input.current?.focus()
@@ -236,6 +242,16 @@ export function ReplyThreadPanel({
     }
   }
 
+  /** obj 905389: Discard the replies held after a Stop. */
+  const discardHeld = async () => {
+    try {
+      await api.post(`${base}/queued/discard`, { thread_id: threadId })
+      void load()
+    } catch (e) {
+      setSendError(actionErrorMessage(e, 'Could not discard the waiting replies'))
+    }
+  }
+
   /** obj 901488: send the replies that were held when the person pressed Stop. */
   const sendHeld = async () => {
     try {
@@ -263,7 +279,7 @@ export function ReplyThreadPanel({
     const outKey = ++outboxSeq.current
     if (queueIt) setOutbox(cur => [...cur, { key: outKey, id, text: msg, images: attached }])
     else setPending({ id, text: msg, images: attached })
-    setText('')
+    clearDraft()
     setImages([])
     setSendError(null)
     input.current?.focus()
@@ -454,12 +470,11 @@ export function ReplyThreadPanel({
           {heldRows.length > 0 && (
             <p className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 self-end text-right text-xs text-fg-2" data-testid="held-note">
               <span>You stopped the reply, so {heldRows.length === 1 ? 'this was' : 'these were'} not sent.</span>
-              <button
-                type="button"
-                onClick={() => void sendHeld()}
-                className="min-h-[32px] rounded-md border border-line bg-surface-0 px-2.5 py-1 text-sm font-medium text-fg-0 transition-colors duration-fast hover:border-line-strong hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-              >
-                {heldRows.length === 1 ? 'Send it now' : 'Send them now'}
+              <button type="button" data-testid="held-send-now" onClick={() => void sendHeld()} className="min-h-[32px] rounded-md border border-line bg-surface-0 px-2.5 py-1 text-sm font-medium text-fg-0 transition-colors duration-fast hover:border-line-strong hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+                Send now
+              </button>
+              <button type="button" data-testid="held-discard" onClick={() => void discardHeld()} className="min-h-[32px] rounded-md border border-line bg-surface-0 px-2.5 py-1 text-sm font-medium text-fg-0 transition-colors duration-fast hover:border-line-strong hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50">
+                Discard
               </button>
             </p>
           )}

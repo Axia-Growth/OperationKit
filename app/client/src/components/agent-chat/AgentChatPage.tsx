@@ -308,6 +308,7 @@ export function AgentChatPage({ workspace }: { workspace?: string } = {}) {
             listCollapsed={listCollapsed}
             onToggleList={toggleList}
             initialText={pendingPrompt?.slug === active.slug ? pendingPrompt.text : ''}
+            draftOwner={userId}
             meta={data}
             isAdmin={isAdmin}
             onAgentChanged={mergeAgent}

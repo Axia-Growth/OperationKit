@@ -205,6 +205,27 @@ describe('obj 904931: one Needs-you count', () => {
     expect(a.breakdown).toEqual({ decisions: 2, access_needs: 0, card_blockers: 1, loop_blockers: 1 })
   })
 
+  it('obj 905479: the sidebar badge is open decisions plus blocked / access requests, without review cards or goals to close', async () => {
+    const a = await get(`/api/needs-you/count?workspace=${A}&owner=all`)
+    // All four kinds are present in workspace A.
+    expect(a.parts.cards).toBe(3)
+    expect(a.parts.goals).toBe(2)
+    const b = a.breakdown
+    expect(b.decisions).toBe(2)
+    expect(b.access_needs + b.card_blockers + b.loop_blockers).toBe(2)
+    // The badge is only the asks: 2 open decisions + 2 blocked requests.
+    expect(a.badge).toBe(4)
+    expect(a.badge).toBe(b.decisions + b.access_needs + b.card_blockers + b.loop_blockers)
+    expect(a.badge).toBe(a.total - a.parts.cards - a.parts.goals)
+    // The Needs you page still lists everything: the total and the parts do not change.
+    expect(a.total).toBe(9)
+    // Every workspace, and the older address the badge once read, agree.
+    const all = await get('/api/needs-you/count?owner=all')
+    expect(all.badge).toBe(5)
+    expect(all.parts).toEqual({ decisions: 5, cards: 5, goals: 3 })
+    expect((await get(`/api/decisions/queue/count?workspace=${A}&owner=all`)).badge).toBe(4)
+  })
+
   it('the older badge address answers the same total and the same three parts', async () => {
     for (const ws of [`?workspace=${A}&owner=all`, `?workspace=${B}&owner=all`, '?owner=all']) {
       const one = await get(`/api/needs-you/count${ws}`)

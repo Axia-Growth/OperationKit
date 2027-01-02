@@ -553,6 +553,19 @@ export function GroupedMessages({ messages, initialCap = 100 }: GroupedMessagesP
           )
         }
 
+        // obj 905406: the per-run turn cap is not a failure. A silent continue
+        // shows a small grey divider; the cap's own result line shows nothing.
+        if (msg.type === 'followup' && msg.continued) {
+          return (
+            <div key={group.key} data-testid="turn-cap-continued" role="separator" className="my-2 flex items-center gap-3 text-xs text-fg-3">
+              <span className="h-px flex-1 bg-line" />
+              <span>Continued</span>
+              <span className="h-px flex-1 bg-line" />
+            </div>
+          )
+        }
+        if (msg.type === 'error' && msg.turnCap) return null
+
         if (msg.type === 'followup') {
           // obj 718944: a server-stamped relay (agent/API/system) reads as a
           // quiet surface bubble, not the owner's accent voice.

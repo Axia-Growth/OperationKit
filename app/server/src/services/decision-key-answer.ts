@@ -28,7 +28,7 @@
  * read it as the person typing in the browser.
  */
 import type Database from 'better-sqlite3'
-import { OWN_ANSWER_CHOICE, type DecisionView, type Objective } from '@operationkit/shared'
+import { OWN_ANSWER_CHOICE, DECISION_LIMITS, decisionNoteTooLong, type DecisionView, type Objective } from '@operationkit/shared'
 import type { AgentKeyPrincipal } from '../lib/agent-keys.js'
 import { userOwnsObjective } from './objectives-helpers.js'
 import { ownerAnswerRule } from './decision-routing.js'
@@ -204,6 +204,8 @@ export function planKeyAnswer(db: Database.Database, p: KeyAnswerInput): KeyAnsw
   if (choice === OWN_ANSWER_CHOICE && !note?.trim()) {
     return refuse(400, 'answer_required', 'An own answer needs the person\'s words in answer.')
   }
+  const noteTooLong = decisionNoteTooLong(note)
+  if (noteTooLong) return refuse(400, 'note_too_long', noteTooLong, { max: DECISION_LIMITS.noteMax })
   return {
     ok: true,
     dryRun,

@@ -181,7 +181,7 @@ export function holdPollerForRespawn(sessionId: string): (graceMs?: number) => v
 }
 
 /** Persist a follow-up into the session jsonl so the thread can show it immediately. */
-export function recordFollowUpInJsonl(sessionId: string, message: string, jsonlPath?: string, sender?: MessageSender, extra?: { queued?: boolean }): void {
+export function recordFollowUpInJsonl(sessionId: string, message: string, jsonlPath?: string, sender?: MessageSender, extra?: { queued?: boolean; continued?: boolean }): void {
   const file = jsonlPath || path.join(TRANSCRIPT_DIR, `${sessionId}.jsonl`)
   // obj 715532: a credential pasted into the chat is stored as [REDACTED:<NAME>].
   // obj 718944: `sender` is the server-derived provenance, never parsed from text.
@@ -192,6 +192,8 @@ export function recordFollowUpInJsonl(sessionId: string, message: string, jsonlP
     ...(sender ? { sender } : {}),
     // obj 900412: the worker was mid-turn, so this message waits for that turn.
     ...(extra?.queued ? { queued: true } : {}),
+    // obj 905406: a silent turn cap continuation. The thread shows a grey divider.
+    ...(extra?.continued ? { continued: true } : {}),
   })
   appendTranscriptSync(file, followupEvent + '\n', { chmod: 0o666 })
 }

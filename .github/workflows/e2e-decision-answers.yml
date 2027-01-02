@@ -23,6 +23,8 @@ concurrency:
 jobs:
   decision-answers:
     name: e2e (decision answers)
+    # obj 905383: the org's own Linux CI runners in the private repo (no root, no
+    # container engine); the public export rewrites this list to ubuntu-latest.
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -43,14 +45,37 @@ jobs:
           PW_VER=$(sed -n "s/^export const PLAYWRIGHT_VERSION = '\([^']*\)'.*/\1/p" app/server/src/lib/browser-pins.ts)
           test -n "$PW_VER"
           npm i -g "@playwright/test@$PW_VER"
-          playwright install --with-deps chromium
+          # obj 905383: `--with-deps` installs system packages as root, which a
+          # GitHub-hosted runner allows. The org's own runners have no root; they
+          # already carry Chromium's system libraries and a read-only browser
+          # folder. There: use the browser they carry when it is the pinned
+          # build, otherwise fetch the pinned build into this job's temp folder.
+          if sudo -n true 2>/dev/null; then
+            playwright install --with-deps chromium
+          else
+            missing=0; listed=0
+            while IFS= read -r dir; do
+              listed=1
+              [ -d "$dir" ] || missing=1
+            done < <(playwright install --dry-run chromium | sed -n 's/^ *Install location: *//p')
+            if [ "$missing" = 1 ] || [ "$listed" = 0 ]; then
+              export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
+              echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" >> "$GITHUB_ENV"
+              playwright install chromium
+            else
+              echo "The pinned Chromium build is already on this runner."
+            fi
+          fi
       - name: Run decision-answers.spec.ts
         env:
           E2E_WORK_ROOT: ${{ runner.temp }}
           E2E_SHOTS_DIR: ${{ runner.temp }}/shots
           E2E_OUTPUT_DIR: ${{ runner.temp }}/pw-out
           E2E_REPORT_JSON: ${{ runner.temp }}/pw-out/report.json
+          # obj 905383: the org's own runners have a read-only home folder.
+          HOME: ${{ runner.temp }}/home
         run: |
+          mkdir -p "$HOME"
           PW_NODE_PATH="$(npm root -g)" bash tests/e2e/app-audit/run.sh decision-answers.spec.ts --project=light-desktop
       - name: Upload screenshots and traces
         if: always()

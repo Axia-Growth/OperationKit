@@ -60,7 +60,7 @@ function mount() {
 const box = () => host.querySelector('#agent-chat-input') as HTMLTextAreaElement
 const sendButton = () => [...host.querySelectorAll('button')].find(b => b.textContent === 'Send' && b.getAttribute('type') === 'submit') as HTMLButtonElement
 const stopButton = () => [...host.querySelectorAll('button')].find(b => (b.textContent ?? '').trim() === 'Stop') as HTMLButtonElement | undefined
-const queuedBubbles = () => [...host.querySelectorAll('[data-testid="queued-bubble"]')].map(b => (b.textContent ?? '').replace(/(Queued|Sending…|Waiting for you)(Remove)?$/, ''))
+const queuedBubbles = () => [...host.querySelectorAll('[data-testid="queued-bubble"]')].map(b => (b.textContent ?? '').replace(/(Queued|Joining this run|Sending…|Waiting for you)(Remove)?$/, ''))
 const posts = (suffix: string) => calls.filter(c => c.method === 'POST' && c.url.endsWith(suffix))
 const confirmButton = (label: string) =>
   [...document.body.querySelectorAll('button')].find(b => b.textContent === label && !host.contains(b))
@@ -170,8 +170,8 @@ describe('composer while the bot is working (obj 900949)', () => {
     await say('second')
     await say('third')
     expect(queuedBubbles()).toEqual(['second', 'third'])
-    expect(host.querySelectorAll('[data-testid="queued-bubble"]')[0].textContent).toContain('Queued')
-    expect(host.querySelector('[data-testid="queue-note"]')?.textContent).toContain('Operation Kit Dev is mid-task')
+    expect(host.querySelectorAll('[data-testid="queued-bubble"]')[0].textContent).toContain('Joining this run')
+    expect(host.querySelector('[data-testid="queue-note"]')?.textContent).toContain('Operation Kit Dev is working')
     // The queued bubbles sit after the working indicator, i.e. after the running turn.
     const working = host.querySelector('[data-testid="bot-working"]')!
     const firstQueued = host.querySelector('[data-testid="queued-bubble"]')!
@@ -309,8 +309,8 @@ describe('a message is shown once, however the lane is re-read (obj 900977)', ()
     // The stored queued row is on screen now; the local bubble stepped aside.
     expect(count('also this')).toBe(1)
     expect(queuedBubbles()).toEqual(['also this'])
-    expect(host.querySelector('[data-testid="queued-bubble"]')?.textContent).toContain('Queued')
-    expect(host.querySelector('[data-testid="queue-note"]')?.textContent).toContain('Your message goes')
+    expect(host.querySelector('[data-testid="queued-bubble"]')?.textContent).toContain('Joining this run')
+    expect(host.querySelector('[data-testid="queue-note"]')?.textContent).toContain('Your message joins')
     releaseQueued!()
     await settle()
     expect(count('also this')).toBe(1)

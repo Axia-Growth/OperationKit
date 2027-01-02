@@ -5,6 +5,7 @@ import { TRANSCRIPT_DIR } from '../config.js'
 import { evictTimelineCache } from './thread-timeline.js'
 import { redactForStorage } from './secret-redaction.js'
 import { readTranscriptFromSync } from './jail-path-guard.js'
+import { isTurnCapResult } from './turn-cap-continue.js'
 
 // ── Helpers ──
 
@@ -346,6 +347,9 @@ export function parseStreamJsonLine(line: string, timestamp: string): SessionMes
         duration: event.duration_ms,
         input_tokens: (usage.input_tokens as number) || undefined,
         timestamp,
+        // obj 905406: the per-run turn cap is not a failure. The thread does not
+        // show it as a red error box; a continue or a plain stop line follows it.
+        ...(isErr && isTurnCapResult(event) ? { turnCap: true } : {}),
       })
     }
 
@@ -380,6 +384,13 @@ export function lastNonNote(messages: SessionMessage[]): SessionMessage | undefi
   return undefined
 }
 
+/** Pure: transcript lines → thread messages, exactly as the card thread reads them. For tests. */
+export function parseTranscriptLines(lines: string[]): SessionMessage[] {
+  const messages: SessionMessage[] = []
+  parseNewLines(lines, messages, -1)
+  return messages
+}
+
 /**
  * Parse new JSONL lines into messages and attach tool results to preceding
  * tool messages.  Mutates `messages` array in place.
@@ -398,7 +409,7 @@ function parseNewLines(lines: string[], messages: SessionMessage[], startToolIdx
         continue
       }
       if (parsed.type === 'followup') {
-        messages.push({ type: 'followup', text: parsed.text, timestamp: parsed.timestamp, ...(parsed.sender ? { sender: parsed.sender } : {}), ...(parsed.queued ? { queued: true } : {}) })
+        messages.push({ type: 'followup', text: parsed.text, timestamp: parsed.timestamp, ...(parsed.sender ? { sender: parsed.sender } : {}), ...(parsed.queued ? { queued: true } : {}), ...(parsed.continued ? { continued: true } : {}) })
         continue
       }
       // Warning events (worktree violations, telemetry) — render via the error

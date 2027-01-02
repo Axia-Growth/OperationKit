@@ -1,5 +1,6 @@
 import { useId, type ReactNode, type Ref } from 'react'
 import { Minus, Plus } from 'lucide-react'
+import { DECISION_LIMITS, decisionNoteTooLong } from '@operationkit/shared'
 import { cn } from './cn'
 import { Button } from './Button'
 import { StatusChip } from './StatusChip'
@@ -109,6 +110,7 @@ export function DecisionCard({
   const qid = titleId ?? `dq${auto.replace(/:/g, '')}`
   const groupName = `opts${auto.replace(/:/g, '')}`
   const other = otherOptionKey(options, recommended, selected)
+  const noteTooLong = decisionNoteTooLong(note)
   const origin = [loop && `Goal: ${loop}`, from && `from ${from}`].filter(Boolean).join(' · ')
   return (
     <div data-testid="decision-card" className={cn('flex flex-col gap-5 p-5 sm:p-6', className)}>
@@ -193,11 +195,26 @@ export function DecisionCard({
           value={note}
           onChange={(e) => onNoteChange(e.target.value)}
           placeholder="Add a note or the info it needs…"
+          aria-describedby={`${qid}-note-count`}
+          aria-invalid={noteTooLong ? true : undefined}
           className={cn(
             'w-full resize-y rounded-md border border-line-strong bg-field px-3 py-2 text-lg text-primary outline-none placeholder:text-tertiary sm:text-body-sm',
             'focus-visible:border-accent-focus focus-visible:ring-2 focus-visible:ring-accent-focus/25',
           )}
         />
+        {/* The limit is the chat message limit. A longer note is refused here and by the API, never cut. */}
+        <p
+          id={`${qid}-note-count`}
+          data-testid="decision-note-count"
+          className={cn('text-caption tabular-nums', noteTooLong ? 'text-danger' : 'text-tertiary')}
+        >
+          {note.trim().length.toLocaleString('en-US')} / {DECISION_LIMITS.noteMax.toLocaleString('en-US')}
+        </p>
+        {noteTooLong && (
+          <p role="alert" data-testid="decision-note-too-long" className="text-body-sm text-danger">
+            {noteTooLong}
+          </p>
+        )}
       </section>
 
       <div
@@ -216,12 +233,12 @@ export function DecisionCard({
           </Button>
         )}
         {other && (
-          <Button variant="secondary" size="sm" onClick={() => onDecide(other, note)} disabled={busy}>
+          <Button variant="secondary" size="sm" onClick={() => onDecide(other, note)} disabled={busy || !!noteTooLong}>
             Choose the other option
           </Button>
         )}
         {recommended && (
-          <Button variant="primary" size="sm" onClick={() => onDecide(recommended, note)} loading={busy}>
+          <Button variant="primary" size="sm" onClick={() => onDecide(recommended, note)} loading={busy} disabled={!!noteTooLong}>
             Approve recommended
           </Button>
         )}

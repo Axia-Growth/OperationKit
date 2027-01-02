@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronLeft, Copy, MessageSquareReply } from 'lucide-react'
-import { needsYouNow, type BotStatusEntry } from '@operationkit/shared'
+import { ChevronLeft, Copy, Link2, MessageSquareReply } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
+import { MESSAGE_LINK_PARAM, chatMessageLinkPath, needsYouNow, type BotStatusEntry, type ChatReactionEmoji } from '@operationkit/shared'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { useDrillIn } from '../../lib/foldLayout'
 import { useOnScreenKeyboard } from '../../hooks/useOnScreenKeyboard'
@@ -49,6 +50,8 @@ export interface ConversationProps {
   live?: BotStatusEntry
   onBack: () => void
   initialText?: string
+  /** obj 905393: the signed-in person; unsent drafts are kept under their id only. */
+  draftOwner?: number | null
   meta?: AgentsResponse
   isAdmin?: boolean
   onAgentChanged?: (a: ChatAgentInfo) => void
@@ -59,6 +62,7 @@ export function Conversation({
   agent,
   onBack,
   initialText = '',
+  draftOwner = null,
   meta,
   isAdmin = false,
   onAgentChanged,
@@ -110,6 +114,7 @@ export function Conversation({
   const lane = useConversationLane({
     agent,
     initialText,
+    draftOwner,
     view,
     threadSel,
     panel,
@@ -159,17 +164,74 @@ export function Conversation({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [replyThreadParentId, hydrationSettled])
 
+  // obj 905392: "Copy link" on a message, and opening such a link (`?message=<id>`).
+  // Both handlers keep one identity for the life of the view, so a row's actions are not redrawn with the list.
+  const slugRef = useRef(agent.slug)
+  slugRef.current = agent.slug
+  const copyMessageLink = useCallback((id: number) => {
+    const url = `${window.location.origin}${chatMessageLinkPath(slugRef.current, id)}`
+    void copyText(url).then(ok => setToast({ tone: ok ? 'verify' : 'alarm', text: ok ? 'Copied link to message' : 'Could not copy the link' }))
+  }, [])
+  const reactRef = useRef(lane.react)
+  reactRef.current = lane.react
+  const reactToMessage = useCallback((id: number, emoji: ChatReactionEmoji, on: boolean) => void reactRef.current(id, emoji, on), [])
+  const [linkParams, setLinkParams] = useSearchParams()
+  const linkedRaw = Number(linkParams.get(MESSAGE_LINK_PARAM))
+  const linkedId = Number.isSafeInteger(linkedRaw) && linkedRaw > 0 ? linkedRaw : null
+  /** The linked message waiting to be scrolled to once its row is on the page. */
+  const [reveal, setReveal] = useState<number | null>(null)
+  const [highlightId, setHighlightId] = useState<number | null>(null)
+  const linkHandled = useRef<string | null>(null)
+  const locateLinkedMessage = lane.locateLinkedMessage
+  const laneLoaded = !!lane.thread
+  useEffect(() => {
+    if (linkedId === null || !laneLoaded) return
+    const tag = `${agent.slug}:${linkedId}`
+    if (linkHandled.current === tag) return
+    linkHandled.current = tag
+    void locateLinkedMessage(linkedId).then(loc => {
+      // The link has done its job: drop it from the address so a reload opens the chat normally.
+      setLinkParams(p => {
+        const next = new URLSearchParams(p)
+        next.delete(MESSAGE_LINK_PARAM)
+        return next
+      }, { replace: true })
+      if (!loc) {
+        setToast({ tone: 'alarm', text: 'That message is not available' })
+        return
+      }
+      if (loc.thread_id === null) setReveal(loc.message_id)
+      else if (loc.parent_message_id !== null) void openReplyThreadByParentId(loc.parent_message_id)
+      else panel({ thread: loc.thread_id })
+    })
+    // `linkHandled` makes this run once per link: a later render with a new handler identity returns early above.
+  }, [linkedId, laneLoaded, agent.slug, locateLinkedMessage, setLinkParams, openReplyThreadByParentId, panel])
+  /** A linked message is being located or revealed. A ref, so reading it does not re-run the scroll effect below. */
+  const linkPending = useRef(false)
+  linkPending.current = reveal !== null || linkedId !== null
+  useEffect(() => {
+    if (highlightId === null) return
+    const t = setTimeout(() => setHighlightId(null), 2500)
+    return () => clearTimeout(t)
+  }, [highlightId])
+
   // Scroll pinning: open at newest message before paint, smooth-scroll new arrivals.
   const scrolledFor = useRef<string | null>(null)
   /** obj 905146: distance from the bottom when an older page was asked for, to restore after it lands. */
   const olderAnchor = useRef<{ fromEnd: number } | null>(null)
   const { hasOlder, loadingOlder, loadOlder } = lane
-  const showEarlier = useCallback(() => {
+  // obj 905391: there is no button. The page above is read by itself when the
+  // person gets near the top (wheel, touch, keyboard or scrollbar all fire `scroll`).
+  const loadedCount = lane.thread?.messages.length ?? 0
+  /** How many messages were loaded when the page above was last asked for by the fill-up effect below. */
+  const askedAt = useRef(-1)
+  const readPageAbove = useCallback(() => {
     const el = scroller.current
     if (!hasOlder || loadingOlder) return
+    askedAt.current = loadedCount
     olderAnchor.current = { fromEnd: el ? el.scrollHeight - el.scrollTop : 0 }
     void loadOlder()
-  }, [hasOlder, loadingOlder, loadOlder])
+  }, [hasOlder, loadingOlder, loadOlder, loadedCount])
   const hasThread = !!lane.thread
   // obj 902646: a new reply in a thread moves its row to the bottom; follow it like a new message.
   const newestThreadReply = lane.thread?.thread_activity?.reduce((max, a) => Math.max(max, a.last_reply.id), 0) ?? 0
@@ -193,16 +255,41 @@ export function Conversation({
       olderAnchor.current = null
       return
     }
+    // obj 905392: a linked message is about to be scrolled to; do not pull to the newest.
+    if (linkPending.current) return
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }, [lane.msgKey, hasThread, unreadOnly, lane.thread?.messages.length, lane.pendingBubble, lane.outboxBubbles.length, newestThreadReply])
+
+  // obj 905392: once the linked message's row exists, bring it into view and mark it briefly.
+  useLayoutEffect(() => {
+    if (reveal === null) return
+    const row = scroller.current?.querySelector(`[data-testid="threadable-message"][data-message-id="${reveal}"]`)
+    if (!row) return
+    if (typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'center' })
+    wasAtEnd.current = false
+    setHighlightId(reveal)
+    setReveal(null)
+  }, [reveal, lane.thread?.messages.length])
 
   const wasAtEnd = useRef(true)
   const onListScroll = () => {
     const el = scroller.current
     if (el) wasAtEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_TO_END_PX
     // obj 905146: near the top of what is loaded, read the page above it.
-    if (el && !unreadOnly && scrolledFor.current === lane.msgKey && el.scrollTop < LOAD_OLDER_PX) showEarlier()
+    // obj 905391: the person may keep scrolling while a page is on its way; hold the place they are at NOW.
+    if (el && olderAnchor.current) olderAnchor.current = { fromEnd: el.scrollHeight - el.scrollTop }
+    if (el && !unreadOnly && scrolledFor.current === lane.msgKey && el.scrollTop < LOAD_OLDER_PX) readPageAbove()
   }
+  // obj 905391: with no button, a page that leaves the view still at the top (rows
+  // too short to fill the list, so there is nothing to scroll) reads the next one
+  // by itself. It asks once per page that landed (`askedAt`), so a failed read never loops.
+  useEffect(() => {
+    const el = scroller.current
+    if (!el || unreadOnly || !hasOlder || loadingOlder || scrolledFor.current !== lane.msgKey) return
+    if (askedAt.current === loadedCount) return
+    // clientHeight is 0 while the list is hidden (and in a DOM with no layout): nothing to fill.
+    if (el.clientHeight > 0 && el.scrollTop < LOAD_OLDER_PX) readPageAbove()
+  }, [loadedCount, hasOlder, loadingOlder, lane.msgKey, unreadOnly, readPageAbove])
   useLayoutEffect(() => {
     const el = scroller.current
     if (el && !unreadOnly && wasAtEnd.current) el.scrollTop = el.scrollHeight
@@ -317,6 +404,9 @@ export function Conversation({
             ref={scroller}
             onScroll={onListScroll}
             data-testid="chat-message-list"
+            // obj 905391: focusable, so Page Up / Home / arrow keys scroll it (and read older pages) without a mouse.
+            tabIndex={0}
+            aria-label="Conversation"
             className={cn(
               'relative min-h-0 flex-1 overflow-y-auto overflow-x-clip px-3 sm:px-6',
               // --chat-pad-bottom: a row pinned to the bottom of the list (the breakdown card's Approve row) sits over this padding.
@@ -397,11 +487,19 @@ export function Conversation({
                   )}
                 </div>
               ) : null}
-              {lane.thread && !unreadOnly && hasOlder && (
-                <div className="flex justify-center">
-                  <Button variant="ghost" size="sm" onClick={showEarlier} disabled={loadingOlder} data-testid="load-older-messages">
-                    {loadingOlder ? 'Loading earlier messages…' : 'Show earlier messages'}
-                  </Button>
+              {/* obj 905391: one fixed-height row above the messages, so nothing below it moves when
+                  its text changes: empty while there is more above, a small loading line while a page
+                  is read, and a plain marker at the very first message. */}
+              {lane.thread && !unreadOnly && (hasOlder || lane.thread.messages.length > 0) && (
+                <div className="flex h-8 items-center justify-center text-xs text-fg-3" data-testid="chat-history-edge">
+                  {loadingOlder ? (
+                    <span role="status" className="inline-flex items-center gap-2" data-testid="older-messages-loading">
+                      <span aria-hidden className="h-3 w-3 animate-spin rounded-full border-2 border-line border-t-accent motion-reduce:animate-none" />
+                      Loading earlier messages…
+                    </span>
+                  ) : !hasOlder ? (
+                    <span data-testid="conversation-start">Start of the conversation</span>
+                  ) : null}
                 </div>
               )}
               {lane.thread && !unreadOnly && lane.timeline.map(item => {
@@ -452,6 +550,10 @@ export function Conversation({
                     alwaysShowAction={noHover}
                     onReply={() => void lane.openReplyThread(m, resolvedSummary)}
                     onOpenMenu={anchor => setMessageMenu({ message: m, summary: resolvedSummary, anchor })}
+                    reactions={lane.thread?.reactions?.[String(m.id)]}
+                    onReact={reactToMessage}
+                    onCopyLink={copyMessageLink}
+                    highlighted={highlightId === m.id}
                   >
                     {renderMessage(m, lane.thread, lane.msgKey)}
                   </ThreadableMessage>
@@ -485,7 +587,9 @@ export function Conversation({
               {lane.queuedCount > 0 && (
                 <p className="self-end text-right text-xs text-fg-2" data-testid="queue-note">
                   {lane.working
-                    ? `${agent.name} is mid-task. ${lane.queuedCount === 1 ? 'Your message goes' : `Your ${lane.queuedCount} messages go`} to it next, in order.`
+                    ? lane.queuedRows.some(m => !m.meta?.held && !m.meta?.queue_next)
+                      ? `${agent.name} is working. ${lane.queuedCount === 1 ? 'Your message joins' : `Your ${lane.queuedCount} messages join`} what it is doing now, at its next step.`
+                      : `${agent.name} is mid-task. ${lane.queuedCount === 1 ? 'Your message goes' : `Your ${lane.queuedCount} messages go`} to it next, in order.`
                     : `Sending ${lane.queuedCount === 1 ? 'your queued message' : `your ${lane.queuedCount} queued messages`}…`}
                 </p>
               )}
@@ -496,10 +600,19 @@ export function Conversation({
                   </span>
                   <button
                     type="button"
+                    data-testid="held-send-now"
                     onClick={() => void lane.sendHeld()}
                     className="min-h-[32px] rounded-md border border-line bg-surface-0 px-2.5 py-1 text-sm font-medium text-fg-0 transition-colors duration-fast hover:border-line-strong hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                   >
-                    {lane.heldRows.length === 1 ? 'Send it now' : 'Send them now'}
+                    Send now
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="held-discard"
+                    onClick={() => void lane.discardHeld()}
+                    className="min-h-[32px] rounded-md border border-line bg-surface-0 px-2.5 py-1 text-sm font-medium text-fg-0 transition-colors duration-fast hover:border-line-strong hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                  >
+                    Discard
                   </button>
                 </p>
               )}
@@ -544,6 +657,10 @@ export function Conversation({
               if (unreadOnly) setUnreadOnly(false)
               void lane.send(lane.text)
             }}
+            onQueue={() => {
+              if (unreadOnly) setUnreadOnly(false)
+              void lane.send(lane.text, undefined, undefined, false, undefined, true)
+            }}
             dictation={lane.dictation}
             voiceDraft={lane.voiceDraft}
             onSilenceSpoken={lane.spoken.silence}
@@ -561,6 +678,7 @@ export function Conversation({
             onChanged={() => void lane.load()}
             onActivity={onActivity}
             className={THREAD_PANE_CLASS}
+            draftOwner={draftOwner}
           />
         ) : lane.sideId !== null ? (
           <ReplyThreadPanel
@@ -583,6 +701,7 @@ export function Conversation({
             onChanged={() => void lane.loadThreads()}
             onActivity={onActivity}
             className={THREAD_PANE_CLASS}
+            draftOwner={draftOwner}
           />
         ) : null}
 
@@ -667,6 +786,17 @@ export function Conversation({
                 const text = messageMenu.message.content ?? ''
                 setMessageMenu(null)
                 void copyText(text).then(ok => setToast({ tone: ok ? 'verify' : 'alarm', text: ok ? 'Copied message' : 'Could not copy message' }))
+              },
+            },
+            {
+              key: 'copy-link',
+              testId: 'message-action-copy-link',
+              label: 'Copy link',
+              icon: <Link2 className="h-4 w-4" />,
+              onSelect: () => {
+                const id = messageMenu.message.id
+                setMessageMenu(null)
+                copyMessageLink(id)
               },
             },
           ]}

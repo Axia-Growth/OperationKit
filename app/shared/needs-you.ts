@@ -77,6 +77,8 @@ export interface NeedsYouCountResponse {
   /** null = every workspace the person can see. */
   workspace: string | null
   total: number
+  /** The sidebar badge number: `needsYouBadgeCount(parts)`, never the total (obj 905479). */
+  badge: number
   parts: NeedsYouParts
   split: NeedsYouBotSplit
   /** Present when `?part=` asked for a list: exactly `parts[part]` rows. */
@@ -104,6 +106,16 @@ export function emptyNeedsYouParts(): NeedsYouParts {
 
 export function needsYouTotal(parts: NeedsYouParts): number {
   return parts.decisions + parts.cards + parts.goals
+}
+
+/**
+ * obj 905479: the number on the orange sidebar "Needs you" badge. Only the
+ * real asks: open decisions waiting on the person plus blocked / access
+ * requests (the `decisions` part). Cards to sign off and goals to close are
+ * left out: they stay on the Needs you page, and Goals has its own badge.
+ */
+export function needsYouBadgeCount(parts: NeedsYouParts): number {
+  return parts.decisions
 }
 
 /** "12 need you: 3 decisions, 7 cards to sign off, 2 goals to close" (for a title or screen reader). */

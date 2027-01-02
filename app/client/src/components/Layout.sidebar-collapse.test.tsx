@@ -97,7 +97,7 @@ describe('Layout — collapsible sidebar (obj 902359)', () => {
     expect(toggle().getAttribute('aria-expanded')).toBe('false')
     expect(label('/knowledge').className).toContain('sr-only')
     const needs = sidebar().querySelector('a[href="/needs-you"]') as HTMLElement
-    expect(needs.getAttribute('aria-label')).toBe('Needs you, 4 need you: 4 decisions, 0 cards to sign off, 0 goals to close')
+    expect(needs.getAttribute('aria-label')).toBe('Needs you, 4 decisions or blocked requests need you')
     expect(needs.querySelector('[data-testid="nav-count"]')?.textContent).toBe('4')
     // Admin rows, search, theme and the person are still reachable as icons.
     expect(sidebar().querySelector('a[href="/system"]')).not.toBeNull()

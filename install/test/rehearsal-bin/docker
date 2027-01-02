@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# install/test/rehearsal-bin/docker — stands in for the docker CLI during the
+# workflow-check rehearsal (install/test/workflow-check-rehearsal.sh). The real
+# command runs `docker exec [-i] command-center <cmd...>` for its helper scripts
+# and internal API calls; here they run on this machine, in the app folder, with
+# the rehearsal's environment (its own temp DB and internal secret). Anything
+# else is refused, so the rehearsal can never touch a real container.
+set -euo pipefail
+[ "${1-}" = exec ] || { echo "rehearsal docker: only 'exec' is supported (got: $*)" >&2; exit 2; }
+shift
+[ "${1-}" = -i ] && shift
+[ "${1-}" = command-center ] || { echo "rehearsal docker: only the command-center container exists here (got: ${1-})" >&2; exit 2; }
+shift
+: "${OKWF_REHEARSAL_APP_DIR:?rehearsal docker: OKWF_REHEARSAL_APP_DIR is not set}"
+cd "$OKWF_REHEARSAL_APP_DIR"
+if [ "${1-}" = tsx ]; then
+  shift
+  exec "$OKWF_REHEARSAL_APP_DIR/node_modules/.bin/tsx" --import "$(dirname "$0")/node-pty-stub.mjs" "$@"
+fi
+exec "$@"

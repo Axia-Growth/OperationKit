@@ -112,7 +112,8 @@ const agent = () => ({ ...findAgent(SLUG)!, provider: 'anthropic' as const })
 const _turn = (text: string, p: ReturnType<typeof gatedProvider>, lane = MAIN_LANE) =>
   runTurn({ userId: OWNER, username: 'user2', agent: agent(), text, lane, env: ENV, deps: { fetch: p.fetch } })
 const _submit = (text: string, lane = MAIN_LANE, clientMsgId?: string, p?: ReturnType<typeof gatedProvider>) =>
-  submitMessage({ userId: OWNER, username: 'user2', agent: agent(), text, lane, env: ENV, clientMsgId, ...(p ? { deps: { fetch: p.fetch } } : {}) })
+  // obj 905389: these cases are about the QUEUE, so they send with Queue; steer-by-default is covered in steer-default.test.ts.
+  submitMessage({ userId: OWNER, username: 'user2', agent: agent(), text, lane, env: ENV, clientMsgId, queueNext: true, ...(p ? { deps: { fetch: p.fetch } } : {}) })
 const lane = (l = MAIN_LANE) => listMessages(OWNER, SLUG, { lane: l })
 
 let server: http.Server
@@ -295,7 +296,7 @@ describe('a dropped request is not Stop (obj 901329)', () => {
     const c = postThenDrop('original')
     await p.arrived(1)
     // #900949: the lane is busy, so Send queues (202) instead of refusing.
-    const q = await call('POST', `/agents/${SLUG}/messages`, { text: 'follow-up' })
+    const q = await call('POST', `/agents/${SLUG}/messages`, { text: 'follow-up', queue: true })
     expect(q.status).toBe(202)
     expect(q.json.queued).toBe(true)
     c.drop()
@@ -317,8 +318,8 @@ describe('a dropped request is not Stop (obj 901329)', () => {
     const p = gatedProvider()
     const first = call('POST', `/agents/${SLUG}/messages`, { text: 'one' })
     await p.arrived(1)
-    const q1 = await call('POST', `/agents/${SLUG}/messages`, { text: 'two' })
-    const q2 = await call('POST', `/agents/${SLUG}/messages`, { text: 'three' })
+    const q1 = await call('POST', `/agents/${SLUG}/messages`, { text: 'two', queue: true })
+    const q2 = await call('POST', `/agents/${SLUG}/messages`, { text: 'three', queue: true })
     expect([q1.status, q2.status]).toEqual([202, 202])
     expect(q2.json.turn).toEqual({ running: true, queued: 2, held: 0 })
     p.release()

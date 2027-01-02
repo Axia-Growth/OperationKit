@@ -12,6 +12,8 @@ on:
       - 'app/Dockerfile'
       - 'app/browser/**'
       - 'app/jail/**'
+      - 'app/server/src/scripts/install-workflow-check*'
+      - 'app/server/vitest.rehearsal.config.ts'
       - '.github/workflows/install-smoke.yml'
   workflow_dispatch:
 
@@ -25,6 +27,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # obj 901745 (public issue #146): run install/workflow-check.sh itself, unmodified,
+  # against a real copy of the app in a private network namespace. Only the AI
+  # worker and reviewer turns are scripted (CI has no Claude seat): this proves the
+  # card workflow plumbing, both outcomes, the failing-step report and cleanup.
+  workflow-check-rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install app dependencies
+        working-directory: app
+        run: npm ci --include=dev
+      - name: Rehearse workflow-check.sh (good 48h → sign-off, bad 24h → sent back, broken reviewer → step "review", cleanup)
+        env:
+          OKWF_REHEARSAL_OUT: ${{ runner.temp }}/workflow-check-rehearsal
+        run: bash install/test/workflow-check-rehearsal.sh
+      - name: Rehearsal logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workflow-check-rehearsal-logs
+          path: ${{ runner.temp }}/workflow-check-rehearsal
+          if-no-files-found: ignore
+
   install:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -62,6 +91,8 @@ jobs:
         run: bash install/test/backup-wal-restore-test.sh
       - name: verify.sh test card can be created on every re-run (unique title, force, cleanup)
         run: bash install/test/verify-card-test.sh
+      - name: workflow-check.sh sample job (cards, MCP replies, outcomes, cleanup; public issue #146)
+        run: bash install/test/workflow-check-test.sh
       - name: Secrets KEK host file + audit retention cron (D2/D5, obj 900540)
         run: bash install/test/secrets-kek-test.sh
       - name: Disk hygiene (backup retention, free-space pre-flight, disk report, obj 902829)
@@ -71,7 +102,7 @@ jobs:
       - name: Install docs links and anchors resolve
         run: node install/test/docs-links-test.mjs
       - name: shellcheck (install.sh, every install/*.sh, and the install tests)
-        run: shellcheck --version && shellcheck -x --severity=warning install/lib.sh install/api-bypass-lib.sh install/bic-lib.sh install/verify-lib.sh install/jail-browser-lib.sh install/backup.sh install/b2-setup.sh install/update.sh install/test/b2-setup-test.sh install/test/backup-wal-restore-test.sh install/test/disk-retention-test.sh install/loop-deploy-watch.sh install/test/verify-card-test.sh install/test/api-bypass-paths-test.sh install/test/bic-lib-test.sh install/claude-oauth.sh install/claude-login.sh install/test/claude-oauth-mock-test.sh install/test/secrets-kek-test.sh install/test/jail-browser-lib-test.sh install.sh install/access-policy-lib.sh install/admin-password.sh install/bootstrap-host.sh install/cloudflare.sh install/uninstall.sh install/verify.sh install/test/access-policy-lib-test.sh install/test/cloudflare-mock-test.sh
+        run: shellcheck --version && shellcheck -x --severity=warning install/lib.sh install/api-bypass-lib.sh install/bic-lib.sh install/verify-lib.sh install/jail-browser-lib.sh install/backup.sh install/b2-setup.sh install/update.sh install/test/b2-setup-test.sh install/test/backup-wal-restore-test.sh install/test/disk-retention-test.sh install/loop-deploy-watch.sh install/test/verify-card-test.sh install/test/api-bypass-paths-test.sh install/test/bic-lib-test.sh install/claude-oauth.sh install/claude-login.sh install/test/claude-oauth-mock-test.sh install/test/secrets-kek-test.sh install/test/jail-browser-lib-test.sh install.sh install/access-policy-lib.sh install/admin-password.sh install/bootstrap-host.sh install/cloudflare.sh install/uninstall.sh install/verify.sh install/test/access-policy-lib-test.sh install/test/cloudflare-mock-test.sh install/workflow-check.sh install/workflow-check-lib.sh install/test/workflow-check-test.sh install/test/workflow-check-rehearsal.sh install/test/rehearsal-bin/docker
       - name: Without --skip-cloudflare an empty DOMAIN is refused, with the hint
         run: |
           if ./install.sh --config ci.conf --dry-run > out.txt 2>&1; then cat out.txt; exit 1; fi

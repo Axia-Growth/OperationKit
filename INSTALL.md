@@ -140,30 +140,6 @@ memory and 150 GB of free disk: the smallest size in the
 sessions at once. If it doesn't, stop and tell the person what is missing and
 which size the table recommends for them.
 
-#### Disk encryption (standard setup step, done by Operation Kit Engineers)
-
-Every install gets disk encryption. Operation Kit Engineers set it up on the
-server **before the installer runs**, as part of preparing the server. It must
-cover the disk that holds `/opt/operationkit/` (the database, conversations,
-AI job transcripts, the knowledge base and the backups folder) and Docker's
-data under `/var/lib/docker`. On most servers that means the root filesystem.
-Use full-disk encryption (LUKS) or the hosting provider's encrypted volumes,
-and set up how the disk is unlocked after a reboot so the server comes back on
-its own or with a known unlock step.
-
-`install.sh` does **not** turn on disk encryption; it expects the server to
-arrive with it already in place. Check it here:
-
-```bash
-ssh SERVER 'lsblk -o NAME,TYPE,FSTYPE,MOUNTPOINTS'
-```
-
-With LUKS, the filesystem mounted at `/` (or at `/opt`, if `/opt` is
-separate) sits on a `crypt` device. With a provider's encrypted volume, confirm
-it in the provider's panel instead. If neither is in place, stop and tell the
-person that the disk encryption step is still to do. RAID is not encryption: on a server with
-software RAID, the encryption layer sits on top of the RAID device.
-
 ### Step 2: Cloudflare (👤 You, about 5 minutes, one time per client)
 
 Ask the person to do these clicks in the Cloudflare dashboard. You cannot do
@@ -480,6 +456,52 @@ behind on the client's board.
 
 If a line says FAIL, the message says what to look at. Fix it, then re-run
 verify.
+
+#### Optional: run a sample job through the whole card workflow
+
+`verify.sh` proves a worker can answer a card. It does not prove the AI
+**reviewer** works, because its test card skips review. Once Claude is connected
+and verify passes, one more command runs a real sample job end to end:
+
+```bash
+ssh SERVER 'sudo bash /opt/operationkit-src/install/workflow-check.sh --config /opt/operationkit-src/client.conf'
+```
+
+It takes about 10-25 minutes and uses a little of the Claude account's usage.
+Nobody needs to click anything. It:
+
+1. makes a **throw-away test workspace** (`ok-check-<run>`) and **one access key**
+   that can reach only that workspace
+2. files a card **through MCP** (`POST /api/mcp`, the same door Claude, ChatGPT
+   and other agents use) and **imports a sample PDF** into it,
+   `install/samples/cancellation-policy.pdf`, which says customers need
+   **48 hours' notice** to cancel
+3. starts the card straight from planning, so no one clicks **Approve**, and
+   lets the AI worker and the AI reviewer run, twice:
+   - **good answer:** the worker answers 48 hours and cites the PDF. The
+     reviewer must pass it, so the card waits for **human sign-off**
+   - **wrong answer:** the worker is told to give the test answer 24 hours. The
+     reviewer must fail it, so the card is **sent back for correction** (the
+     check then stops it, so no usage is spent on the correction)
+4. **always cleans up**, pass or fail, and also on Ctrl-C: the test cards are
+   stopped and deleted, and the test workspace, its access key and the
+   temporary `ok-verify-wf` account are removed. The last PASS line proves the
+   key no longer works.
+
+The last line is `RESULT: PASS`, or `RESULT: FAIL at step "<step>"` followed by
+`What to check:` with the fix for that step (`preflight`, `setup`, `mcp`,
+`create`, `import`, `start`, `worker`, `review` or `cleanup`). You can run it as
+often as you like: every run uses its own workspace, key and card titles, only
+one run happens at a time, and a run that was killed before it could clean up
+is removed by the next one. A slow account can be given more time per case with
+`--case-timeout 2400` (seconds; the default is 1500).
+
+For people changing the check: `bash install/test/workflow-check-rehearsal.sh`
+runs this exact command against a throw-away copy of the app, in a private
+network so it can never reach a real install. Only the AI worker and reviewer
+turns are scripted there, so it proves the steps, both outcomes, the failing
+step report and the cleanup, but not how a real model judges the answers. CI
+runs it on every installer change.
 
 ### Step 9: First sign-in (👤 You)
 
@@ -1312,6 +1334,9 @@ They are harmless, and they make the next install faster.
 | `the zone '…' is not on this Cloudflare account` | Wrong `ZONE`, or the token's *Zone Resources* do not include it. |
 | `… already has a A record pointing somewhere else` | The address is in use. Pick another `DOMAIN`, or re-run `install/cloudflare.sh up --config client.conf --replace-dns` once the client confirms. |
 | `the app did not become healthy` | `docker logs --tail 100 command-center` |
+| workflow-check: `FAIL at step "worker"` | The AI worker gave no usable answer. The Claude account may be out of usage; the card's output (in the app, before cleanup) and `docker logs command-center` say more. Re-run the check. |
+| workflow-check: `FAIL at step "review"` | The AI reviewer did not route the card as expected. The message quotes its findings. If it says the reviewer passed the 24-hour answer, or sent back the 48-hour one, re-run once: a model can misjudge; twice in a row is worth reporting. If it says `review-without-ai-review`, the app skipped the reviewer because the worker finished in under 35 seconds without saving a file with its Write tool (the test card asks it to pause 40 seconds and write `answer.md`); re-run once, and report it if it repeats. If it says `could not reach a verdict (ai_review_verdict=blocked)`, the reviewer had nothing to grade: it runs in its own sandbox and sees the worker's answer only through the card's `ARTIFACT.md`, which the app puts in its prompt (the card quotes the PDF's text too). Findings that say the card needs an `ARTIFACT.md` mean the worker did not save it; re-run once, and report it if it repeats. |
+| workflow-check: `FAIL at step "start"` | The card was filed but could not start: the session cap is full or a spend ceiling refused it. Wait for running cards to finish, then re-run. |
 | update: `the code folder … has local edits to tracked files` | Someone changed files in `/opt/operationkit-src` by hand. Nothing was changed by the update. `git -C /opt/operationkit-src status` lists them; keep a copy of anything you need, undo them (`git -C /opt/operationkit-src checkout -- <file>`), run the update again. |
 | update: `could not get 'main' from origin` | The server cannot reach GitHub, or the `--ref` you gave does not exist. Check `curl -sI https://github.com` on the server, then run it again. |
 | update: `no config file` | `client.conf` is not in `/opt/operationkit-src/`. Pass `--config <path to client.conf>`. |

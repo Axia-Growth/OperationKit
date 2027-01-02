@@ -156,6 +156,94 @@ export function analyzeTranscriptLines(lines: string[]): Omit<TranscriptProbe, '
   }
 }
 
+// ── Progress since the last continuation point (obj 905406) ──────────────────
+//
+// The same segment rule as above (a segment starts at the last `prompt` /
+// `followup` line the server wrote), asked a different question: not "is the
+// CLI silent?" but "did this run get anything done?". The turn cap continue
+// (turn-cap-continue.ts) uses it to tell a worker that is still progressing
+// from one that is going round in circles.
+
+export interface SegmentProgress {
+  /** File edits that succeeded (Write / Edit / MultiEdit / NotebookEdit). */
+  filesChanged: number
+  /** Test, typecheck, lint or build commands that ran to a result. */
+  testsRun: number
+  /** Results written: commits, pushes, pull requests, saved artifacts. */
+  resultsWritten: number
+  /** At least one of the above that the segment before did not already do. */
+  progressed: boolean
+}
+
+const FILE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+const TEST_COMMAND = /\b(vitest|jest|pytest|playwright|tsc|eslint|typecheck|lint)\b|\b(npm|pnpm|yarn|bun|cargo|go|make)\s+(run\s+)?(test|build|check)\b/
+const RESULT_COMMAND = /\bgit\s+(commit|push)\b|\bgh\s+pr\s+(create|edit)\b|\bcurl\b[^|]*-X\s*(PUT|POST)\b|\bcc-live\.mjs\b/
+
+type ProgressKind = 'file' | 'test' | 'result'
+
+function segmentProgressSignatures(events: Array<Record<string, unknown>>): Map<string, ProgressKind> {
+  const pending = new Map<string, { sig: string; kind: ProgressKind }>()
+  const done = new Map<string, ProgressKind>()
+  for (const ev of events) {
+    const content = (ev.message as { content?: unknown } | undefined)?.content
+    if (!Array.isArray(content)) continue
+    for (const b of content as Array<Record<string, unknown> | null>) {
+      if (!b) continue
+      if (ev.type === 'assistant' && b.type === 'tool_use' && typeof b.id === 'string') {
+        const name = typeof b.name === 'string' ? b.name : ''
+        const input = (b.input ?? {}) as Record<string, unknown>
+        let kind: ProgressKind | null = null
+        if (FILE_TOOLS.has(name)) kind = 'file'
+        else if (name === 'Bash' && typeof input.command === 'string') {
+          if (RESULT_COMMAND.test(input.command)) kind = 'result'
+          else if (TEST_COMMAND.test(input.command)) kind = 'test'
+        }
+        if (kind) pending.set(b.id, { sig: `${name}:${JSON.stringify(input)}`, kind })
+      } else if (ev.type === 'user' && b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
+        const p = pending.get(b.tool_use_id)
+        if (!p) continue
+        pending.delete(b.tool_use_id)
+        // A refused or failed edit changed nothing. A test run counts either way:
+        // a failing test is a result the worker can act on.
+        if (b.is_error === true && p.kind !== 'test') continue
+        done.set(p.sig, p.kind)
+      }
+    }
+  }
+  return done
+}
+
+/**
+ * Pure: what the LAST spawn segment of a transcript got done, compared with the
+ * segment before it. Repeating exactly what the previous segment already did
+ * (same edit, same command) is not progress, so a loop does not count.
+ */
+export function measureSegmentProgress(lines: string[]): SegmentProgress {
+  const segments: Array<Array<Record<string, unknown>>> = [[]]
+  for (const raw of lines) {
+    const t = raw.trim()
+    if (!t) continue
+    let ev: Record<string, unknown>
+    try { ev = JSON.parse(t) } catch { continue }
+    const type = typeof ev.type === 'string' ? ev.type : ''
+    if (!type) continue
+    if (SEGMENT_MARKERS.has(type)) { segments.push([]); continue }
+    if (SERVER_LINE_TYPES.has(type)) continue
+    segments[segments.length - 1].push(ev)
+  }
+  const current = segmentProgressSignatures(segments[segments.length - 1])
+  const before = segments.length > 1 ? segmentProgressSignatures(segments[segments.length - 2]) : new Map<string, ProgressKind>()
+  const out: SegmentProgress = { filesChanged: 0, testsRun: 0, resultsWritten: 0, progressed: false }
+  for (const [sig, kind] of current) {
+    if (before.has(sig)) continue
+    if (kind === 'file') out.filesChanged++
+    else if (kind === 'test') out.testsRun++
+    else out.resultsWritten++
+  }
+  out.progressed = out.filesChanged + out.testsRun + out.resultsWritten > 0
+  return out
+}
+
 const PROBE_TAIL_BYTES = 256_000
 
 /** Real I/O: stat + tail-read a transcript. Never throws. */

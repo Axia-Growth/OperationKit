@@ -18,6 +18,7 @@ import {
   drainLaneQueue,
   ChatContinueError,
   releaseHeldMessages,
+  discardHeldMessages,
   removeQueuedMessage,
   getMessage,
   laneTurnState,
@@ -136,8 +137,9 @@ import { listDevOpsAudit, writeDevOpsAudit } from '../services/dev-ops/audit.js'
 import { recordSettingChange } from '../lib/setting-changes.js'
 import { readSetting } from '../lib/settings.js'
 import { voiceHardStop, voiceHardStopRefusal } from '../lib/voice-input.js'
-import { VOICE_HARD_STOP_CODE, VOICE_INPUT, type ChatFollowup } from '@operationkit/shared'
+import { CHAT_MESSAGE_MAX_CHARS, VOICE_HARD_STOP_CODE, VOICE_INPUT, type ChatFollowup } from '@operationkit/shared'
 import { attachmentDisposition } from '../lib/content-disposition.js'
+import { ANCHOR_MAX_ROWS, anchorPageSize, dropOrphanReactions, locateMessage, ReactionRejected, reactionsForMessages, setReaction } from '../services/agent-chat/reactions.js'
 
 /**
  * Built-in agent chat (obj 719987) — /api/agent-chat
@@ -1051,26 +1053,38 @@ router.get('/agents/:slug/messages', (req: AuthRequest, res) => {
   // `limit` the answer is what it always was (the newest 200).
   const before = Math.max(0, Math.floor(Number(req.query.before) || 0))
   const asked = Math.floor(Number(req.query.limit) || 0)
-  const limit = asked > 0 ? Math.min(200, asked) : 200
+  let limit = asked > 0 ? Math.min(200, asked) : 200
+  // obj 905392: a message link (`anchor=<id>`) opens the page reaching back to
+  // that message, however old it is. Not this person's message in this lane = 404.
+  const anchor = Math.max(0, Math.floor(Number(req.query.anchor) || 0))
+  if (anchor > 0 && before === 0) {
+    const need = anchorPageSize(req.user!.id, a.slug, lane, anchor)
+    if (need === null) {
+      res.status(404).json({ error: 'Message not found' })
+      return
+    }
+    limit = Math.max(limit, need)
+  }
   if (before > 0) {
     // An older page is history only: no queue drain, no turn state, no thread counts.
     const rows = listMessages(req.user!.id, a.slug, { beforeId: before, lane, limit: limit + 1 })
     const page = rows.length > limit ? rows.slice(rows.length - limit) : rows
     const older = chatRowsForDisplay(markActivityMessages(page))
-    res.json({ messages: older, ...attachments(req.user!.id, a.slug, older), has_older: rows.length > limit })
+    res.json({ messages: older, ...attachments(req.user!.id, a.slug, older), has_older: rows.length > limit, reactions: reactionsForMessages(req.user!.id, older.map(m => m.id)) })
     return
   }
   // obj 900949: a queue left behind (a restart mid-turn) is picked up the next
   // time the person looks at the lane, so a queued message never waits forever.
   drainLaneQueue({ userId: req.user!.id, username: req.user!.username, agent: a, lane })
   // One row more than asked tells the page whether anything older exists.
-  const newest = listMessages(req.user!.id, a.slug, { afterId: after, lane, limit: limit + 1 })
+  const newest = listMessages(req.user!.id, a.slug, { afterId: after, lane, limit: limit + 1, ...(limit > 200 ? { cap: ANCHOR_MAX_ROWS + 1 } : {}) })
   const hasOlder = newest.length > limit
   // obj 904928: a follow-up's own note is never sent to the conversation (chat-display.ts).
   const messages = chatRowsForDisplay(markActivityMessages(hasOlder ? newest.slice(newest.length - limit) : newest))
   res.json({
     messages,
     has_older: hasOlder,
+    reactions: reactionsForMessages(req.user!.id, messages.map(m => m.id)),
     ...attachments(req.user!.id, a.slug, messages),
     turn: laneTurnState(req.user!.id, a.slug, lane),
     turn_job: laneTurnJob(req.user!.id, a.slug, lane),
@@ -1106,6 +1120,55 @@ router.post('/agents/:slug/threads/:id/read', (req: AuthRequest, res) => {
     return
   }
   res.json({ ok: true })
+})
+
+/**
+ * Emoji reactions (obj 905392). PUT adds the caller's reaction, DELETE removes
+ * it; both answer the message's reactions. This writes one row in
+ * `agent_chat_message_reactions` and does nothing else: no message is stored,
+ * no turn is queued, no decision or approval is touched.
+ */
+function reactionRoute(on: boolean) {
+  return (req: AuthRequest, res: Response) => {
+    if (req.authVia === 'agent_api_key') {
+      res.status(403).json({ error: 'Chat history is private to the person' })
+      return
+    }
+    const a = agentForUserOr404(req, res, 'viewer')
+    if (!a) return
+    try {
+      const emoji = on ? (req.body as { emoji?: unknown } | undefined)?.emoji : (req.query.emoji ?? (req.body as { emoji?: unknown } | undefined)?.emoji)
+      res.json({ message_id: Number(req.params.id), reactions: setReaction(req.user!.id, a.slug, Number(req.params.id), emoji, on) })
+    } catch (err) {
+      if (err instanceof ReactionRejected) {
+        res.status(err.status).json({ error: err.message })
+        return
+      }
+      throw err
+    }
+  }
+}
+router.put('/agents/:slug/messages/:id/reactions', reactionRoute(true))
+router.delete('/agents/:slug/messages/:id/reactions', reactionRoute(false))
+
+/**
+ * Message link (obj 905392): which conversation of this person's chat with this
+ * bot holds the message. Someone else's message, or one that is gone, is 404:
+ * a link tells a person without access nothing, not even that the id exists.
+ */
+router.get('/agents/:slug/messages/:id/location', (req: AuthRequest, res) => {
+  if (req.authVia === 'agent_api_key') {
+    res.status(403).json({ error: 'Chat history is private to the person' })
+    return
+  }
+  const a = agentForUserOr404(req, res, 'viewer')
+  if (!a) return
+  const loc = locateMessage(req.user!.id, a.slug, Number(req.params.id))
+  if (!loc) {
+    res.status(404).json({ error: 'Message not found' })
+    return
+  }
+  res.json(loc)
 })
 
 /**
@@ -1198,6 +1261,23 @@ router.post('/agents/:slug/queued/release', (req: AuthRequest, res) => {
 })
 
 /**
+ * obj 905389: the person pressed Discard on the messages held after a Stop.
+ * Only the held ones are removed; nothing is sent and nothing stays held.
+ */
+router.post('/agents/:slug/queued/discard', (req: AuthRequest, res) => {
+  if (req.authVia === 'agent_api_key') {
+    res.status(403).json({ error: 'Chat history is private to the person' })
+    return
+  }
+  const a = agentForUserOr404(req, res, 'member')
+  if (!a) return
+  const lane = laneOr404(req, res, a.slug, req.body?.thread_id)
+  if (!lane) return
+  const discarded = discardHeldMessages(req.user!.id, a.slug, lane)
+  res.json({ discarded, turn: laneTurnState(req.user!.id, a.slug, lane) })
+})
+
+/**
  * obj 901488: remove ONE queued message before the bot sees it. 409 when the
  * bot already picked it up (or it was never queued): nothing is deleted then.
  */
@@ -1272,6 +1352,7 @@ router.delete('/agents/:slug/threads/:id', (req: AuthRequest, res) => {
   const lane = laneOr404(req, res, a.slug, req.params.id)
   if (!lane) return
   const removed = clearChat(req.user!.id, a.slug, lane)
+  dropOrphanReactions()
   deleteThread(req.user!.id, a.slug, Number(req.params.id))
   res.json({ ok: true, removed })
 })
@@ -1337,8 +1418,8 @@ router.post('/agents/:slug/messages', async (req: AuthRequest, res) => {
     res.status(400).json({ error: 'text is required' })
     return
   }
-  if (text.length > 8000) {
-    res.status(400).json({ error: 'Message is too long (8,000 characters max)' })
+  if (text.length > CHAT_MESSAGE_MAX_CHARS) {
+    res.status(400).json({ error: `Message is too long (${CHAT_MESSAGE_MAX_CHARS.toLocaleString('en-US')} characters max)` })
     return
   }
   // obj 900977: the client's idempotency key. Optional (older clients, scripts);
@@ -1423,6 +1504,8 @@ router.post('/agents/:slug/messages', async (req: AuthRequest, res) => {
       clientMsgId,
       continueFrom,
       sendAgain: req.body?.send_again === true,
+      // obj 905389: Queue = run it as its own next turn instead of steering the running one.
+      queueNext: req.body?.queue === true,
       ownerBrowser,
       voice,
       proposalReplyId,
@@ -1442,6 +1525,7 @@ router.post('/agents/:slug/messages', async (req: AuthRequest, res) => {
       messages: chatRowsForDisplay(r.messages),
       ...attachments(req.user!.id, a.slug, r.messages),
       queued: r.queued,
+      ...(r.queued ? { steer: r.steer === true } : {}),
       ...(r.background ? { background: true } : {}),
       ...(r.autoThread ? { auto_thread: r.autoThread } : {}),
       // obj 900977 / 901488: true when this message was already accepted (same
@@ -1488,6 +1572,7 @@ router.delete('/agents/:slug/messages', (req: AuthRequest, res) => {
   const lane = laneOr404(req, res, slug, req.query.thread_id)
   if (!lane) return
   const removed = clearChat(req.user!.id, slug, lane)
+  dropOrphanReactions()
   res.json({ ok: true, removed })
 })
 

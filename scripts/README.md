@@ -88,6 +88,7 @@ Index of every top-level script, data file, and subfolder under `scripts/`.
 | [branch-protection-ruleset-enforce.json](branch-protection-ruleset-enforce.json) | Enforce-mode GitHub branch protection ruleset payload |
 | [card-browser-container-proof.sh](card-browser-container-proof.sh) | Live proof that the card browser runs in an isolated secret-free container |
 | [card-browser-proof-client.mjs](card-browser-proof-client.mjs) | Dependency-free MCP client for card-browser live proofs |
+| [ci-ensure-file.sh](ci-ensure-file.sh) | Make the `file` command available to a CI job without root (private runners) |
 | [ci-docs-only.py](ci-docs-only.py) | Classify whether a PR diff is strictly docs/vault-only for `gate.yml` |
 | [ci-docs-only-test.sh](ci-docs-only-test.sh) | Fixture tests for `ci-docs-only.py` |
 | [ci-pr-freshness.py](ci-pr-freshness.py) | Commit-freshness guard for `gate.yml`: is this run's commit still the PR head? (fails open) |
@@ -134,6 +135,8 @@ Index of every top-level script, data file, and subfolder under `scripts/`.
 | [oss-reserved-pr-shield.txt](oss-reserved-pr-shield.txt) | Reserved-PR seed literal preserved across OSS publish |
 | [oss-reserved-pr-shield-test.sh](oss-reserved-pr-shield-test.sh) | Test proving the reserved-PR seed survives genericize and gate |
 | [oss-strip-paths.txt](oss-strip-paths.txt) | Single source of truth for paths stripped from the public OSS tree |
+| [oss-public-runners.py](oss-public-runners.py) | Rewrite private CI runner labels to `ubuntu-latest` in the assembled OSS tree (run by `oss-assemble.sh`) |
+| [oss-runner-export-test.sh](oss-runner-export-test.sh) | Tests that the OSS export and publish gate never let a self-hosted runner reach the public tree |
 | [oss-sync-gate.sh](oss-sync-gate.sh) | Fail-closed safety gate (gitleaks, denylist, roster, regex) for OSS publish |
 | [oss-sync-pr-body.mjs](oss-sync-pr-body.mjs) | Public sync PR body: Carries list + CodeQL line, text-gate fallback full -> numbers -> minimal (private-only) |
 | [oss-sync-pr-body.test.mjs](oss-sync-pr-body.test.mjs) | Node tests for `oss-sync-pr-body.mjs` |

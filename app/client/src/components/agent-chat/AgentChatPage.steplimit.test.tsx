@@ -7,7 +7,7 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom'
         a small "Stopped at the step limit" note and a Continue button — not the
         red "Couldn't answer" box;
      B. a message sent mid-turn shows "Queued" and can be removed; after a Stop
-        it shows "Waiting for you" with a "Send it now" button;
+        it shows "Waiting for you" with a "Send now" button (obj 905389: and Discard);
      C. a send that "failed" with a 524 while the server has the message leaves
         the box EMPTY; the same words sent again as a new message ask "This
         already went through. Send again?" and run nothing until the person
@@ -199,7 +199,7 @@ describe('B. queued messages (obj 901488)', () => {
     await settle()
     const bubble = host.querySelector('[data-testid="queued-bubble"]')!
     expect(bubble.textContent).toContain('also update the docs')
-    expect(bubble.textContent).toContain('Queued')
+    expect(bubble.textContent).toContain('Joining this run')
     button('Remove')!.click()
     await settle()
     expect(calls.filter(c => c.method === 'DELETE').map(c => c.url)).toEqual(['/api/agent-chat/agents/helper/queued/2'])
@@ -207,7 +207,7 @@ describe('B. queued messages (obj 901488)', () => {
     expect(host.textContent).not.toContain('also update the docs')
   })
 
-  it('after a Stop, a queued message shows "Waiting for you" and goes only when the person presses "Send it now"', async () => {
+  it('after a Stop, a queued message shows "Waiting for you" and goes only when the person presses "Send now"', async () => {
     serverThread = {
       messages: [row(1, 'user', 'long job'), row(2, 'error', 'You stopped this reply.', { kind: 'stopped' }), row(3, 'user', 'also deploy it', { queued: true, held: true })],
       drafts: [], cards: [], turn: { running: false, queued: 1, held: 1 },
@@ -218,7 +218,7 @@ describe('B. queued messages (obj 901488)', () => {
     expect(bubble.textContent).toContain('Waiting for you')
     expect(host.querySelector('[data-testid="held-note"]')?.textContent).toContain('not sent to Operation Kit Dev')
     expect(posts('/queued/release')).toHaveLength(0)
-    button('Send it now')!.click()
+    button('Send now')!.click()
     await settle()
     expect(posts('/queued/release')).toHaveLength(1)
     expect(host.querySelector('[data-testid="held-note"]')).toBeNull()

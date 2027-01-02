@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   emptyNeedsYouParts,
+  needsYouBadgeCount,
   type NeedsYouCountResponse,
   type NeedsYouPart,
   type NeedsYouParts,
@@ -36,6 +37,8 @@ function countPath(workspace: string | null, part?: NeedsYouPart | null): string
 
 export interface NeedsYouTotalState {
   total: number
+  /** The sidebar badge number: open decisions plus blocked / access requests only (obj 905479). */
+  badge: number
   parts: NeedsYouParts
   /** False until the first read lands. */
   loaded: boolean
@@ -44,13 +47,13 @@ export interface NeedsYouTotalState {
 /** The total + three parts for one workspace (or every workspace the person can see). */
 export function useNeedsYouTotal(workspace?: string | null, pollMs = NEEDS_YOU_TOTAL_POLL_MS): NeedsYouTotalState & { refresh: () => Promise<void> } {
   const ws = normalizeWorkspace(workspace)
-  const [state, setState] = useState<NeedsYouTotalState>({ total: 0, parts: emptyNeedsYouParts(), loaded: false })
+  const [state, setState] = useState<NeedsYouTotalState>({ total: 0, badge: 0, parts: emptyNeedsYouParts(), loaded: false })
 
   const refresh = useCallback(async () => {
     try {
       const r = await api.get<NeedsYouCountResponse>(countPath(ws))
       if (!r || typeof r.total !== 'number' || !r.parts) return
-      setState({ total: r.total, parts: r.parts, loaded: true })
+      setState({ total: r.total, badge: typeof r.badge === 'number' ? r.badge : needsYouBadgeCount(r.parts), parts: r.parts, loaded: true })
     } catch {
       /* keep the last number on screen; the next tick (or event) retries */
     }
