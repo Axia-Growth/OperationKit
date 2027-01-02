@@ -657,8 +657,11 @@ describe('Full access badge', () => {
     const badge = header.querySelector('[data-full-access-badge]')!
     expect(badge.textContent).toMatch(/Full access · operationkit · until .*2030/)
     expect(badge.getAttribute('title')).toMatch(/^Full access in operationkit \(until .*2030\)$/)
-    // The row badge stays compact: no workspace, no date.
-    expect(row('dev-bot')!.querySelector('[data-full-access-badge] [aria-hidden="true"]:not(svg)')!.textContent).toBe('Full access')
+    // obj 905480: the row badge is the shield alone (nothing to clip); the sentence is its tooltip and screen-reader text.
+    const rowBadge = row('dev-bot')!.querySelector('[data-full-access-badge]')!
+    expect(rowBadge.getAttribute('data-variant')).toBe('row')
+    expect(rowBadge.querySelector('[aria-hidden="true"]:not(svg)')).toBeNull()
+    expect(rowBadge.querySelector('.sr-only')!.textContent).toMatch(/^Full access in operationkit/)
   })
 
   it('names how many workspaces when there is more than one, and no expiry when none is set', async () => {

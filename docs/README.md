@@ -16,6 +16,7 @@ and connect your own database.
 |---|---|
 | [agents/](agents/) | Agent file format, [skill file format](agents/skill-file-format.md) (`SKILL.md` and the `skills:` list), starter templates, marketplace scoping, and roster docs |
 | [api/](api/) | Operation Kit REST, MCP, and OpenAPI reference ([api/README.md](api/README.md)); [workflow file format](api/WORKFLOW-FORMAT.md) (`okflow/1`) |
+| [apps/](apps/) | Apps platform: how to add an app in `apps/<slug>/` (folder layout, `app.json`, the App API) — [apps/README.md](apps/README.md) |
 | [architecture/](architecture/) | System architecture, module map, contracts, and god-file split history ([architecture/README.md](architecture/README.md)) |
 | [bench/](bench/) | Reproducible board-vs-single-agent benchmark docs and harnesses ([bench/README.md](bench/README.md)) |
 | [bots/](bots/) | Built-in bot specs, acceptance matrices, and smoke runbooks |
@@ -34,6 +35,7 @@ and connect your own database.
 | [product/](product/) | User-facing Operation Kit product documentation ([product/README.md](product/README.md)) |
 | [proposals/](proposals/) | Design proposals (native secrets store) |
 | [runbooks/](runbooks/) | Day-to-day operational runbooks (auto-deploy, backups, board hygiene, GitHub webhooks) |
+| [screenshots/](screenshots/) | Before/after UI screenshots cited from card work, grouped by objective id |
 | [security/](security/) | Security threat-model and untrusted-content handling guides |
 | [settings/](settings/) | Settings page organization and secrets cleanup specs |
 | [testing/](testing/) | Digital-twin e2e testing docs and test-credential conventions |

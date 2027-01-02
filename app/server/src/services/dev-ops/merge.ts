@@ -471,6 +471,19 @@ function waitingQueue(repo: string): PendingRow[] {
   return getDb().prepare("SELECT * FROM dev_ops_pending_merges WHERE status = 'waiting' AND repo = ? COLLATE NOCASE ORDER BY id").all(repo) as PendingRow[]
 }
 
+/**
+ * The PR at the front of one repo's merge queue, or null when the queue is
+ * empty (or the table is not there yet). The delivery loop reads this so it
+ * never brings a different PR up to date (obj 905436).
+ */
+export function devQueueHeadPr(repo: string): number | null {
+  try {
+    return waitingQueue(repo)[0]?.pr_number ?? null
+  } catch {
+    return null
+  }
+}
+
 /** Rows `devMerge` is updating inside a chat call right now; the tick leaves their repo alone for that pass. */
 const inlineHeads = new Set<number>()
 

@@ -81,3 +81,8 @@ export const SECRET_NAME_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/
 export function toSecretName(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9_]+/g, '_').replace(/^_+/, '').slice(0, 64)
 }
+
+/** True when the text holds something that looks like a key or password, so it is never kept as a draft (obj 905393). */
+export function holdsSecret(text: string): boolean {
+  return detectSecrets(text).length > 0
+}

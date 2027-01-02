@@ -63,6 +63,12 @@ export const DENY_CHOICE = 'deny'
  */
 export const OWN_ANSWER_CHOICE = 'own'
 
+/**
+ * The longest chat message a person may send (POST /api/agent-chat/…/messages).
+ * A decision note uses the same limit, so there is ONE number for both.
+ */
+export const CHAT_MESSAGE_MAX_CHARS = 8000
+
 export const DECISION_LIMITS = {
   minOptions: 2,
   maxOptions: 4,
@@ -76,11 +82,27 @@ export const DECISION_LIMITS = {
   /** The target is "under about 200 words"; past this the briefing is flagged as long (not refused). */
   softWordLimit: 220,
   questionBodyMax: 1000,
-  /** A free-text answer (OWN_ANSWER_CHOICE). */
-  ownAnswerMax: 2000,
+  /**
+   * The note a person writes when answering a decision ("Anything the bot should
+   * know?"). Same limit as a chat message. A longer note is REFUSED, never cut.
+   */
+  noteMax: CHAT_MESSAGE_MAX_CHARS,
+  /** A free-text answer (OWN_ANSWER_CHOICE). It is stored as the decision note, so it has the note's limit. */
+  ownAnswerMax: CHAT_MESSAGE_MAX_CHARS,
   /** Plain-language retrieval instructions for a decision's required secret (obj 902688). */
   secretInstructionsMax: 500,
 } as const
+
+/**
+ * The one check for a decision note's length, used by the form and the API.
+ * Returns the plain message to show when the (trimmed) note is too long, else null.
+ */
+export function decisionNoteTooLong(note: string | null | undefined): string | null {
+  const length = (note ?? '').trim().length
+  if (length <= DECISION_LIMITS.noteMax) return null
+  const max = DECISION_LIMITS.noteMax.toLocaleString('en-US')
+  return `Your note is too long: ${length.toLocaleString('en-US')} characters. The limit is ${max} characters (${DECISION_LIMITS.noteMax}). Shorten it and send again.`
+}
 
 export interface DecisionOption {
   /** Short stable key: A, B, C, D. Assigned by the server when missing. */

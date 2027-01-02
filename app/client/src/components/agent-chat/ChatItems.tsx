@@ -205,14 +205,18 @@ export function UserBubble({
           <p className="mt-1 flex justify-end">
             <Badge tone="accent">
               <Clock aria-hidden="true" className="h-3 w-3" />
-              {sending ? 'Sending…' : held ? 'Waiting for you' : 'Queued'}
+              {sending ? 'Sending…' : held ? 'Waiting for you' : m.meta?.queue_next ? 'Queued' : 'Joining this run'}
             </Badge>
           </p>
         ) : (
-          <p className="mt-1 text-right text-caption text-tertiary">{time(m.created_at)}</p>
+          <p className="mt-1 text-right text-caption text-tertiary">
+            {/* obj 905389: this message joined a run that was already working. */}
+            {m.meta?.steered && <span data-testid="steered-label">Sent while working · </span>}
+            {time(m.created_at)}
+          </p>
         )}
       </div>
-      {queued && onRemove && (
+      {queued && !held && onRemove && (
         <button
           type="button"
           onClick={onRemove}

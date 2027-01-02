@@ -213,5 +213,17 @@ describe('L-27 A5+C4(A): ConversationHeader non-decision blockers & BotSidebar R
     const salesChip = host.querySelector('li[data-bot="sales-bot"] [data-testid="bot-loop-label"]') as HTMLElement
     expect(salesChip.textContent).toBe('2 goals')
     expect(salesChip.dataset.tone).toBe('neutral')
+
+    // obj 905480: the label is no longer a visible pill; the avatar dot carries it.
+    for (const chip of [ctoChip, devChip, salesChip]) expect(chip.className).toContain('sr-only')
+    const dot = (slug: string) => host.querySelector(`li[data-bot="${slug}"] [data-testid="bot-attention-dot"]`) as HTMLElement | null
+    expect(dot('example-cto')!.dataset.tone).toBe('needs')
+    expect(dot('example-cto')!.className).toContain('bg-sig-needs')
+    expect(dot('example-cto')!.getAttribute('title')).toBe('2 needs you')
+    expect(dot('operation-kit-dev')!.dataset.tone).toBe('review')
+    expect(dot('operation-kit-dev')!.getAttribute('title')).toBe('2 ready to close')
+    expect(dot('sales-bot')).toBeNull()
+    expect(host.querySelector('li[data-bot="example-cto"] button')!.getAttribute('title')).toContain('2 needs you')
+    expect(host.querySelector('li[data-bot="operation-kit-dev"] button')!.getAttribute('title')).toContain('2 ready to close')
   })
 })

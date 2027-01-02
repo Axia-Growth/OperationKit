@@ -266,6 +266,10 @@ export interface ChatMessageRow {
     continue_from?: number
     /** obj 901488: a queued message that was waiting when the person pressed Stop. It is not delivered until they confirm. */
     held?: boolean
+    /** obj 905389: a queued message the person sent with Queue: it runs as its own next turn, never inside the running one. */
+    queue_next?: boolean
+    /** obj 905389: this message joined a run that was already working (steer). Display only: it grants nothing. */
+    steered?: boolean
     /** obj 902472 (a tool row): the model's arguments were not valid JSON, so the tool was not run. */
     bad_arguments?: boolean
     /** obj 902617: the request_secret form this row renders or reports on. */
@@ -418,9 +422,10 @@ export function withAnsweredBy(rows: ChatMessageRow[], db: { prepare: ReturnType
 export function listMessages(
   userId: number,
   slug: string,
-  opts: { afterId?: number; beforeId?: number; limit?: number; lane?: ChatLane } = {},
+  opts: { afterId?: number; beforeId?: number; limit?: number; lane?: ChatLane; cap?: number } = {},
 ): ChatMessageRow[] {
-  const limit = Math.min(500, Math.max(1, opts.limit ?? 200))
+  // obj 905392: `cap` lifts the 500 ceiling for a page that must reach back to one linked message.
+  const limit = Math.min(opts.cap ?? 500, Math.max(1, opts.limit ?? 200))
   // obj 905146: `beforeId` reads the page of OLDER rows above one already on
   // screen. It rides on the lane predicate (its value is the last lane param).
   const before = opts.beforeId && opts.beforeId > 0 ? opts.beforeId : null
@@ -913,6 +918,14 @@ export async function runModelLoop(p: {
   reportLimit?: boolean
   /** obj 901491: called as each model round starts, with the rounds finished so far. */
   onStep?: (step: number) => void
+  /**
+   * obj 905389: messages the person sent while this run was working, to be
+   * handed to the model now (steer). Called only at a step boundary: before a
+   * model call, and when the model gave a final answer. Never between a tool
+   * call and its result, so a tool round is always complete in the transcript.
+   * The caller moves each message out of the queue exactly once.
+   */
+  steer?: () => ChatMessage[]
 }): Promise<LoopResult> {
   const { provider, convo, ctx, mcpTools, record } = p
   const limit = p.maxSteps ?? maxSteps()
@@ -953,6 +966,9 @@ export async function runModelLoop(p: {
     if (p.signal?.aborted) return { kind: 'stopped', step }
     if (outOfTime()) return timeLimit(step)
     p.onStep?.(step)
+    // obj 905389: what the person sent while the last round ran joins this run here.
+    const steered = p.steer?.() ?? []
+    if (steered.length) convo.push(...steered)
     // A model call still in flight when the time budget ends is cancelled (a
     // model call changes nothing). A tool call is never cut off part-way: the
     // budget is checked before each one, not during it.
@@ -1030,6 +1046,17 @@ export async function runModelLoop(p: {
         tool_name: null,
         meta: { provider_label: provider.label, ...(promise.flagged ? { deploy_promise: true } : {}), ...(asks.length ? { chore_ask: asks.map(a => a.kind), ...(choreNudged ? { chore_nudged: true } : {}) } : choreNudged ? { chore_rewritten: true } : {}) },
       })
+      // obj 905389: a message that arrived while this answer was being written
+      // still belongs to this run: the answer stays in the transcript and the
+      // run goes on with the new message, instead of a second run starting.
+      if (step + 1 < limit && !p.signal?.aborted && !outOfTime()) {
+        const late = p.steer?.() ?? []
+        if (late.length) {
+          convo.push({ role: 'assistant', content: text })
+          convo.push(...late)
+          continue
+        }
+      }
       return { kind: 'answered', text, step }
     }
 
@@ -1207,6 +1234,13 @@ export function stepLimitList(done: { name: string; summary: string; ok: boolean
  */
 interface RunningTurn {
   controller: AbortController
+  /**
+   * obj 905389: may a message typed now join this run? Only a run the person
+   * started takes one. A turn nobody typed (a follow-up, a bot-reply or card
+   * wake) never does: the person's message runs as its own turn, first in
+   * line after it (obj 904928).
+   */
+  steerable: boolean
 }
 const inFlight = new Map<string, RunningTurn>()
 /** The background drain of each lane's queue, so a caller (or a test) can wait for the lane to go quiet. */
@@ -1276,6 +1310,12 @@ export interface TurnInput {
    * in the lane. Used by the drain that follows a turn; an empty queue is a no-op.
    */
   drainOnly?: boolean
+  /**
+   * obj 905389: the person chose Queue. If a run is working in the lane, this
+   * message waits and runs as its own next turn after it, instead of joining
+   * (steering) that run, which is the default. No effect on an idle lane.
+   */
+  queueNext?: boolean
   /**
    * obj 900977: the client's id for this message. Stored on the user row; a
    * second submit with the same id in the same lane returns the stored row and
@@ -1379,7 +1419,7 @@ import type { LaneTurnJob, LaneTurnState } from '@operationkit/shared'
 export type { LaneTurnJob, LaneTurnState } from '@operationkit/shared'
 
 /** `ready` = only the ones that may be delivered now, i.e. not held after a Stop (obj 901488). */
-function queuedRows(userId: number, slug: string, lane: ChatLane, which: 'all' | 'ready' = 'all'): ChatMessageRow[] {
+function queuedRows(userId: number, slug: string, lane: ChatLane, which: 'all' | 'ready' | 'steer' = 'all'): ChatMessageRow[] {
   const { sql, params } = lanePredicate(lane)
   const rows = getDb()
     .prepare(
@@ -1389,7 +1429,27 @@ function queuedRows(userId: number, slug: string, lane: ChatLane, which: 'all' |
     )
     .all(userId, slug, ...params) as Record<string, unknown>[]
   const all = rows.map(mapRow)
+  if (which === 'steer') {
+    // Oldest first, and only up to the first message that must wait: order is never changed.
+    const ready = withImages(all.filter(r => !r.meta?.held))
+    const stop = ready.findIndex(r => !canSteer(r))
+    return stop < 0 ? ready : ready.slice(0, stop)
+  }
   return withImages(which === 'ready' ? all.filter(r => !r.meta?.held) : all)
+}
+
+/**
+ * obj 905389: may this queued message join the run that is working now?
+ * Only a plain typed message does. Everything that changes how a turn is set
+ * up waits for its own turn, as before: a message sent with Queue, an outside
+ * agent's message (its turn runs with fewer tools), a voice message, a
+ * Continue press, a reply to a proposal, and a message with attachments.
+ */
+function canSteer(r: ChatMessageRow): boolean {
+  const m = r.meta
+  if (!m?.queued || m.held || m.queue_next) return false
+  if (m.outside_agent || m.input === 'voice' || m.kind === 'continue' || typeof m.proposal_reply_id === 'number') return false
+  return r.images.length === 0
 }
 
 export function laneTurnState(userId: number, slug: string, lane: ChatLane = MAIN_LANE): LaneTurnState {
@@ -1470,10 +1530,10 @@ export function isAgentChatRunning(userId: number, slug: string): boolean {
  * images, sent time and client id, no `queued` flag) so the model and the transcript both
  * read it after the answer it was waiting behind — never in the middle of it.
  */
-function deliverQueued(userId: number, slug: string, lane: ChatLane): ChatMessageRow[] {
+function deliverQueued(userId: number, slug: string, lane: ChatLane, which: 'ready' | 'steer' = 'ready'): ChatMessageRow[] {
   const db = getDb()
   // obj 901488: a message held after a Stop stays where it is until the person confirms.
-  const waiting = queuedRows(userId, slug, lane, 'ready')
+  const waiting = queuedRows(userId, slug, lane, which)
   if (waiting.length === 0) return []
   const ids = db.transaction(() =>
     waiting.map(q => {
@@ -1483,7 +1543,7 @@ function deliverQueued(userId: number, slug: string, lane: ChatLane): ChatMessag
         )
         // obj 900977: the client id travels with the message, so a late repeat
         // of the same POST still finds it and the client still recognises it.
-        .run(userId, slug, 'user', q.content, deliveredMeta(q.meta), laneThreadId(lane), q.created_at)
+        .run(userId, slug, 'user', q.content, deliveredMeta(q.meta, which === 'steer'), laneThreadId(lane), q.created_at)
       const id = Number(info.lastInsertRowid)
       // obj 903028: the re-filed row keeps who sent it (the queued row's sender columns).
       db.prepare(
@@ -1501,8 +1561,9 @@ function deliverQueued(userId: number, slug: string, lane: ChatLane): ChatMessag
 }
 
 /** What a queued row keeps once delivered: its client id and, for a Continue press, what it continues (obj 901488). Never `queued` / `held`. */
-function deliveredMeta(meta: ChatMessageRow['meta']): string | null {
+function deliveredMeta(meta: ChatMessageRow['meta'], steered = false): string | null {
   const keep = {
+    ...(steered ? { steered: true } : {}),
     // obj 903270: a queued outside-agent message stays one when it is delivered (frame + refused tools).
     ...(meta?.outside_agent ? { outside_agent: meta.outside_agent } : {}),
     ...(meta?.client_msg_id ? { client_msg_id: meta.client_msg_id } : {}),
@@ -1537,7 +1598,7 @@ export type SubmitResult =
    * it, when answered). Nothing was added and nothing was run.
    */
   | { queued: false; messages: ChatMessageRow[]; duplicate?: boolean; duplicateState?: DuplicateState; duplicateBy?: 'id' | 'text' | 'continue'; background?: boolean; autoThread?: { thread_id: number; parent_message_id: number } }
-  | { queued: true; messages: ChatMessageRow[]; duplicate?: boolean; duplicateState?: DuplicateState; duplicateBy?: 'id' | 'text' | 'continue'; background?: false; autoThread?: { thread_id: number; parent_message_id: number } }
+  | { queued: true; /** obj 905389: true = it joins the running run at its next step; false = it runs as its own next turn. */ steer?: boolean; messages: ChatMessageRow[]; duplicate?: boolean; duplicateState?: DuplicateState; duplicateBy?: 'id' | 'text' | 'continue'; background?: false; autoThread?: { thread_id: number; parent_message_id: number } }
 
 /** The person pressed Continue on something that cannot be continued (obj 901488). */
 export class ChatContinueError extends Error {
@@ -1636,8 +1697,9 @@ function findContinueOf(userId: number, slug: string, lane: ChatLane, answerId: 
 }
 
 /** What a new user row carries: its client id and, for a Continue press, the answer it resumes. */
-function userRowMeta(input: Pick<TurnInput, 'clientMsgId' | 'continueFrom' | 'ownerBrowser' | 'voice' | 'proposalReplyId' | 'outsideAgent'>, queued: boolean): ChatMessageRow['meta'] {
+function userRowMeta(input: Pick<TurnInput, 'clientMsgId' | 'continueFrom' | 'ownerBrowser' | 'voice' | 'proposalReplyId' | 'outsideAgent' | 'queueNext'>, queued: boolean): ChatMessageRow['meta'] {
   const meta = {
+    ...(queued && input.queueNext === true ? { queue_next: true } : {}),
     ...(input.outsideAgent ? { outside_agent: input.outsideAgent } : {}),
     ...(queued ? { queued: true } : {}),
     ...(input.clientMsgId ? { client_msg_id: input.clientMsgId } : {}),
@@ -1817,16 +1879,19 @@ export async function submitMessage(input: TurnInput): Promise<SubmitResult> {
   if (!inFlight.has(turnKey(userId, slug, lane))) {
     return runWithForegroundBudget(input, lane, (turnMessages, sink, background) => (background ? [...sink] : turnMessages))
   }
+  // obj 905389: only a plain typed message steers. Anything that needs its own
+  // turn set-up is stamped `queue_next`, so the row itself says how it is delivered.
+  const ownTurn = input.queueNext === true || inFlight.get(turnKey(userId, slug, lane))?.steerable !== true || !!input.outsideAgent || input.voice === true || !!input.continueFrom || !!input.proposalReplyId || (input.images ?? []).length > 0
   const row = addMessage(
     userId,
     slug,
-    { role: 'user', content: input.text, provider: null, model: null, tool_name: null, meta: userRowMeta(input, true) },
+    { role: 'user', content: input.text, provider: null, model: null, tool_name: null, meta: userRowMeta({ ...input, queueNext: ownTurn }, true) },
     input.images ?? [],
     lane,
     input.sender,
   )
   touchThread(lane)
-  return { queued: true, messages: [row] }
+  return { queued: true, messages: [row], steer: canSteer(row) }
 }
 
 /**
@@ -1854,6 +1919,16 @@ export function releaseHeldMessages(userId: number, slug: string, lane: ChatLane
         WHERE user_id = ? AND agent_slug = ? AND ${sql} AND role = 'user' AND json_extract(meta, '$.queued') = 1 AND json_extract(meta, '$.held') = 1`,
     )
     .run(userId, slug, ...params).changes
+}
+
+/**
+ * obj 905389: the person pressed Discard on the messages held after a Stop.
+ * Only held rows go; a message still waiting behind a running turn is untouched.
+ */
+export function discardHeldMessages(userId: number, slug: string, lane: ChatLane = MAIN_LANE): number {
+  const held = queuedRows(userId, slug, lane).filter(r => r.meta?.held)
+  for (const q of held) deleteMessage(q.id)
+  return held.length
 }
 
 /** Hold every message queued in a lane (the turn they waited behind was stopped). */
@@ -1962,7 +2037,7 @@ export async function runTurn(input: TurnInput): Promise<{ messages: ChatMessage
     else input.signal.addEventListener('abort', () => controller.abort(), { once: true })
   }
   const signal = controller.signal
-  inFlight.set(key, { controller })
+  inFlight.set(key, { controller, steerable: !input.followup })
   // obj 901025: push the sidebar/header to "Working" the instant the turn
   // starts — don't wait for the first assistant row (which can be seconds away
   // behind a tool call) or the next 30s poll.
@@ -2181,6 +2256,20 @@ export async function runTurn(input: TurnInput): Promise<{ messages: ChatMessage
         ? { maxSteps: budget.maxSteps, deadlineAt: now().getTime() + budget.maxSeconds * 1000, nowMs: () => now().getTime(), reportLimit: true }
         : { maxSteps: maxSteps(env) }),
       onStep: step => { if (jobId !== null) noteTurnProgress(jobId, { steps: step, toolCalls }) },
+      // obj 905389: a plain message typed while this run works joins it at the
+      // next step boundary. deliverQueued moves each row out of the queue in one
+      // transaction, so a message is handed over exactly once: never lost, never
+      // twice. Its id is deliberately NOT added to ctx.turnMessageIds: a steered
+      // message is never the "ask" a merge or deploy gate accepts for this run.
+      steer: () => {
+        // A turn nobody typed takes no steered message (see RunningTurn.steerable).
+        if (input.followup) return []
+        const rows = deliverQueued(userId, agent.slug, lane, 'steer')
+        if (rows.length === 0) return []
+        for (const r of rows) { created.push(r); input.onRow?.(r) }
+        touchThread(lane)
+        return rows.map(r => ({ role: 'user' as const, content: userContentForModel(r, provider.supportsImages) }))
+      },
       record: (m, images) => {
         // obj 904207: every row an outside-agent turn writes says so, so nothing later
         // (the text-form loop recovery) acts on it as if the bot had chosen it in an ordinary turn.

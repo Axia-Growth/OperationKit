@@ -1,0 +1,8 @@
+{
+  "name": "Hello App",
+  "icon": "👋",
+  "workspaces": ["operationkit"],
+  "agents": ["operation-kit-dev"],
+  "secrets": ["HELLO_APP_API_KEY"],
+  "allowed_hosts": ["api.example.com"]
+}

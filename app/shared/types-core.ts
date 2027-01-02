@@ -728,6 +728,10 @@ export interface SessionMessage {
   sender?: MessageSender
   /** obj 900412: a `followup` sent while the worker was mid-turn. It waits for
    *  that turn to finish instead of restarting it. */
+  /** obj 905406: a silent turn cap continuation marker (`followup`). The thread shows a grey "Continued" divider, not a bubble. */
+  continued?: boolean
+  /** obj 905406: this `error` is the per-run turn cap itself. Not a failure: the thread does not show a red box for it. */
+  turnCap?: boolean
   queued?: boolean
 }
 

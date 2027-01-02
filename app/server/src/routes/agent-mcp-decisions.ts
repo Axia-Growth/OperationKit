@@ -18,7 +18,7 @@
  * there); `ToolError` is loaded lazily at call time so there is no import cycle
  * at module evaluation.
  */
-import { clipUnknown } from '@operationkit/shared'
+import { clipUnknown, DECISION_LIMITS } from '@operationkit/shared'
 import type { McpTool, RestCall } from './agent-mcp.js'
 import { publicCardUrl, resolvePublicBaseUrl } from '../lib/public-url.js'
 
@@ -153,7 +153,7 @@ export const DECISION_TOOLS: McpTool[] = [
         chosen: d.chosen ?? null,
         decided_by: d.decided_by ?? null,
         decided_at: d.decided_at ?? null,
-        answer: clipMcp(d.decision_note, 2000) ?? null,
+        answer: clipMcp(d.decision_note, DECISION_LIMITS.noteMax) ?? null,
         outcome: d.outcome ?? null,
         outcome_text: d.outcome_text ?? null,
         withdrawn_reason: d.withdrawn_reason ?? null,

@@ -134,12 +134,12 @@ let server: http.Server
 let baseUrl = ''
 const bodies: string[] = []
 
-async function say(slug: string, text: string): Promise<{ status: number; json: any; retryAfter: string | null }> {
+async function say(slug: string, text: string, queue = false): Promise<{ status: number; json: any; retryAfter: string | null }> {
   const t = jwt.sign({ id: OWNER, username: 'owner', role: 'member' }, process.env.JWT_SECRET as string, { expiresIn: '1h' })
   const res = await fetch(`${baseUrl}/api/agent-chat/agents/${slug}/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: `token=${t}` },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, ...(queue ? { queue: true } : {}) }),
   })
   const body = await res.text()
   bodies.push(body)
@@ -218,10 +218,10 @@ describe('agent chat on the seat pool while card sessions run (obj 900624)', () 
 
     // Three bots, two rounds, all in flight at the same time.
     // (obj 901488: the same text twice in a row is ONE message, so the second differs.)
-    const turns = await Promise.all(BOTS.flatMap(slug => [say(slug, 'status?'), say(slug, 'status now?').catch(e => e)]))
+    const turns = await Promise.all(BOTS.flatMap(slug => [say(slug, 'status?'), say(slug, 'status now?', true).catch(e => e)]))
     const ok = turns.filter(t => t.status === 200)
     // A second message to the same bot while the first is running
-    // is queued (202, obj 900949) — but nothing may come back "Not logged in".
+    // is queued (202, obj 900949; obj 905389: sent with Queue, so it does not join the first run) — but nothing may come back "Not logged in".
     for (const t of turns) expect([200, 202]).toContain(t.status)
     expect(ok.length).toBeGreaterThanOrEqual(BOTS.length)
     for (const t of ok) {

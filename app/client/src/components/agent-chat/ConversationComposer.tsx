@@ -38,6 +38,8 @@ export interface ConversationComposerProps {
   onStop: () => void
   onDiscardQueued: (n: number) => void
   onSend: () => void
+  /** obj 905389: send as a separate next task instead of joining the run that is working. Shown only while the bot works. */
+  onQueue?: () => void
   dictation: {
     supported: boolean
     listening: boolean
@@ -80,6 +82,7 @@ export function ConversationComposer({
   onStop,
   onDiscardQueued,
   onSend,
+  onQueue,
   dictation,
   voiceDraft,
   onSilenceSpoken,
@@ -272,7 +275,31 @@ export function ConversationComposer({
                 Stop
               </Button>
             )}
-            <Button type="submit" variant="primary" size="sm" onMouseDown={keepKeyboard} disabled={!text.trim() && images.length === 0} className="min-h-[40px] sm:min-h-[32px]">
+            {working && onQueue && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="queue-next"
+                onMouseDown={keepKeyboard}
+                onClick={onQueue}
+                disabled={!text.trim() && images.length === 0}
+                title={`Run this as a separate task after ${agent.name} finishes the current one`}
+                aria-label="Queue: run this as a separate task after the current one"
+                className="min-h-[40px] sm:min-h-[32px]"
+              >
+                Queue
+              </Button>
+            )}
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              onMouseDown={keepKeyboard}
+              disabled={!text.trim() && images.length === 0}
+              title={working ? `Send to ${agent.name} now: it joins the task in progress` : undefined}
+              className="min-h-[40px] sm:min-h-[32px]"
+            >
               Send
             </Button>
           </div>

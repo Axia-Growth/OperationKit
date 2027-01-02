@@ -34,6 +34,7 @@ import type Database from 'better-sqlite3'
 import {
   DENY_CHOICE,
   DECISION_LIMITS,
+  decisionNoteTooLong,
   OWN_ANSWER_CHOICE,
   chosenLabel,
   optionFor,
@@ -1162,11 +1163,14 @@ export function recordChoice(
   p: { choice: string; by: string; note?: string | null },
 ): DecisionView {
   ensure(db)
+  // A note over the limit is refused, never cut: the person's words reach the worker whole or not at all.
+  const tooLong = decisionNoteTooLong(p.note)
+  if (tooLong) throw new DecisionError(tooLong, 400)
   const res = db
     .prepare(
       "UPDATE decisions SET state = 'decided', chosen = ?, decided_by = ?, decided_at = datetime('now'), decision_note = ?, updated_at = datetime('now') WHERE id = ? AND state = 'open'",
     )
-    .run(p.choice, p.by, p.note?.trim() ? p.note.trim().slice(0, p.choice === OWN_ANSWER_CHOICE ? DECISION_LIMITS.ownAnswerMax : 1000) : null, id)
+    .run(p.choice, p.by, p.note?.trim() ? p.note.trim() : null, id)
   if (res.changes === 0) {
     const cur = getDecision(db, id)
     if (!cur) throw new DecisionError('Decision not found', 404)

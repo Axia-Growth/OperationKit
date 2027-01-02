@@ -25,7 +25,9 @@
  *  - CI: pending waits; red / neutral / cancelled refuse; every non-skipped
  *    check must be `success` and the strict required-check rule must hold;
  *  - BEHIND → GitHub update-branch pinned to the head read, then wait: the new
- *    head needs green CI and its OWN independent review;
+ *    head needs green CI and its OWN independent review. Per repo only ONE PR
+ *    at a time is brought up to date (obj 905436, `createUpdateLane`): the
+ *    others stay `queued_behind`, untouched, until they reach the front;
  *  - only `CLEAN` merges (never HAS_HOOKS, never BLOCKED / UNSTABLE / DIRTY);
  *  - no stored review for this head → run it (review.ts) and decide again;
  *  - pass → `gh pr merge --squash --delete-branch --match-head-commit <reviewed sha>`.
@@ -153,6 +155,66 @@ export function precheckLoopCard(card: LoopCard, s: Pick<DeliveryLoopSettings, '
   return null
 }
 
+// ── one update-branch at a time, per repo (obj 905436, loop L-95) ─────────────
+
+export const QUEUED_BEHIND_CODE = 'queued_behind'
+
+/**
+ * Every update-branch restarts the PR's gate (about an hour), and every merge
+ * to main leaves every other open PR BEHIND again. So updating ALL behind PRs
+ * on each tick buys nothing: only one of them can merge next, and the rest
+ * are behind again the moment it does. The lane lets the sweep bring exactly
+ * ONE PR per repo up to date: the next in line.
+ *
+ * Next in line (one sweep, cards in id order, oldest first):
+ *  1. if the Dev bot's merge queue (`dev_ops_pending_merges`, dev-ops/merge.ts)
+ *     has a waiting row for the repo, its head PR is next in line; the loop
+ *     never updates a different PR, so the two paths cannot pick differently;
+ *  2. otherwise the first card of the sweep that is still on its way to a
+ *     merge: it merged or was updated this tick, or it is waiting (CI running
+ *     on its head, its review pending, GitHub still working out the merge
+ *     state). A card that was skipped or refused (hold label, merge_hold,
+ *     reserved, failed review, red CI…) never takes the place, so it cannot
+ *     block the PRs behind it.
+ * Every other BEHIND PR gets `waiting / queued_behind` and NO GitHub write,
+ * the same rule as `queued_behind` in dev-ops/merge.ts.
+ *
+ * The lane only ever withholds an update-branch call. It never updates or
+ * merges anything itself, and it does not change which PRs may merge.
+ */
+export interface UpdateLane {
+  /** May this PR be brought up to date now? `null` = yes; else why not (no GitHub call is made). */
+  blocked(repo: string, prNumber: number): string | null
+  /** Tell the lane what happened to a card this sweep (call for every card, in order). */
+  note(r: Pick<LoopCardResult, 'outcome' | 'code' | 'repo' | 'pr_number'>): void
+}
+
+export function createUpdateLane(opts: { devQueueHead?: (repo: string) => number | null; closed?: string } = {}): UpdateLane {
+  const holder = new Map<string, number>()
+  return {
+    blocked(repo, prNumber) {
+      if (opts.closed) return opts.closed
+      const devHead = opts.devQueueHead?.(repo) ?? null
+      if (devHead != null && devHead !== prNumber) {
+        return `PR #${devHead} is at the front of the merge queue for ${repo}; this branch is not updated until it is next in line`
+      }
+      const first = holder.get(repo.toLowerCase())
+      if (first != null && first !== prNumber) {
+        return `PR #${first} is next in line to merge on ${repo}; this branch is not updated (no new CI run) until it reaches the front`
+      }
+      return null
+    },
+    note(r) {
+      if (!r.repo || !r.pr_number) return
+      const k = r.repo.toLowerCase()
+      if (holder.has(k)) return
+      const onItsWay = r.outcome === 'merged' || r.outcome === 'updated' || r.outcome === 'reviewed'
+        || (r.outcome === 'waiting' && r.code !== QUEUED_BEHIND_CODE)
+      if (onItsWay) holder.set(k, r.pr_number)
+    },
+  }
+}
+
 // ── side effects ──────────────────────────────────────────────────────────────
 
 export interface LoopNotes {
@@ -180,6 +242,11 @@ export interface LoopMergeDeps {
    * was none). Names and codes only: never a token.
    */
   onGithubAuth?: (r: { ok: true; source: LoopGithubSource } | { ok: false; code: string; why: string; needs?: string }) => void
+  /**
+   * obj 905436: the sweep's one-at-a-time rule for update-branch. Absent (a
+   * direct call, tests) = no rule, as before.
+   */
+  updateLane?: UpdateLane
   /** Called when a merge landed (the deploy step picks it up). */
   onMerged?: (r: { repo: string; prNumber: number; headSha: string; mergeSha: string | null; cardId: number }) => void
 }
@@ -351,7 +418,10 @@ export async function processLoopCard(card: LoopCard, s: DeliveryLoopSettings, d
       case 'refuse':
         notes.refuse(card, repo, prNumber, f.headSha, d.code, d.why)
         return out('refused', d.code, d.why)
-      case 'update_branch':
+      case 'update_branch': {
+        // obj 905436: only the next-in-line PR of a repo is brought up to date.
+        const queued = deps.updateLane?.blocked(repo, prNumber) ?? null
+        if (queued) return out('waiting', QUEUED_BEHIND_CODE, queued)
         try {
           await updateBranch(exec, repo, prNumber, f.headSha)
           notes.audit({ action: 'update_branch', outcome: 'done', code: 'behind', objective_id: card.id, repo, pr_number: prNumber, head_sha: f.headSha, detail: 'GitHub update-branch; the new head needs green CI and its own independent review' })
@@ -362,6 +432,7 @@ export async function processLoopCard(card: LoopCard, s: DeliveryLoopSettings, d
           notes.refuse(card, repo, prNumber, f.headSha, 'update_branch_failed', `GitHub would not update the branch (${scrub((err as Error).message, 200)})`)
           return out('refused', 'update_branch_failed')
         }
+      }
       case 'review': {
         if (pass > 0) return out('waiting', 'review_pending', 'the independent review of this head has not answered yet')
         try {

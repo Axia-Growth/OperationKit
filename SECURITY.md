@@ -11,7 +11,7 @@ If you would not give someone SSH on this host, do not give them a login that ca
 | Trusted operators | Anyone who can spawn a session is trusted with the host. Agent CLIs run with auto-approval (`--dangerously-skip-permissions` / Grok `--always-approve`). |
 | Docker socket | Client installs (`install/docker-compose.yml`) do **not** mount `/var/run/docker.sock` into the app. A policy sidecar (`install/docker-proxy/`) owns it and only lets the app create locked-down sandboxes and manage containers that carry the sandbox label; every call is logged. The repo-root `docker-compose.yml` (the upstream operator's own development layout) still mounts the socket, which is equivalent to host root. See "Docker socket" below. |
 | Shared container | Claude/Codex/Grok home directories and host project mounts are visible inside the same container. Workspaces are a SQL filter, not a jail. |
-| Disk trust | SQLite and session transcripts sit on disk. Operation Kit Engineers set up disk encryption on the server during install, before the installer runs; the app does not add a separate whole-database encryption layer on top. PATs, Google refresh tokens, and the secrets store use AES-256-GCM. |
+| Disk trust | SQLite and session transcripts sit on disk. Encrypt the disk; there is no whole-database encryption. PATs, Google refresh tokens, and the secrets store use AES-256-GCM. |
 | Single node | Login throttling and webhook dedupe are in-process. One Node process, one host. |
 
 A later “PE diligence” pass is: dedicated tenant, MFA/SSO, socket-less member sessions, scoped spawn env, transcript encryption. None of that is this baseline.
@@ -155,7 +155,7 @@ We will acknowledge, fix, and credit (unless you ask not to).
    can also edit DNS, tunnels, identity providers and service tokens, and it only needs to exist for
    the length of the install.
 
-## Open hardening items
+## Known gaps (documented, not hidden)
 
 - Docker socket: closed for the app on client installs (policy sidecar). What is left:
   - the sidecar itself holds the socket (= host root); it is ~700 lines of plain Node with no dependencies,

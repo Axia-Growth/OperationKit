@@ -15,12 +15,13 @@ const TEXT_NON_COLOR = /^(left|center|right|justify|start|end|ellipsis|clip|wrap
 const BG_NON_COLOR = /^(fixed|local|scroll|no-repeat|repeat.*|cover|contain|auto|center|top|bottom|left|right|none|gradient-.*|clip-.*|origin-.*|blend-.*)$/
 const BORDER_STYLE = /^(solid|dashed|dotted|double|hidden|none)$/
 const WIDTH_VALUE = /^(\d+|\[\d+(\.\d+)?px\])$/
+const OUTLINE_STYLE = /^(none|dashed|dotted|double|hidden)$/
 const DISPLAY = new Set(['block', 'inline-block', 'inline', 'flex', 'inline-flex', 'grid', 'inline-grid', 'hidden', 'contents', 'table', 'flow-root'])
 const POSITION = new Set(['static', 'fixed', 'absolute', 'relative', 'sticky'])
 const FONT_WEIGHT = /^(thin|extralight|light|normal|medium|semibold|bold|extrabold|black)$/
 const SIMPLE_PREFIXES = [
   'min-w', 'max-w', 'min-h', 'max-h', 'w', 'h', 'size', 'tracking', 'leading', 'shadow', 'opacity', 'z',
-  'justify', 'items', 'self', 'content', 'cursor', 'whitespace', 'outline', 'gap-x', 'gap-y', 'gap',
+  'justify', 'items', 'self', 'content', 'cursor', 'whitespace', 'gap-x', 'gap-y', 'gap',
   'overflow-x', 'overflow-y', 'overflow', 'inset-x', 'inset-y', 'inset', 'top', 'right', 'bottom', 'left',
   'grow', 'shrink', 'basis', 'order', 'col-span', 'row-span', 'select', 'pointer-events', 'duration', 'ease',
 ]
@@ -71,6 +72,13 @@ function groupOf(utility: string): [string, string[]] | null {
     if (!m[2] || /^(\d+|inset|\[\d+px\])$/.test(m[2])) return ['ring-w', []]
     if (m[2].startsWith('offset-')) return [/^offset-\d+$/.test(m[2]) ? 'ring-offset-w' : 'ring-offset-color', []]
     return ['ring-color', []]
+  }
+  m = /^outline(-(.+))?$/.exec(neg)
+  if (m) {
+    if (!m[2] || OUTLINE_STYLE.test(m[2])) return ['outline-style', []]
+    if (m[2].startsWith('offset-')) return ['outline-offset', []]
+    if (WIDTH_VALUE.test(m[2])) return ['outline-width', []]
+    return ['outline-color', []]
   }
   if (/^flex-(row|col)(-reverse)?$/.test(neg)) return ['flex-direction', []]
   if (/^flex-(wrap|nowrap|wrap-reverse)$/.test(neg)) return ['flex-wrap', []]

@@ -35,6 +35,7 @@ import feedRouter from './routes/feed.js'
 import shellRouter from './routes/shell.js'
 import docsRouter from './routes/docs.js'
 import filesRouter from './routes/files.js'
+import { appsApiRouter, appsStaticRouter } from './routes/apps.js'
 import memoryRouter from './routes/memory.js'
 import memoryCallsRouter from './routes/memory-calls.js'
 import memoryPrivacyRouter from './routes/memory-privacy.js'
@@ -345,6 +346,8 @@ app.use('/api/costs', costsRouter)  // /api/costs/summary, /daily, /by-objective
 app.use('/api', feedRouter)  // /api/projects/:project/feed, /api/feed/all
 app.use('/api/docs', docsRouter)  // /api/docs/tree, /api/docs/file
 app.use('/api/files', filesRouter)  // read-only workspace-scoped search/stat/download of non-markdown files (obj 715485)
+app.use('/api/apps', appsApiRouter)  // obj 905401: App API — an app's own storage/files, side thread with a listed agent, outbound HTTPS with named secrets; browser person + app workspace member only
+app.use('/apps', appsStaticRouter)  // obj 905401: /apps/<slug>/ — static UI of an app folder (apps/<slug>/); same sign-in, members of the app's workspaces only
 app.use('/api/memory', memoryCallsRouter)  // call intake for the event log: mci_ token or a member in the browser; Granola/Supercut/phone/upload (obj 902184; writes off until settings.memory_call_ingest_enabled='1')
 app.use('/api/memory', memoryPrivacyRouter)  // forget a person / company / my messages, call visibility moves, retention: recorded purges that really remove bytes (obj 902185; admin in the browser)
 app.use('/api/memory', memoryRouter)  // read-only event-log search: FTS + read + constrained SQL, workspace from the caller (obj 902183; off until settings.memory_tools_enabled='1')

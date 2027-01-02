@@ -18,8 +18,10 @@ import {
   resolveWorkdir,
   sendFollowUpHeld,
   followUpSessionText,
+  recordFollowUpInJsonl,
   transcriptPathFor,
 } from './session-manager.js'
+import { evaluateCeiling } from './job-accounting.js'
 import {
   recordFloorRunRow,
   logFloorMilestoneRow,
@@ -34,7 +36,9 @@ import { getArenaCohort, evaluateAndPromoteArena } from './arena-lifecycle.js'
 import { broadcast } from '../ws/index.js'
 import { runMachineStatusUpdate } from '../lib/status-lock.js'
 import { TRANSCRIPT_DIR, PROJECTS_DIR } from '../config.js'
-import { deliverQueuedFollowUps, listPendingFollowUps } from './followup-queue.js'
+import { deliverQueuedFollowUps, listPendingFollowUps, takePendingFollowUps, releaseFollowUps, combineQueuedFollowUps } from './followup-queue.js'
+import { measureSegmentProgress } from './stall-watchdog.js'
+import { TURN_CAP_CONTINUED_LABEL } from './turn-cap-continue.js'
 import { handleUnansweredFollowUp, readUnansweredFollowUps, resendUnanswered } from './unanswered-followup.js'
 import { bootResumeInterrupted, BOOT_RESUME_START_REASON, type BootResumeBudget, type BootResumeOutcome } from './boot-resume.js'
 import { noteStartReason } from './session-start-reasons.js'
@@ -451,10 +455,56 @@ export function handleOverloadDeath(objective: Objective): boolean {
  */
 export function handleTurnsDeath(objective: Objective): boolean {
   try {
-    const outcome = autoResumeOnTurns(objective.session_id!, objective)
-    if (outcome !== 'continued') return false // 'exhausted'/'skipped' → normal review parking
-
     const db = getDb()
+    const sessionId = objective.session_id!
+    const jsonlPath = transcriptPathFor(sessionId)
+    // obj 905406 — continue by progress since the last continuation point, read
+    // with the stall watchdog's own segment rule. Unreadable = no progress seen.
+    let progressed = false
+    try { progressed = measureSegmentProgress(fs.readFileSync(jsonlPath, 'utf-8').split('\n')).progressed } catch {}
+    // The card cost cap is only READ here (the existing guard's verdict).
+    let costCapReason: string | null = null
+    try {
+      const v = evaluateCeiling(db, objective.id, objective.workspace)
+      if (v.state === 'exceeded' && v.ceiling.costUsd !== null && v.spentUsd >= v.ceiling.costUsd) costCapReason = v.reason
+    } catch {}
+    let taken: number[] = []
+    let outcome: ReturnType<typeof autoResumeOnTurns>
+    try {
+      outcome = autoResumeOnTurns(sessionId, objective, {
+        progressed,
+        costCapReason,
+        // Messages queued on the card while the worker ran go in with the continue.
+        takeQueued: () => {
+          const items = takePendingFollowUps(db, objective.id)
+          if (items.length === 0) return null
+          taken = items.map(i => i.id)
+          return combineQueuedFollowUps(items, (m, sender) => followUpSessionText(m, sender))
+        },
+        markContinued: () => recordFollowUpInJsonl(sessionId, TURN_CAP_CONTINUED_LABEL, jsonlPath, undefined, { continued: true }),
+        onStop: (reason, message) => {
+          // Guarded append (obj 902465): never follows a link a session planted. A
+          // failed or refused append must not lose the activity_log row below.
+          try {
+            appendTranscriptSync(jsonlPath, JSON.stringify({ type: 'note', text: message, timestamp: new Date().toISOString() }) + '\n')
+          } catch (err) {
+            console.warn(`[turn-cap] stop note not written to the transcript of ${sessionId}:`, (err as Error).message)
+          }
+          try {
+            db.prepare(
+              `INSERT INTO activity_log (project, workspace, objective_id, session_id, event_type, title, detail)
+               VALUES (?, ?, ?, ?, 'milestone', ?, ?)`
+            ).run(objective.project || 'unknown', objective.workspace, objective.id, sessionId, `turn_cap_stop_${reason}`, message)
+          } catch {}
+        },
+      })
+    } catch (err) {
+      // The continue did not start: put the claimed messages back so nothing is lost.
+      if (taken.length) { try { releaseFollowUps(db, taken) } catch {} }
+      throw err
+    }
+    if (outcome !== 'continued') return false // a real stop or 'skipped' → normal review parking
+
     runMachineStatusUpdate(
       db,
       "UPDATE objectives SET status = 'working', updated_at = datetime('now') WHERE id = ?",
@@ -469,7 +519,9 @@ export function handleTurnsDeath(objective: Objective): boolean {
         objective.workspace,
         objective.id,
         objective.session_id,
-        'Hit the per-spawn turn cap (--max-turns) while still productive — auto-continued the same session. No work lost.'
+        progressed
+          ? 'Reached the per-run turn limit while making progress. Continued the same session. No work lost.'
+          : 'Reached the per-run turn limit with no new progress in this run. Continued the same session once more.'
       )
     } catch {}
     const updated = db.prepare('SELECT * FROM objectives WHERE id = ?').get(objective.id) as Objective

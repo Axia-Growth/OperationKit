@@ -14,6 +14,7 @@ import {
   type DecisionOutcome,
   type DecisionQueueItem,
   type DecisionView,
+  decisionNoteTooLong,
 } from '@operationkit/shared'
 import { ApiError, isSessionExpiredError, requestErrorMessage } from '../../lib/api'
 import { RequestErrorAlert, type RequestErrorView } from '../SessionExpiredNotice'
@@ -394,6 +395,12 @@ export function DecisionPopup({
     if (!item || busy) return false
     const d = item.decision
     const text = note.trim()
+    // Same check as the API: a note over the limit is refused with the limit named, never cut.
+    const tooLong = opts.reopen ? null : decisionNoteTooLong(opts.answer ?? text)
+    if (tooLong) {
+      setError({ message: tooLong, sessionExpired: false })
+      return false
+    }
     setBusy(opts.reopen ? 'reopen' : choice)
     setError(null)
     try {

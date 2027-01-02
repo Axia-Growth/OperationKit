@@ -11,6 +11,7 @@ import { AlertBell } from './AlertBell'
 import { UsageChip } from './UsageChip'
 import { UpdateSidebarLink } from './settings/UpdateNotice'
 import { SYSTEM_ROUTE } from '../lib/routes'
+import { AppsSidebarSection, type MyApp } from './AppsNav'
 import { displayName } from './decisions/home-view'
 
 /* ─────────────────────────────────────────────────────────────────────────
@@ -54,6 +55,7 @@ export function AppSidebar({
   theme,
   onToggleTheme,
   onLogout,
+  apps = [],
   className,
 }: {
   collapsed: boolean
@@ -76,6 +78,8 @@ export function AppSidebar({
   theme: 'light' | 'dark'
   onToggleTheme: () => void
   onLogout: () => void
+  /** Apps this person may use (obj 905401). Each opens in its own tab. */
+  apps?: MyApp[]
   className?: string
 }) {
   const themeLabel = theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'
@@ -94,6 +98,8 @@ export function AppSidebar({
 
   const tools = username ? (
     <div data-testid="sidebar-tools" className={cn('flex flex-col gap-0.5', collapsed && 'items-center')}>
+      {/* Apps this person may use (obj 905401); nothing when there are none. */}
+      <AppsSidebarSection apps={apps} collapsed={collapsed} />
       {/* Today's usage, always on screen for admins (obj 901866). */}
       <UsageChip
         enabled={isAdmin}

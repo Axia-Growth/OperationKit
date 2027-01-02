@@ -351,7 +351,7 @@ describe('B. a message sent while the bot works is queued (obj 901488)', () => {
     const first = post({ text: 'first job' })
     await arrived(1)
 
-    const q = await post({ text: 'second job' })
+    const q = await post({ text: 'second job', queue: true })
     expect(q.status).toBe(202)
     expect(q.json.queued).toBe(true)
     expect(q.json.messages[0]).toMatchObject({ content: 'second job', meta: { queued: true } })
@@ -379,8 +379,8 @@ describe('B. a message sent while the bot works is queued (obj 901488)', () => {
     handler = async (b, n) => { await gate(); return text(`answer ${n}`) }
     const first = post({ text: 'first job' })
     await arrived(1)
-    const keep = await post({ text: 'keep me' })
-    const drop = await post({ text: 'remove me' })
+    const keep = await post({ text: 'keep me', queue: true })
+    const drop = await post({ text: 'remove me', queue: true })
 
     const del = await call('DELETE', `/agents/${SLUG}/queued/${drop.json.messages[0].id}`)
     expect(del.status).toBe(200)
@@ -498,13 +498,13 @@ describe('C. no double runs (obj 901488)', () => {
     expect(asked.json).toMatchObject({ duplicate: true, duplicate_state: 'running', duplicate_by: 'text' })
     expect(laneTurnState(OWNER, SLUG).queued).toBe(0)
     // With the yes: a second message, queued behind the running turn (never a parallel turn).
-    const yes = await post({ text: 'merge the PRs and deploy', client_msg_id: 'again-000003', send_again: true })
+    const yes = await post({ text: 'merge the PRs and deploy', client_msg_id: 'again-000003', send_again: true, queue: true })
     expect(yes.status).toBe(202)
     expect(yes.json.duplicate).toBeUndefined()
     expect(yes.json.queued).toBe(true)
     expect(laneTurnState(OWNER, SLUG)).toMatchObject({ running: true, queued: 1 })
     // A browser retry of THAT send (same id) is still one message, even with send_again.
-    const retried = await post({ text: 'merge the PRs and deploy', client_msg_id: 'again-000003', send_again: true })
+    const retried = await post({ text: 'merge the PRs and deploy', client_msg_id: 'again-000003', send_again: true, queue: true })
     expect(retried.json).toMatchObject({ duplicate: true, duplicate_by: 'id', duplicate_state: 'queued' })
     expect(laneTurnState(OWNER, SLUG).queued).toBe(1)
     release()
@@ -520,8 +520,8 @@ describe('C. no double runs (obj 901488)', () => {
     handler = async (b, n) => { await gate(); return text(`answer ${n}`) }
     const first = post({ text: 'first job' })
     await arrived(1)
-    const a = await post({ text: 'then deploy', client_msg_id: 'queue-000001' })
-    const b = await post({ text: 'then deploy', client_msg_id: 'queue-000002' })
+    const a = await post({ text: 'then deploy', client_msg_id: 'queue-000001', queue: true })
+    const b = await post({ text: 'then deploy', client_msg_id: 'queue-000002', queue: true })
     expect(a.status).toBe(202)
     expect(b.status).toBe(202)
     expect(b.json).toMatchObject({ duplicate: true, duplicate_state: 'queued', duplicate_by: 'text', queued: true })

@@ -40,6 +40,26 @@ export function draftKey(scope: 'session' | 'mentor' | 'new-card', id: string | 
   return `${DRAFT_PREFIX}${scope}.${id}`
 }
 
+/**
+ * Storage key for one bot chat composer (obj 905393): one per signed-in person,
+ * per bot, per lane (`threadId` null = the main conversation, a number = a
+ * reply or side thread).
+ *
+ * The person's id is part of the key, so on a shared browser the next person to
+ * sign in reads a different key and never sees this draft; the same person
+ * signing in again after their session expired reads the same key and gets it
+ * back. No signed-in person (`userId` null) means no key, and so no persistence:
+ * a draft is never stored where it cannot be tied to its owner.
+ */
+export function botChatDraftKey(
+  userId: number | string | null | undefined,
+  slug: string,
+  threadId: number | null = null,
+): string | null {
+  if (userId === null || userId === undefined || userId === '') return null
+  return `${DRAFT_PREFIX}bot.u${userId}.${encodeURIComponent(slug)}.${threadId === null ? 'main' : `t${threadId}`}`
+}
+
 /** localStorage, or null when unavailable (SSR, disabled storage, private mode). */
 export function draftStorage(): Storage | null {
   try {

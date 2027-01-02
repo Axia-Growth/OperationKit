@@ -174,29 +174,50 @@ export function withDecisionCount(entry: BotStatusEntry | undefined, decisions: 
 }
 
 /**
- * The loop label on a bot row (Operator's comment 2, obj 902315): "3 goals",
- * "1 needs you" (orange), "All goals closed" or "No goals yet", in place of
- * the old "Working" line.
+ * The loop label of a bot row (obj 902315): "3 goals", "1 needs you",
+ * "2 ready to close", "All goals closed" or "No goals yet".
+ *
+ * obj 905480: on the row it is no longer a wide pill (it clipped next to Full
+ * access and the unread count). The words stay in the row for screen readers
+ * and in the row's tooltip; what you see is the dot on the avatar
+ * (BotAttentionDot).
  */
 export function BotLoopChip({ counts, className }: { counts: BotLoopCounts | undefined; className?: string }) {
   const l = botLoopLabel(counts)
   return (
-    <span
-      data-testid="bot-loop-label"
-      data-tone={l.tone}
-      className={cn(
-        'inline-flex h-5 shrink-0 items-center whitespace-nowrap rounded-pill px-2 text-caption tabular-nums',
-        l.tone === 'needs'
-          ? 'bg-sig-needs-tint font-medium text-sig-needs-text'
-          : l.tone === 'review'
-            ? 'bg-sig-review-tint font-medium text-sig-review-text'
-            : 'text-tertiary',
-        className,
-      )}
-    >
+    <span data-testid="bot-loop-label" data-tone={l.tone} className={cn('sr-only', className)}>
       {l.text}
     </span>
   )
+}
+
+/**
+ * obj 905480: the dot on a row's avatar. Orange = decisions are waiting on
+ * you, violet = goals are ready to close. A dot cannot clip, and the count is
+ * its tooltip. Nothing renders when the agent has neither.
+ */
+export function BotAttentionDot({ counts, className }: { counts: BotLoopCounts | undefined; className?: string }) {
+  const l = botLoopLabel(counts)
+  if (l.tone !== 'needs' && l.tone !== 'review') return null
+  return (
+    <span
+      data-testid="bot-attention-dot"
+      data-tone={l.tone}
+      title={l.text}
+      aria-hidden="true"
+      className={cn('inline-flex h-2.5 w-2.5 shrink-0 rounded-full', l.tone === 'needs' ? 'bg-sig-needs' : 'bg-sig-review', className)}
+    />
+  )
+}
+
+/** obj 905480: everything the row no longer spells out, as one tooltip: "Dev Bot · 3 unread · 2 needs you · Full access in ops". */
+export function botRowTitle(agent: ChatAgentInfo, entry: SidebarBot, counts: BotLoopCounts | undefined, loopsOn: boolean): string {
+  const parts = [agent.name]
+  const pending = pendingBadge(entry)
+  if (pending) parts.push(pending.label)
+  if (loopsOn) parts.push(botLoopLabel(counts).text)
+  if (agent.full_access?.workspaces.length) parts.push(fullAccessSentence(agent.full_access))
+  return parts.join(' · ')
 }
 
 function BotRow({
@@ -224,9 +245,12 @@ function BotRow({
 }) {
   const press = useLongPress(onMenu)
   const time = entry.last_message ? shortTime(entry.last_message.created_at) : ''
+  const attention = loops ? botLoopLabel(loops.counts).tone : 'neutral'
+  const hasAttention = attention === 'needs' || attention === 'review'
   return (
     <li className="group relative" data-bot={agent.slug}>
       <button
+        title={botRowTitle(agent, entry, loops?.counts, !!loops)}
         onClick={() => {
           if (press.fired.current) return
           onPick()
@@ -251,7 +275,10 @@ function BotRow({
       >
         <span className="relative shrink-0">
           <AgentAvatar agent={agent} />
-          {loops && live && live.state !== 'idle' && (
+          {loops && hasAttention && (
+            <BotAttentionDot counts={loops.counts} className="absolute -bottom-0.5 -right-0.5 ring-2 ring-[var(--bg-sidebar)]" />
+          )}
+          {loops && !hasAttention && live && live.state !== 'idle' && (
             <BotStatusDot state={live.state} className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 ring-2 ring-[var(--bg-sidebar)]" />
           )}
         </span>
@@ -269,10 +296,11 @@ function BotRow({
               </span>
             )}
           </span>
-          <span className="mt-0.5 flex items-center gap-2">
+          {/* obj 905480: preview (the only part that truncates), then two fixed-size marks: the Full access shield and the unread count. */}
+          <span className="mt-0.5 flex min-w-0 items-center gap-2">
             <span className={cn('min-w-0 flex-1 truncate text-body-sm', entry.unread ? 'text-primary' : 'text-secondary')}>{previewFor(agent, entry)}</span>
             {/* obj 900972: this bot has Full access in a workspace right now. */}
-            <FullAccessBadge access={agent.full_access} />
+            <FullAccessBadge access={agent.full_access} variant="row" />
             <PendingBadge entry={entry} />
             {loops && <BotLoopChip counts={loops.counts} />}
           </span>

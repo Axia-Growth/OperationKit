@@ -68,7 +68,7 @@ import {
   type RaisePolicyOutcome,
 } from '../services/decisions.js'
 import { highAgencyWakeForCard, type HighAgencyWake } from '../lib/high-agency-wake-scope.js'
-import { maskedTail, OWN_ANSWER_CHOICE, askableKind, secretEntryStoreName, type DecisionRuleView, type DecisionView } from '@operationkit/shared'
+import { maskedTail, OWN_ANSWER_CHOICE, DECISION_LIMITS, decisionNoteTooLong, askableKind, secretEntryStoreName, type DecisionRuleView, type DecisionView } from '@operationkit/shared'
 import { canAccessScope } from './secrets.js'
 import { fulfilSecret, parseRequestScope, SECRET_VALUE_MAX, storeScopeFor } from '../services/secret-requests.js'
 import { scopeLabel as secretScopeLabel, setSecret } from '../services/secrets-store.js'
@@ -1103,6 +1103,11 @@ router.post('/:id/decide', requireAuth, asyncHandler(async (req: DecisionRequest
         : typeof req.body?.note === 'string' ? req.body.note : null
       if (choice === OWN_ANSWER_CHOICE && !note?.trim()) {
         res.status(400).json({ error: 'Write your answer: an own answer needs text (answer).', code: 'answer_required' })
+        return
+      }
+      const noteTooLong = decisionNoteTooLong(note)
+      if (noteTooLong) {
+        res.status(400).json({ error: noteTooLong, code: 'note_too_long', max: DECISION_LIMITS.noteMax })
         return
       }
       const ownerRule = ownerAnswerRule(db, decision.id, req.user!)

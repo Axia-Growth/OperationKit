@@ -92,7 +92,7 @@ jobs can work in it. That connection is theirs alone:
 7. **The server keeps itself patched.** The installer turns on automatic security updates, a
    firewall and fail2ban, and switches SSH to key-only sign-in.
 
-## How SOC 2 questions apply
+## Why this sidesteps most SOC 2 questions
 
 SOC 2 is an audit of a *service provider* that holds your data on its systems. With Operation Kit,
 the client's data never sits on a vendor's systems: it stays on a server the client controls, under
@@ -100,22 +100,21 @@ the client's own policies and the client's own agreements with Cloudflare and th
 question "is your vendor SOC 2 audited?" mostly becomes "is our own server set up well?", which the
 client (or its IT provider) can check directly.
 
-SOC 2 audits a vendor that holds customer data on its own servers. Operation Kit runs on the
-client's own server, so Operation Kit never holds the client's production data, and the client's
-own infrastructure and security policies govern it. The code is public for the client's security
-team to inspect, and we can walk through the install with them. Cloudflare and the major AI
-providers publish their own audit reports.
+**To be clear: Operation Kit itself has no SOC 2 attestation.** We do not claim one. If a client's
+policy requires every piece of software to come from a SOC 2 audited vendor, Operation Kit does not
+meet that today. Cloudflare and the major AI providers publish their own audit reports.
 
-## For your security review
+## What is not done yet (honest list)
 
-| Item | What it means today |
+| Gap | What it means today |
 |---|---|
-| **Sign-in** | Google or Microsoft sign-in works at the Cloudflare door, and the app trusts that sign-in (one login). The break-glass username and password has no built-in two-factor. |
-| **Encryption at rest** | Secrets are encrypted with AES-256-GCM. Operation Kit Engineers set up disk encryption on the server during install, which covers conversations, transcripts, the knowledge base and the database. |
-| **Server control** | It needs this to start and stop sandboxes. Anyone with an Operation Kit administrator login should be someone you would trust with the server. Sandboxed AI jobs do *not* have this access. |
-| **Sandbox network access** | Jobs can reach the internet to call the AI provider and install tools. A job cannot reach the server's other files. |
-| **What the AI provider sees** | Whatever an agent or AI job works on is sent to the client's chosen AI provider to get an answer. That is the provider's normal service, under the client's account. |
-| **Availability** | If the server is down, the site is down. Back up the install folder off the server. |
+| **No SOC 2 or other formal audit** | See above. No penetration test report to share yet either. |
+| **Single sign-on only through Cloudflare Access** | Google or Microsoft sign-in works at the Cloudflare door, and the app trusts that sign-in (one login). The break-glass username and password has no built-in two-factor. |
+| **Chat history and AI job transcripts are not encrypted at rest** | They are plain files and database rows on the server's disk. Secrets *are* encrypted. Use the hosting provider's disk encryption. |
+| **The app itself has full control of its server** | It needs this to start and stop sandboxes. Anyone with an Operation Kit administrator login should be someone you would trust with the server. Sandboxed AI jobs do *not* have this access. |
+| **Sandboxes can reach the internet** | An AI job can make outbound web requests (it needs to, to reach the AI provider and install tools). It cannot reach the server's other files. |
+| **Text goes to the AI provider** | Whatever a job or chat works on is sent to the client's chosen AI provider to get an answer. That is the provider's normal service, under the client's account. |
+| **One server, no automatic failover** | If the server is down, the site is down. Back up the install folder off the server. |
 
 ## Questions people usually ask
 

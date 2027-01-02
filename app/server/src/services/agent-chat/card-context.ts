@@ -28,6 +28,7 @@ import { clip } from '@operationkit/shared'
 import {
   DENY_CHOICE,
   OWN_ANSWER_CHOICE,
+  DECISION_LIMITS,
   chosenLabel,
   optionFor,
   type DecisionView,
@@ -97,7 +98,7 @@ export function toBotDecision(d: DecisionView, full: boolean): BotDecisionView {
     chosen: d.chosen,
     chosen_label: chosenOptionLabel(d),
     answer: chosenLabel(d.briefing, d.chosen, d.decision_note),
-    decision_note: clipField(d.decision_note, full ? 1500 : 400),
+    decision_note: clipField(d.decision_note, full ? DECISION_LIMITS.noteMax : 400),
     decided_by: d.decided_by,
     decided_at: d.decided_at ? `${d.decided_at} UTC` : null,
     outcome: d.outcome,

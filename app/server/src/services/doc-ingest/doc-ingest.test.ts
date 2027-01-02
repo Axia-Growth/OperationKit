@@ -286,6 +286,16 @@ describe('extract', () => {
         expect(ex.warnings).toEqual([])
       })
 
+      it('keeps text PDFs in non-Latin scripts instead of calling them scans', () => {
+        mockPdftotext('Договор поставки № 12\fСрок оплаты: 30 дней\f納品書 支払期限\fनमस्ते दुनिया\f12 / 34\f')
+        const ex = extractDocument('contract.pdf', Buffer.from('%PDF-1.4\n%%EOF\n'))
+        expect(ex.markdown).toContain('Договор поставки')
+        expect(ex.markdown).toContain('納品書')
+        expect(ex.markdown).toContain('नमस्ते')
+        // Only the digits-and-punctuation page is still flagged.
+        expect(ex.warnings).toEqual(['Page 5 has no readable text. It may be a scanned image.'])
+      })
+
       it('an all-image PDF still gives only the existing whole-document warning', () => {
         mockPdftotext('\f\f')
         const ex = extractDocument('scanned.pdf', Buffer.from('%PDF-1.4\n%%EOF\n'))

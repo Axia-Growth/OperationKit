@@ -94,7 +94,8 @@ const agent = () => ({ ...findAgent(SLUG)!, provider: 'anthropic' as const })
 const turn = (text: string, p: ReturnType<typeof gatedProvider>, lane = MAIN_LANE) =>
   runTurn({ userId: OWNER, username: 'user2', agent: agent(), text, lane, env: ENV, deps: { fetch: p.fetch } })
 const submit = (text: string, lane = MAIN_LANE, clientMsgId?: string, p?: ReturnType<typeof gatedProvider>) =>
-  submitMessage({ userId: OWNER, username: 'user2', agent: agent(), text, lane, env: ENV, clientMsgId, ...(p ? { deps: { fetch: p.fetch } } : {}) })
+  // obj 905389: these cases are about the QUEUE, so they send with Queue; steer-by-default is covered in steer-default.test.ts.
+  submitMessage({ userId: OWNER, username: 'user2', agent: agent(), text, lane, env: ENV, clientMsgId, queueNext: true, ...(p ? { deps: { fetch: p.fetch } } : {}) })
 const lane = (l = MAIN_LANE) => listMessages(OWNER, SLUG, { lane: l })
 
 let server: http.Server
@@ -302,7 +303,7 @@ describe('over HTTP (obj 900949)', () => {
     const first = turn('first', p)
     await p.arrived(1)
 
-    const q = await call('POST', `/agents/${SLUG}/messages`, { text: 'queued one' })
+    const q = await call('POST', `/agents/${SLUG}/messages`, { text: 'queued one', queue: true })
     expect(q.status).toBe(202)
     expect(q.json.queued).toBe(true)
     expect(q.json.messages[0]).toMatchObject({ content: 'queued one', meta: { queued: true } })
@@ -339,7 +340,7 @@ describe('over HTTP (obj 900949)', () => {
     const p = gatedProvider()
     const first = turn('first', p)
     await p.arrived(1)
-    await call('POST', `/agents/${SLUG}/messages`, { text: 'drop me' })
+    await call('POST', `/agents/${SLUG}/messages`, { text: 'drop me', queue: true })
     const s = await call('POST', `/agents/${SLUG}/stop`, { drop_queued: true })
     expect(s.json).toMatchObject({ stopped: true, dropped: 1, turn: { queued: 0 } })
     await first
@@ -454,7 +455,7 @@ describe('client_msg_id is an idempotency key (obj 900977)', () => {
     const p = gatedProvider()
     const first = turn('first', p)
     await p.arrived(1)
-    const body = { text: 'retry me', client_msg_id: 'http-msg-0001' }
+    const body = { text: 'retry me', client_msg_id: 'http-msg-0001', queue: true }
     const a = await call('POST', `/agents/${SLUG}/messages`, body)
     const b = await call('POST', `/agents/${SLUG}/messages`, body)
     expect(a.status).toBe(202)

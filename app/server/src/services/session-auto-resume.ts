@@ -17,6 +17,7 @@ import {
 import { sendFollowUp } from './session-followup.js'
 import { noteStartReason } from './session-start-reasons.js'
 import { registerRuntimeWaitSource } from './runtime-wait.js'
+import { decideTurnCapContinue, TURN_CAP_RESUME_TEXT, TURN_CAP_STALL_CONTINUES, type TurnCapStopReason } from './turn-cap-continue.js'
 
 // ── Auto-resume on account limit (objective 337) ──
 //
@@ -178,10 +179,11 @@ export function autoResumeOnOverload(sessionId: string, objective: Objective): O
 // proven sendFollowUp path) and let it carry on, instead of dumping it to a
 // manual Resume in `review`.
 //
-// BOUNDED so a genuine runaway is still stopped: each resume gets a fresh
-// SPAWN_MAX_TURNS budget, so a true loop keeps re-hitting the cap; once an
-// objective has been auto-continued MAX_TURNS_AUTO_CONTINUE times in a row we
-// stop and fall through to normal review routing. The cumulative cost/token
+// obj 905406: continued by PROGRESS, not by a fixed count (turn-cap-continue.ts).
+// A run that made progress since the last continuation point resumes silently;
+// one that made none is still continued, but after TURN_CAP_STALL_CONTINUES
+// such continuations in a row (or at the card cost cap) we stop and fall
+// through to normal review routing, with one plain line in the thread. The cumulative cost/token
 // ceilings and the idle/wall-clock watchdog bound runaways independently, so
 // this can never spin forever even if mis-tuned. The counter is durable
 // (session_retry_counters) and cleared on any non-turns death.
@@ -195,24 +197,36 @@ export function autoResumeOnOverload(sessionId: string, objective: Objective): O
 // and is not continued automatically.
 export const TURN_CAP_ENGINES: ReadonlySet<string> = new Set(['claude', 'grok'])
 
-const TURNS_RESUME_MESSAGE =
-  'AUTO-CONTINUE: your previous turn ran out of its per-spawn turn budget (--max-turns) while ' +
-  'you were still making progress — this is a safety cap, not a problem with your work or your ' +
-  'account. You have been automatically resumed in the SAME session. Continue exactly where you ' +
-  'left off and carry on to completion. No work was lost.'
-
-
 export type TurnsOutcome = 'continued' | 'exhausted' | 'skipped'
 
 /**
- * Attempt to auto-continue a session that died because it exhausted its
- * per-spawn turn budget.
- * - 'continued' → resumed the SAME session (caller keeps status 'working')
- * - 'exhausted' → auto-continue bound reached / disabled (caller routes to review)
+ * What the caller measured at the continuation point (obj 905406). Everything
+ * is optional so the function stays usable without a transcript: no context =
+ * no progress seen, no cost cap hit, nothing queued.
+ */
+export interface TurnsContinueContext {
+  /** Real progress since the last continuation point (stall-watchdog `measureSegmentProgress`). */
+  progressed?: boolean
+  /** The card cost cap is reached: the guard's own sentence. */
+  costCapReason?: string | null
+  /** Called only when continuing: claim the messages queued on the card, as session text. */
+  takeQueued?: () => string | null
+  /** Called only when continuing, before the resume: write the grey "Continued" marker. */
+  markContinued?: () => void
+  /** Called once when stopping for a real reason, with the one plain thread message. */
+  onStop?: (reason: TurnCapStopReason, message: string) => void
+}
+
+/**
+ * Continue a session that hit its per-run turn cap, by progress (obj 905406).
+ * - 'continued' → resumed the SAME session silently (caller keeps status 'working')
+ * - 'exhausted' → a real stop: stalled (no progress across TURN_CAP_STALL_CONTINUES
+ *                 continuations in a row), the card cost cap, or the off switch
+ *                 (caller routes to review)
  * - 'skipped'   → an engine we give no turn cap, or one with no seat (caller routes
  *                 to review; the card's end reason says why it stopped)
  */
-export function autoResumeOnTurns(sessionId: string, objective: Objective): TurnsOutcome {
+export function autoResumeOnTurns(sessionId: string, objective: Objective, ctx: TurnsContinueContext = {}): TurnsOutcome {
   const engine = getModelEngine(objective.model)
   if (!TURN_CAP_ENGINES.has(engine)) return 'skipped'
   // The continue is the SAME session through sendFollowUp, which re-picks a seat
@@ -220,16 +234,35 @@ export function autoResumeOnTurns(sessionId: string, objective: Objective): Turn
   if (engine !== 'claude' && seatCount(engine) === 0) return 'skipped'
 
   const count = turnsContinueCounts.get(sessionId) || 0
-  const decision = decideTurnsContinue({ count, max: MAX_TURNS_AUTO_CONTINUE })
-  if (!decision.continue) {
-    console.warn(`[session-manager] Max-turns auto-continue budget (${MAX_TURNS_AUTO_CONTINUE}) exhausted/disabled for ${sessionId} — parking for human review`)
+  const decision = decideTurnCapContinue({
+    // MAX_TURNS_AUTO_CONTINUE is the off switch only: 0 / negative / NaN = never continue.
+    enabled: decideTurnsContinue({ count: 0, max: MAX_TURNS_AUTO_CONTINUE }).continue,
+    progressed: ctx.progressed === true,
+    noProgressContinues: count,
+    costCapReason: ctx.costCapReason ?? null,
+  })
+  if (decision.action === 'stop') {
+    console.warn(`[session-manager] Turn cap: not continuing ${sessionId} (${decision.reason}) — routing to review`)
     turnsContinueCounts.delete(sessionId)
+    if (decision.message) {
+      try { ctx.onStop?.(decision.reason, decision.message) } catch (err) { console.error('[session-manager] turn cap stop message failed:', err) }
+    }
     return 'exhausted'
   }
 
-  turnsContinueCounts.set(sessionId, count + 1)
-  console.log(`[session-manager] Auto-continuing objective ${objective.id} (session ${sessionId}, ${engine}) after max_turns (attempt ${count + 1}/${MAX_TURNS_AUTO_CONTINUE})`)
+  if (decision.noProgressContinues > 0) turnsContinueCounts.set(sessionId, decision.noProgressContinues)
+  else turnsContinueCounts.delete(sessionId)
+  console.log(`[session-manager] Continuing objective ${objective.id} (session ${sessionId}, ${engine}) after the turn cap (progress: ${ctx.progressed === true}, no-progress continuations in a row: ${decision.noProgressContinues}/${TURN_CAP_STALL_CONTINUES})`)
   noteStartReason(objective.id, 'turns_continue', 'auto-resume')
-  sendFollowUp(sessionId, TURNS_RESUME_MESSAGE, objective)
+  // Messages people queued on the card while the worker ran are read NOW, at
+  // the continuation point, not after the whole run ends.
+  const queued = ctx.takeQueued?.() ?? null
+  const marked = !!ctx.markContinued
+  ctx.markContinued?.()
+  const opts = marked || queued
+    ? { skipJsonl: marked, ...(queued ? { sessionTextOverride: `${TURN_CAP_RESUME_TEXT}\n\n${queued}` } : {}) }
+    : undefined
+  if (opts) sendFollowUp(sessionId, TURN_CAP_RESUME_TEXT, objective, opts)
+  else sendFollowUp(sessionId, TURN_CAP_RESUME_TEXT, objective)
   return 'continued'
 }

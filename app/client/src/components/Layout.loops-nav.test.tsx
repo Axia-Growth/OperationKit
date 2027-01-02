@@ -164,11 +164,39 @@ describe('Layout — Loops nav entry and badge (obj 902222)', () => {
     const links = Array.from(host.querySelectorAll('nav[aria-label="Primary"] a[href="/needs-you"]')) as HTMLAnchorElement[]
     expect(links).toHaveLength(2)
     for (const a of links) {
-      expect(a.getAttribute('aria-label')).toBe('Needs you, 3 need you: 3 decisions, 0 cards to sign off, 0 goals to close')
+      expect(a.getAttribute('aria-label')).toBe('Needs you, 3 decisions or blocked requests need you')
       const c = a.querySelector('[data-testid="nav-count"]') as HTMLElement
       expect(c.textContent).toBe('3')
       expect(c.dataset.tone).toBe('needs')
     }
+  })
+
+  it('obj 905479: the badge counts only decisions plus blocked / access requests, never review cards or goals to close', async () => {
+    // The live numbers behind "99+": 688 review cards + 75 goals ready to close + 13 real asks.
+    apiMock.get.mockImplementation(async (url: string) => (
+      url.startsWith('/needs-you/count')
+        ? { total: 776, badge: 13, parts: { decisions: 13, cards: 688, goals: 75 } }
+        : loopsOnAnswer(url, summary(2, 75))
+    ))
+    await mount()
+    const links = Array.from(host.querySelectorAll('nav[aria-label="Primary"] a[href="/needs-you"]')) as HTMLAnchorElement[]
+    expect(links).toHaveLength(2)
+    for (const a of links) {
+      const c = a.querySelector('[data-testid="nav-count"]') as HTMLElement
+      expect(c.textContent).toBe('13')
+      expect(c.dataset.tone).toBe('needs')
+      expect(a.getAttribute('aria-label')).toBe('Needs you, 13 decisions or blocked requests need you')
+    }
+  })
+
+  it('obj 905479: an older server answer with no badge field still leaves review cards and goals out', async () => {
+    apiMock.get.mockImplementation(async (url: string) => (
+      url.startsWith('/needs-you/count') ? { total: 776, parts: { decisions: 1, cards: 688, goals: 75 } } : loopsOnAnswer(url, summary(0, 0))
+    ))
+    await mount()
+    const a = host.querySelector('nav[aria-label="Primary"] a[href="/needs-you"]') as HTMLAnchorElement
+    expect((a.querySelector('[data-testid="nav-count"]') as HTMLElement).textContent).toBe('1')
+    expect(a.getAttribute('aria-label')).toBe('Needs you, 1 decision or blocked request needs you')
   })
 
   it('asks for the top bar\'s workspace when exactly one is picked, every workspace otherwise', async () => {
@@ -218,7 +246,7 @@ describe('Layout — Loops nav entry and badge (obj 902222)', () => {
     expect(apiMock.get.mock.calls.map(c => c[0])).toContain('/needs-you/count?workspace=operationkit')
     const needsLinks = Array.from(host.querySelectorAll('nav[aria-label="Primary"] a[href="/needs-you"]')) as HTMLAnchorElement[]
     for (const a of needsLinks) {
-      expect(a.getAttribute('aria-label')).toBe('Needs you, 2 need you: 2 decisions, 0 cards to sign off, 0 goals to close')
+      expect(a.getAttribute('aria-label')).toBe('Needs you, 2 decisions or blocked requests need you')
       const c = a.querySelector('[data-testid="nav-count"]') as HTMLElement
       expect(c.textContent).toBe('2')
       expect(c.dataset.tone).toBe('needs')

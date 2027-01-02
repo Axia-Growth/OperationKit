@@ -88,7 +88,7 @@ describe('Layout — phone nav in the camera strip (obj 902575)', () => {
     // obj 904952: the sidebar shows the shared three-part Needs-you total, not
     // just a decisions-only count.
     expect(needs.getAttribute('aria-label')).toBe(
-      'Needs you, 3 need you: 3 decisions, 0 cards to sign off, 0 goals to close',
+      'Needs you, 3 decisions or blocked requests need you',
     )
     expect(needs.getAttribute('title')).toBe('Needs you')
     expect(needs.textContent).toContain('3')

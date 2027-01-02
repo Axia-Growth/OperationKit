@@ -45,4 +45,22 @@ describe('cn (polish F1: last class in a group wins)', () => {
   it('leaves unknown classes alone', () => {
     expect(cn('cc-pop-in', 'cc-pop-in foo')).toBe('cc-pop-in cc-pop-in foo')
   })
+  it('keeps outline style, width, offset and colour as separate groups (obj 905442)', () => {
+    expect(cn('bg-accent/10 outline outline-2 outline-offset-4 outline-accent')).toBe(
+      'bg-accent/10 outline outline-2 outline-offset-4 outline-accent',
+    )
+    expect(cn('bg-accent/5 outline outline-1 outline-offset-4 outline-accent/40')).toBe(
+      'bg-accent/5 outline outline-1 outline-offset-4 outline-accent/40',
+    )
+    // same-group override still wins: width replaces width, colour replaces colour
+    expect(cn('outline-1', 'outline-2')).toBe('outline-2')
+    expect(cn('outline-accent', 'outline-danger')).toBe('outline-danger')
+    // style group: outline-none still beats a bare outline and the reverse
+    expect(cn('outline', 'outline-none')).toBe('outline-none')
+    expect(cn('outline-none', 'outline')).toBe('outline')
+    // variant-scoped uses are unchanged
+    expect(cn('focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50')).toBe(
+      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
+    )
+  })
 })

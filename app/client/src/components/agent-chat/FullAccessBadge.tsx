@@ -42,14 +42,30 @@ export function FullAccessBadge({
   className,
 }: {
   access?: BotFullAccessSummary | null
-  /** compact = the sidebar row; full = the bot page header (names the workspace and the expiry); icon = a pinned tile. */
-  variant?: 'compact' | 'full' | 'icon'
+  /**
+   * compact = a text badge; full = the bot page header (names the workspace and the expiry); icon = a pinned tile;
+   * row = the sidebar row (obj 905480): the icon alone, so it can never clip, with the sentence as its tooltip and for screen readers.
+   */
+  variant?: 'compact' | 'full' | 'icon' | 'row'
   className?: string
 }) {
   if (!access || access.workspaces.length === 0) return null
   const sentence = fullAccessSentence(access)
   const expires = soonestExpiry(access)
   const where = access.workspaces.length === 1 ? access.workspaces[0].workspace : `${access.workspaces.length} workspaces`
+  if (variant === 'row') {
+    return (
+      <span
+        data-full-access-badge=""
+        data-variant="row"
+        title={sentence}
+        className={cn('grid h-5 w-5 shrink-0 place-items-center rounded-full border border-[color:var(--accent-line)] bg-surface-1 text-accent-hover', className)}
+      >
+        <ShieldCheck aria-hidden="true" className="h-3 w-3" />
+        <span className="sr-only">{sentence}</span>
+      </span>
+    )
+  }
   if (variant === 'icon') {
     return (
       <span

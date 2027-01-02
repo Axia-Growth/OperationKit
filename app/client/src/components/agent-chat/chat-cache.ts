@@ -193,6 +193,8 @@ export function keepOlderPages(cur: ThreadResponse | undefined, fresh: ThreadRes
     cards: byId(cur.cards, fresh.cards),
     followups: byId(cur.followups, fresh.followups),
     has_older: cur.has_older,
+    // obj 905392: the fresh page is the truth for its own rows; older rows keep what they had.
+    reactions: { ...Object.fromEntries(Object.entries(cur.reactions ?? {}).filter(([id]) => Number(id) < first)), ...(fresh.reactions ?? {}) },
   }
 }
 
@@ -221,8 +223,19 @@ export async function fetchOlderMessages(slug: string, lane: number | null): Pro
       cards: byId(r.cards, cur.cards),
       followups: byId(r.followups, cur.followups),
       has_older: !!r.has_older,
+      reactions: { ...(r.reactions ?? {}), ...(cur.reactions ?? {}) },
     }
   })
+}
+
+/**
+ * obj 905392: a message link. Reads the main conversation from the linked
+ * message to the newest one (the server widens the page to reach it), so the
+ * list stays one unbroken run and scroll-up paging carries on above it.
+ */
+export async function fetchAnchoredMessages(slug: string, messageId: number): Promise<void> {
+  const r = await api.get<ThreadResponse>(`${botBase(slug)}/messages?limit=${MESSAGES_PAGE}&anchor=${messageId}`)
+  writeCache<ThreadResponse>(messagesKey(slug, null), () => r)
 }
 export const fetchThreads = (slug: string) => api.get<ThreadsResponse>(`${botBase(slug)}/threads`)
 

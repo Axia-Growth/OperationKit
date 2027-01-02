@@ -42,6 +42,15 @@ name: gate
 #     `needs:`. A job added here but forgotten in `needs:` fails the gate loudly
 #     instead of silently going ungated.
 #
+# RUNNERS (obj 905383). In the private repo every Linux job here runs on the
+# org's own Linux CI runners (the three-label `runs-on` list below). Those
+# runners have NO root, NO container engine and a read-only home folder, so no
+# step here may rely on any of them: tools are installed into $RUNNER_TEMP and
+# put on $GITHUB_PATH, and test steps get a writable per-job HOME. The Windows
+# leg of `setup-check` stays GitHub-hosted. The public export rewrites that
+# label list to `ubuntu-latest` (the publish gate refuses anything else), so
+# keep the list spelled exactly as it is and on one line.
+#
 # Adding a job: add it below, add it to `gate.needs`. That is all — the assert
 # step and the result loop are both derived, so there is no third place to drift.
 # Give it the two-line docs-only guard (`needs: changes` + the `if:` above) only
@@ -174,8 +183,13 @@ jobs:
       - name: Run Vitest (${{ matrix.leg }})
         env:
           LEG: ${{ matrix.leg }}
+          # obj 905383: the org's own runners have a read-only home folder, and
+          # some tests make their scratch folders under HOME (a jail's /tmp is
+          # noexec). Give the tests a writable, per-job home.
+          HOME: ${{ runner.temp }}/home
         run: |
           set -euo pipefail
+          mkdir -p "$HOME"
           case "$LEG" in
             "server "[0-9]*/[0-9]*)
               npm run test --workspace=server -- --shard="${LEG#server }"
@@ -283,7 +297,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Migration scripts run as root against production hosts; keep them lint-clean.
-      # shellcheck ships on the ubuntu-latest runner image.
+      # shellcheck ships on the ubuntu-latest image and on the org's own runners.
       - name: shellcheck
         run: shellcheck --version && shellcheck -x scripts/migrate/*.sh
       - name: the old-layout backup timer is never installed on an Operation Kit install
@@ -305,12 +319,17 @@ jobs:
       - name: Install gitleaks (pinned)
         run: |
           set -euo pipefail
-          cd /tmp
+          # No root: the pinned binary goes into this job's temp dir and on PATH
+          # (ahead of any gitleaks the runner image already carries).
+          BIN="$RUNNER_TEMP/gitleaks-bin"
+          mkdir -p "$BIN"
+          cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 -o gitleaks.tar.gz \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           tar -xzf gitleaks.tar.gz gitleaks
-          sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
-          gitleaks version
+          install -m 0755 gitleaks "$BIN/gitleaks"
+          echo "$BIN" >> "$GITHUB_PATH"
+          "$BIN/gitleaks" version
       - name: Negative control — allowlist hides no real-shaped secret
         run: bash scripts/oss-gitleaks-config-check.sh scripts/oss-gitleaks.toml
 
@@ -321,12 +340,20 @@ jobs:
     name: setup-check (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.stale != 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 5
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # `os` is only the name shown in the check (unchanged: `setup-check
+        # (ubuntu-latest)` / `setup-check (windows-latest)`); `runner` is where
+        # the leg runs. The Linux leg is on the org's own runners in the private
+        # repo; Windows stays GitHub-hosted.
+        include:
+          - os: ubuntu-latest
+            runner: ubuntu-latest
+          - os: windows-latest
+            runner: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

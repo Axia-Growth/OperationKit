@@ -10,6 +10,10 @@
  *
  * Passing `key: null` disables persistence (e.g. the Mentor page before a thread
  * is selected) and behaves exactly like plain `useState`.
+ *
+ * `opts.skip` (obj 905393) names text that must never reach storage, such as a
+ * pasted key. While it answers true the stored draft is dropped instead of
+ * written; the box itself keeps the text.
  */
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { draftStorage, dropDraft, pruneDrafts, readDraft, writeDraft } from '../lib/composerDrafts'
@@ -26,8 +30,17 @@ function pruneOnce() {
 
 export function useComposerDraft(
   key: string | null,
+  opts: { skip?: (text: string) => boolean } = {},
 ): [string, Dispatch<SetStateAction<string>>, () => void] {
   const [value, setValue] = useState(() => (key ? readDraft(draftStorage(), key) : ''))
+  const skipRef = useRef(opts.skip)
+  skipRef.current = opts.skip
+  /** Write `text` under `k`, or drop the stored draft when the text must not be kept. */
+  const persist = useCallback((k: string, text: string) => {
+    let withheld = false
+    try { withheld = !!skipRef.current?.(text) } catch { withheld = true }
+    writeDraft(draftStorage(), k, withheld ? '' : text)
+  }, [])
 
   // Which key the current `value` belongs to. Until the load effect below has
   // run for a new key, `value` still holds the PREVIOUS conversation's text —
@@ -43,7 +56,7 @@ export function useComposerDraft(
   useEffect(() => {
     if (loadedKey.current === key) return
     // Flush the outgoing conversation's draft before abandoning it.
-    if (loadedKey.current) writeDraft(draftStorage(), loadedKey.current, value)
+    if (loadedKey.current) persist(loadedKey.current, value)
     loadedKey.current = key
     setValue(key ? readDraft(draftStorage(), key) : '')
     // `value` is deliberately not a dep: this runs on key change only, and reads
@@ -61,22 +74,22 @@ export function useComposerDraft(
   // outgoing text — in which case the write is a no-op anyway.
   useEffect(() => {
     if (!key || loadedKey.current !== key) return
-    const timer = setTimeout(() => writeDraft(draftStorage(), key, value), WRITE_DEBOUNCE_MS)
+    const timer = setTimeout(() => persist(key, value), WRITE_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [key, value])
+  }, [key, value, persist])
 
   // A tab closed or backgrounded mid-keystroke must not lose the last 200ms.
   useEffect(() => {
     function flush() {
       const { key: k, value: v } = latest.current
-      if (k) writeDraft(draftStorage(), k, v)
+      if (k) persist(k, v)
     }
     window.addEventListener('pagehide', flush)
     return () => {
       window.removeEventListener('pagehide', flush)
       flush() // unmount (drawer closed, route change) — flush synchronously
     }
-  }, [])
+  }, [persist])
 
   // Explicit discard: clears the box AND forgets the stored draft immediately,
   // without waiting for the debounce.

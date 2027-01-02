@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext'
 import { useNavigate } from '../context/nav'
 import { useWorkspaces, invalidateWorkspacesCache } from '../hooks/useWorkspaces'
 import { api } from '../lib/api'
+import { useMyApps, AppGlyph } from './AppsNav'
 import { OrgSwitcher } from './OrgSwitcher'
 import type { Workspace } from '@operationkit/shared'
 import { CommandPalette } from './lazy-overlays'
@@ -286,11 +287,11 @@ export function Layout({ children, selectedWorkspaces, onWorkspacesChange, pageS
   const loopsBadge = loopSummary?.needs_person ?? 0
   const loopsReadyToClose = loopSummary ? (loopSummary.closable_review ?? loopSummary.counts.review) : 0
   const loopsNeedsYou = loopSummary?.counts.needs_you ?? 0
-  // obj 904952: the ONE Needs-you total (decisions + cards to sign off + goals
-  // to close), the same number the Board header, Goals page and Notifications
-  // show — no screen keeps its own count query any more.
-  const { total: needsTotal, parts: needsParts } = useNeedsYouTotal(activeWorkspace)
-  const needsBadge = needsTotal
+  // obj 904952: one shared Needs-you count for every screen. obj 905479: the
+  // orange sidebar badge shows only the real asks from it (open decisions plus
+  // blocked / access requests). Cards to sign off and goals to close stay on
+  // the Needs you page; Goals has its own badge.
+  const { badge: needsBadge } = useNeedsYouTotal(activeWorkspace)
 
   // Apply permission gating once, against the single nav model.
   const gatePass = (item: NavItem) => {
@@ -310,8 +311,7 @@ export function Layout({ children, selectedWorkspaces, onWorkspacesChange, pageS
     const n = badgeOf(item)
     if (n <= 0) return item.label
     if (item.badge === 'needs') {
-      return `${item.label}, ${n} need${n === 1 ? 's' : ''} you: ${needsParts.decisions} decision${needsParts.decisions === 1 ? '' : 's'}, `
-        + `${needsParts.cards} card${needsParts.cards === 1 ? '' : 's'} to sign off, ${needsParts.goals} goal${needsParts.goals === 1 ? '' : 's'} to close`
+      return `${item.label}, ${n} decision${n === 1 ? '' : 's'} or blocked request${n === 1 ? '' : 's'} need${n === 1 ? 's' : ''} you`
     }
     if (loopsReadyToClose > 0 && loopsNeedsYou === 0) {
       return `${item.label}, ${loopsReadyToClose} ready to close`
@@ -322,6 +322,8 @@ export function Layout({ children, selectedWorkspaces, onWorkspacesChange, pageS
   // Phone avatar menu rows the caller may see (already gated: System and Bot
   // setup are global admins only, the same gate they had under "More").
   const accountRows = useMemo(() => navItems.filter(i => i.account), [navItems])
+  // obj 905401: apps in apps/<slug>/ this person may use; sidebar + phone account menu.
+  const myApps = useMyApps(!!user)
 
   const isActive = (item: NavItem) => {
     if (item.href === BOARD_ROUTE) return currentPath === BOARD_ROUTE || currentPath === '/archive' || /^\/w\//.test(currentPath) || /^\/o\//.test(currentPath)
@@ -350,7 +352,7 @@ export function Layout({ children, selectedWorkspaces, onWorkspacesChange, pageS
   const sidebarEntries = useMemo(() => navItems.map(toEntry),
     // toEntry reads the badges and the path (the admin glyphs go solid when current).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [navItems, loopsBadge, loopsReadyToClose, loopsNeedsYou, needsBadge, needsParts, currentPath])
+    [navItems, loopsBadge, loopsReadyToClose, loopsNeedsYou, needsBadge, currentPath])
   const sectionOf = (e: NavEntry) => navItems.find(i => i.href === e.key)?.section
   const mainEntries = useMemo(() => sidebarEntries.filter(e => !sectionOf(e)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -489,6 +491,24 @@ export function Layout({ children, selectedWorkspaces, onWorkspacesChange, pageS
             </MenuItem>
           )}
         </MenuGroup>
+        {/* obj 905401: the person's apps. Each opens in its own tab. */}
+        {myApps.length > 0 && (
+          <MenuGroup>
+            <MenuGroupLabel className="px-2.5 pt-1 text-caption text-tertiary">Apps</MenuGroupLabel>
+            {myApps.map(app => (
+              <MenuItem
+                key={`app-${app.slug}`}
+                value={`app-${app.slug}`}
+                label={app.name}
+                icon={<AppGlyph app={app} />}
+                // A real link with target=_blank: the browser opens the tab itself.
+                render={<a href={app.url} target="_blank" rel="noopener noreferrer" data-testid={`account-app-${app.slug}`} />}
+              >
+                {app.name}
+              </MenuItem>
+            ))}
+          </MenuGroup>
+        )}
         {/* obj 904935: the theme switch moved here from the phone bar (one chip fewer up there). */}
         <MenuItem
           value="theme"
@@ -591,6 +611,7 @@ export function Layout({ children, selectedWorkspaces, onWorkspacesChange, pageS
         theme={theme}
         onToggleTheme={toggleTheme}
         onLogout={() => logout()}
+        apps={myApps}
       />
 
       <div className={pageScroll ? 'flex min-w-0 flex-1 flex-col overflow-x-clip' : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-x-clip'}>

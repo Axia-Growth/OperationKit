@@ -396,7 +396,7 @@ cd app && npx vitest run --root server \
 
 ---
 
-## 7. Open items to record, not to debug
+## 7. Known gaps to record, not to debug
 
 | Gap | Status |
 | --- | --- |

@@ -30,8 +30,9 @@ import { getDb } from '../../db/index.js'
 import type { AuthRequest } from '../../middleware/auth.js'
 import { readSetting } from '../../lib/settings.js'
 import { scrub } from '../dev-ops/audit.js'
+import { devQueueHeadPr } from '../dev-ops/merge.js'
 import { deliveryLoopEnabled, loopOwnerPerson, readDeliveryLoopSettings, type DeliveryLoopSettings } from './settings.js'
-import { DELIVERY_LOOP_MERGED_KIND, DELIVERY_LOOP_REFUSED_KIND, processLoopCard, type LoopCard, type LoopCardResult, type LoopNotes } from './merge.js'
+import { DELIVERY_LOOP_MERGED_KIND, DELIVERY_LOOP_REFUSED_KIND, createUpdateLane, processLoopCard, type LoopCard, type LoopCardResult, type LoopNotes } from './merge.js'
 import { resolveLiveCommit, reviewMergedPrCommit, startLoopDeploy, takeSettledLoopDeploys, type LiveCommit, type LoopDeployStart } from './deploy.js'
 import { cleanupCandidates, MAX_CANCELS_PER_DAY, readCleanupRows } from './cleanup.js'
 import type { ExecFn } from '../ci-green-gate-decide.js'
@@ -287,17 +288,26 @@ export async function runDeliveryLoopSweep(deps: SweepDeps = {}): Promise<SweepR
   const cards = db.prepare(`${sql} ORDER BY id`).all(...params) as LoopCard[]
   const results: LoopCardResult[] = []
   const grantorUserId = loopOwnerPerson(db)
+  // obj 905436 (loop L-95): per repo, only the next-in-line PR is brought up to
+  // date with main in a sweep; the other BEHIND PRs wait as `queued_behind`. A
+  // one-card kick cannot see who is in front, so it never updates a branch:
+  // the next full sweep (within a minute) decides.
+  const updateLane = createUpdateLane({
+    devQueueHead: devQueueHeadPr,
+    closed: deps.onlyCardId != null ? 'a behind branch is only updated by the full sweep, which knows which PR is next in line' : undefined,
+  })
   for (const card of cards) {
     if (inFlight.has(card.id)) continue
     inFlight.add(card.id)
     let r: LoopCardResult
     try {
-      r = await processLoopCard(card, s, { db, exec: deps.exec, now, notes, grantorUserId, onGithubAuth: noteGithub })
+      r = await processLoopCard(card, s, { db, exec: deps.exec, now, notes, grantorUserId, onGithubAuth: noteGithub, updateLane })
     } catch (err) {
       r = { objective_id: card.id, outcome: 'waiting', code: 'error', detail: (err as Error).message, pr_number: Number(card.pr_number) || undefined }
     } finally {
       inFlight.delete(card.id)
     }
+    updateLane.note(r)
     results.push(r)
     recordLoopStatus(db, card, r)
   }

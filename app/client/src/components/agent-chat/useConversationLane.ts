@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type RefObject } from 'react'
-import { VOICE_INPUT } from '@operationkit/shared'
+import { VOICE_INPUT, type ChatMessageLocation, type ChatReactionEmoji, type ChatReactionSummary } from '@operationkit/shared'
 import { api, isRequestTimeout } from '../../lib/api'
+import { botChatDraftKey } from '../../lib/composerDrafts'
+import { holdsSecret } from '../../lib/secretDetect'
+import { useComposerDraft } from '../../hooks/useComposerDraft'
 import { actionErrorMessage } from '../../lib/format'
 import { useFileDrop, filesFromClipboard } from '../../hooks/useFileDrop'
 import { subscribeServerMessages } from '../../hooks/useWebSocket'
@@ -12,7 +15,7 @@ import type { BotView, ThreadSelection } from './bot-chat-panels'
 import { duplicateNote, mergeThread, newClientMsgId, sendMayHaveLanded, shouldAskSendAgain } from './thread-merge'
 import { collectImages, toWireImages, type PendingImage } from './attachments'
 import { buildTimeline } from './chat-feed-model'
-import { fetchMessages, fetchOlderMessages, messagesKey, readCache, useCached, writeCache } from './chat-cache'
+import { fetchAnchoredMessages, fetchMessages, fetchOlderMessages, messagesKey, readCache, useCached, writeCache } from './chat-cache'
 import {
   BOT_REPLY_MAX_POLLS,
   BOT_REPLY_POLL_MS,
@@ -38,6 +41,8 @@ import type {
 export interface UseConversationLaneArgs {
   agent: ChatAgentInfo
   initialText: string
+  /** obj 905393: the signed-in person the unsent draft belongs to (null = keep no draft). */
+  draftOwner?: number | null
   view: BotView
   threadSel: ThreadSelection
   panel: (next: PanelRequest, opts?: { replace?: boolean }) => void
@@ -49,6 +54,7 @@ export interface UseConversationLaneArgs {
 export function useConversationLane({
   agent,
   initialText,
+  draftOwner = null,
   view,
   threadSel,
   panel,
@@ -57,7 +63,9 @@ export function useConversationLane({
   inputRef,
 }: UseConversationLaneArgs) {
   const prefill = useRef(initialText)
-  const [text, setText] = useState('')
+  // obj 905393: the unsent text is kept per person and per bot, so it is still
+  // there after a reload or a new sign-in. A pasted key is never kept.
+  const [text, setText, clearDraft] = useComposerDraft(botChatDraftKey(draftOwner, agent.slug, null), { skip: holdsSecret })
   const [images, setImages] = useState<PendingImage[]>([])
   const [pending, setPending] = useState<{ id: string; text: string; images: PendingImage[] } | null>(null)
   const [outbox, setOutbox] = useState<{ key: number; id: string; text: string; images: PendingImage[] }[]>([])
@@ -161,8 +169,9 @@ export function useConversationLane({
     return () => clearInterval(t)
   }, [shouldPoll, load])
 
+  // The text is not reset here: `useComposerDraft` swaps in the draft that
+  // belongs to this conversation (obj 905393).
   useEffect(() => {
-    setText('')
     setImages([])
     setSendError(null)
     setNotice(null)
@@ -171,7 +180,7 @@ export function useConversationLane({
 
   const stopDictation = dictation.stop
   useEffect(() => { stopDictation() }, [msgKey, stopDictation])
-  useEffect(() => { if (prefill.current) setText(prefill.current) }, [])
+  useEffect(() => { if (prefill.current) setText(prefill.current) }, [setText])
 
   // obj 902646: a reply can land in a reply thread while only the main chat is
   // on screen (a long reply finishing in the background, a follow-up the bot set
@@ -270,7 +279,7 @@ export function useConversationLane({
 
   const { isDragging, dropProps } = useFileDrop(f => void addFiles(f), true)
 
-  const send = async (raw: string, attached: PendingImage[] = images, continueFrom?: number, again = false, voiceIn?: boolean) => {
+  const send = async (raw: string, attached: PendingImage[] = images, continueFrom?: number, again = false, voiceIn?: boolean, queueNext = false) => {
     const msg = raw.trim()
     if (!msg && attached.length === 0) return
     if (!continueFrom) {
@@ -289,7 +298,7 @@ export function useConversationLane({
     if (queueIt) setOutbox(cur => [...cur, { key: outKey, id, text: msg, images: attached }])
     else setPending({ id, text: msg, images: attached })
     if (!continueFrom) {
-      setText('')
+      clearDraft()
       setImages([])
     }
     setSendError(null)
@@ -306,6 +315,8 @@ export function useConversationLane({
           ...(continueFrom ? { continue_from: continueFrom } : { text: msg }),
           client_msg_id: id,
           ...(again ? { send_again: true } : {}),
+          // obj 905389: Queue = its own next task. Without it a message sent while the bot works joins that run.
+          ...(queueNext && queueIt ? { queue: true } : {}),
           ...(voice ? { input: VOICE_INPUT } : {}),
           ...(attached.length ? { images: toWireImages(attached) } : {}),
         },
@@ -374,6 +385,19 @@ export function useConversationLane({
       void load()
     } catch (e) {
       setSendError(actionErrorMessage(e, 'Could not send the waiting messages'))
+    }
+  }
+
+  /** obj 905389: Discard the messages held after a Stop. Nothing is sent and none stays held. */
+  const discardHeld = async () => {
+    const key = msgKey
+    setSendError(null)
+    try {
+      const r = await api.post<{ discarded: number; turn: LaneTurn }>(`${base}/queued/discard`, {})
+      updateThread(key, t => ({ ...t, turn: r.turn, messages: t.messages.filter(m => !(m.meta?.queued && m.meta?.held)) }))
+    } catch (e) {
+      setSendError(actionErrorMessage(e, 'Could not discard the waiting messages'))
+      void load()
     }
   }
 
@@ -458,6 +482,47 @@ export function useConversationLane({
     }
   }
 
+  /**
+   * obj 905392: add or take back the person's reaction on one message. Only the
+   * reactions of that message change; nothing is sent to the bot.
+   */
+  const react = async (messageId: number, emoji: ChatReactionEmoji, on: boolean) => {
+    const key = msgKey
+    setSendError(null)
+    try {
+      const path = `${base}/messages/${messageId}/reactions`
+      const r = on
+        ? await api.put<{ reactions: ChatReactionSummary[] }>(path, { emoji })
+        : await api.del<{ reactions: ChatReactionSummary[] }>(`${path}?emoji=${encodeURIComponent(emoji)}`)
+      updateThread(key, t => {
+        const next = { ...(t.reactions ?? {}) }
+        if (r.reactions.length) next[String(messageId)] = r.reactions
+        else delete next[String(messageId)]
+        return { ...t, reactions: next }
+      })
+    } catch (e) {
+      setSendError(actionErrorMessage(e, 'Could not save that reaction'))
+    }
+  }
+
+  /**
+   * obj 905392: a message link was opened. Make sure the message is loaded,
+   * however old it is, and say where it lives. null = this person has no such
+   * message with this bot (not theirs, or deleted).
+   */
+  const locateLinkedMessage = useCallback(async (messageId: number): Promise<ChatMessageLocation | null> => {
+    const held = () => !!readCache<ThreadResponse>(messagesKey(slug, null))?.messages.some(m => m.id === messageId)
+    if (held()) return { message_id: messageId, thread_id: null, parent_message_id: null }
+    try {
+      const loc = await api.get<ChatMessageLocation>(`${base}/messages/${messageId}/location`)
+      if (loc.thread_id !== null) return loc
+      await fetchAnchoredMessages(slug, messageId)
+      return held() ? loc : null
+    } catch {
+      return null
+    }
+  }, [slug, base])
+
   const followups = useMemo(() => new Map((thread?.followups ?? []).map(f => [f.id, f])), [thread?.followups])
   const drafts = useMemo(() => new Map((thread?.drafts ?? []).map(d => [d.id, d])), [thread?.drafts])
   const cards = useMemo(() => new Map((thread?.cards ?? []).map(c => [c.id, c])), [thread?.cards])
@@ -482,7 +547,8 @@ export function useConversationLane({
     voiceDraft, setVoiceDraft, dictation, spoken, confirmDialog,
     thread, loadError, load, hasOlder, loadingOlder, loadOlder, queuedRows, heldRows, queuedCount, continuableId,
     followups, drafts, cards, timeline, unreadThreads, pendingAutoThreads, isDragging, dropProps, addFiles, onPaste,
-    send, removeQueued, sendHeld, stop, discardQueued, draftAction, clear, cancelFollowup,
+    react, locateLinkedMessage,
+    send, removeQueued, sendHeld, discardHeld, stop, discardQueued, draftAction, clear, cancelFollowup,
     ...side,
   }
 }

@@ -160,7 +160,7 @@ strategy-governance don't use this route with a token.
    hostile payload is sealed (`expectSingleSealedFrame`) and that the scanner
    logs it.
 
-Open items, out of scope for #8:
+Known gaps, out of scope for #8:
 
 - **Tokenless `/message` still accepts a self-declared id.** It is recorded and
   stamped unverified, but not refused until

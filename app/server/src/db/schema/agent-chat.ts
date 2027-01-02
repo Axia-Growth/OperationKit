@@ -50,6 +50,17 @@ export function initAgentChatSchema(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_agent_chat_threads_owner ON agent_chat_threads(user_id, agent_slug, archived, id);
 
+    -- Emoji reactions on a message (obj 905392). Their own table on purpose: a
+    -- reaction is never a message row, so nothing that reads the conversation
+    -- (the bot's turn, wakes, decisions, approvals) ever sees one.
+    CREATE TABLE IF NOT EXISTS agent_chat_message_reactions (
+      message_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      emoji TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (message_id, user_id, emoji)
+    );
+
     CREATE TABLE IF NOT EXISTS agent_chat_attachments (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       message_id INTEGER NOT NULL,
